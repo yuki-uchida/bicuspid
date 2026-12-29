@@ -439,6 +439,11 @@ fn public_host(context: &Context, report: &mut Report) {
 }
 
 /// Clients follow GOAWAY to the public names, so DNS and TLS must work there.
+/// Names that public DNS never knows.
+fn is_internal(host: &str) -> bool {
+    [".cluster.local", ".internal", ".local"].iter().any(|suffix| host.ends_with(suffix))
+}
+
 fn endpoint(context: &Context, report: &mut Report) {
     for target in context.targets() {
         let mut wrong = Vec::new();
@@ -446,6 +451,9 @@ fn endpoint(context: &Context, report: &mut Report) {
         for (pod, host) in target.pods().zip(target.public_hosts()) {
             match context.input.endpoints.get(&host) {
                 None => unknown.push(format!("{host}: 調べていません")),
+                Some(Fetched::Unavailable(reason)) if is_internal(host_of(&host)) => {
+                    unknown.push(format!("{host}: クラスタやネットワークの中だけの名前なので、ここからは確かめられません（{reason}）"));
+                }
                 Some(Fetched::Unavailable(reason)) => wrong.push(format!("{host}: {reason}")),
                 Some(Fetched::Known(found)) => {
                     let expected = context.live().map(|live| live.load_balancer_ips(&pod)).unwrap_or_default();

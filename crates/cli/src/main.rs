@@ -18,10 +18,10 @@ use cutover_core::{
     collect::{Change, Reader, Snapshot},
     config::{self, Config},
     exec::Tools,
-    relay::Topology,
+    recording::Recorder,
     report,
     review::Review,
-    watch,
+    watch::{StepState, Watch},
 };
 
 /// moq-wasm の「今」「変更で何が起きるか」「適用中の動き」を見る道具。クラスタは変更しません。
@@ -41,13 +41,16 @@ enum Command {
     Status(Place),
     /// 変更で何が起きるかを確かめる（終了コード: 0 適用できる, 2 停止, 3 人の確認が必要, 1 確かめられない）
     Check(Check),
-    /// 適用中の動きを追う
+    /// 適用中の動きを追う（終了コード: 0 確認どおりに終わった, 3 終わったが確かめることがある, 1 終わらない）
     Watch {
         #[command(flatten)]
         place: Place,
         /// cutover check --save で保存した確認。進み具合も表示します
         #[arg(long)]
         review: Option<PathBuf>,
+        /// 見た様子をファイルに記録する。アプリで再生できます
+        #[arg(long)]
+        save: Option<PathBuf>,
         /// 確認した変更が終わるか、この秒数が過ぎたら終わる
         #[arg(long)]
         timeout: Option<u64>,
@@ -175,7 +178,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let config = load()?;
             terraform::run(&mut out, &Tools::discover(), &config, command)
         }
-        Command::Watch { place, review, timeout } => {
+        Command::Watch { place, review, save, timeout } => {
             let config = load()?;
             let environment = config.environment(place.env.as_deref())?;
             let review = review.as_deref().map(open).transpose()?;
@@ -189,7 +192,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     environment.title()
                 );
             }
-            follow(&mut out, &Reader { tools: &Tools::discover(), environment }, review.as_ref(), timeout)
+            let recorder = save.map(|path| Recorder::create(&path, review.as_ref())).transpose()?;
+            follow(&mut out, &Reader { tools: &Tools::discover(), environment }, review.as_ref(), recorder, timeout)
         }
     }
 }
@@ -236,32 +240,42 @@ fn save(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn follow(out: &mut impl Write, reader: &Reader, review: Option<&Snapshot>, timeout: Option<u64>) -> Result<ExitCode> {
+fn follow(
+    out: &mut impl Write,
+    reader: &Reader,
+    review: Option<&Snapshot>,
+    mut recorder: Option<Recorder>,
+    timeout: Option<u64>,
+) -> Result<ExitCode> {
     let started = std::time::Instant::now();
-    let plan = review.map(|review| {
-        (Topology::from_manifests(&review.before), Topology::from_manifests(&review.after))
-    });
-    let mut last = reader.live()?;
-    status::print(out, reader.environment.title(), &last)?;
+    let first = reader.live()?;
+    if let Some(recorder) = &mut recorder {
+        recorder.add(&first)?;
+    }
+    status::print(out, reader.environment.title(), &first)?;
+    let mut watch = Watch::new(first, review);
     let mut shown = Vec::new();
     let mut lost = false;
     loop {
-        if let Some((before, after)) = &plan {
-            let steps = watch::progress(before, after, &last);
-            if steps != shown {
-                writeln!(out, "\n進み具合")?;
-                for step in &steps {
-                    writeln!(out, "  {} {}（{}）", status::mark(step.state), step.title, step.detail)?;
-                }
-                shown = steps;
+        let steps = watch.steps();
+        if steps != shown {
+            writeln!(out, "\n進み具合")?;
+            for step in &steps {
+                writeln!(out, "  {} {}（{}）", status::mark(step.state), step.title, step.detail)?;
             }
-            if watch::is_finished(&shown) {
-                writeln!(out, "\n確認した変更が終わりました。")?;
-                return Ok(ExitCode::SUCCESS);
-            }
+            shown = steps;
+        }
+        if watch.is_finished() {
+            let doubtful = shown.iter().any(|step| step.state != StepState::Done);
+            writeln!(
+                out,
+                "\n確認した変更が終わりました。{}",
+                if doubtful { "上の「!」と「?」を確かめてください。" } else { "" }
+            )?;
+            return Ok(ExitCode::from(if doubtful { 3 } else { 0 }));
         }
         if timeout.is_some_and(|limit| started.elapsed() >= Duration::from_secs(limit)) {
-            if plan.is_some() {
+            if review.is_some() {
                 bail!("時間内に終わりませんでした");
             }
             return Ok(ExitCode::SUCCESS);
@@ -273,10 +287,12 @@ fn follow(out: &mut impl Write, reader: &Reader, review: Option<&Snapshot>, time
                 if std::mem::take(&mut lost) {
                     writeln!(out, "再びつながりました")?;
                 }
-                for event in watch::events(&last, &now) {
+                if let Some(recorder) = &mut recorder {
+                    recorder.add(&now)?;
+                }
+                for event in watch.push(now) {
                     writeln!(out, "{}  {}", status::clock(event.at), event.text)?;
                 }
-                last = now;
             }
             Err(error) if !lost => {
                 lost = true;

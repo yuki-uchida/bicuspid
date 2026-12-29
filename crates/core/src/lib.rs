@@ -10,6 +10,7 @@ pub mod object;
 pub mod phase;
 pub mod probe;
 pub mod record;
+pub mod recording;
 pub mod relay;
 pub mod report;
 pub mod review;

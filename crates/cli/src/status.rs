@@ -16,6 +16,7 @@ pub fn mark(state: StepState) -> &'static str {
         StepState::Waiting => "・",
         StepState::Doing => "▶",
         StepState::Done => "✓",
+        StepState::DoneBadly => "!",
         StepState::Unknown => "?",
         StepState::Problem => "✗",
     }
