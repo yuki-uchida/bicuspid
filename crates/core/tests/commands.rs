@@ -66,7 +66,7 @@ fn an_upgrade_names_everything_that_was_reviewed() {
     assert_eq!(
         command,
         format!(
-            "helm upgrade moqt '{dir}/chart' --kube-context kind-cutover-e2e --namespace moqt \
+            "helm upgrade moqt '{dir}/chart' --kube-context kind-cutover-e2e --kube-apiserver https://127.0.0.1:56112 --namespace moqt \
              --reset-values --values '{dir}/values.yaml' --set relay.replicas=2"
         )
     );

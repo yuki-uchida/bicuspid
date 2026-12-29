@@ -175,6 +175,8 @@ impl Snapshot {
         words.push(quote(&chart.to_string_lossy()));
         for (flag, value) in [
             ("--kube-context", &place.context),
+            // The kubeconfig of the terminal may be another one.
+            ("--kube-apiserver", &place.server),
             ("--namespace", &place.namespace),
         ] {
             words.extend([flag.to_owned(), quote(value)]);
@@ -599,15 +601,19 @@ fn hide_assignment(assignments: &str) -> String {
     let mut hiding = false;
     let mut shown = Vec::new();
     for part in parts {
-        if let Some((name, _)) = part.split_once('=') {
-            hiding = crate::object::hides(name);
-            if hiding {
-                shown.push(format!("{name}={HIDDEN_VALUE}›"));
+        let (name, value) = match part.split_once('=') {
+            Some((name, value)) => {
+                hiding = crate::object::hides(name);
+                (format!("{name}="), value)
             }
-        }
-        if !hiding {
-            shown.push(crate::object::hide_text(&part));
-        }
+            None if hiding => continue,
+            None => (String::new(), part.as_str()),
+        };
+        shown.push(if hiding {
+            format!("{name}{HIDDEN_VALUE}›")
+        } else {
+            format!("{name}{}", crate::object::hide_data(value))
+        });
     }
     shown.join(",")
 }
@@ -655,6 +661,10 @@ mod tests {
             (
                 "tokens={hunter2,hunter2},b={1,2}",
                 "tokens=‹非表示›,b={1,2}",
+            ),
+            (
+                "vts.env.PARTNER_CODE=hunter2",
+                "vts.env.PARTNER_CODE=‹非表示›",
             ),
         ] {
             assert_eq!(hide_assignment(given), kept);

@@ -1,7 +1,7 @@
 //! What a plan does to what runs. Every rule claims the changes, or the single
 //! fields, it can explain. Whatever nobody claims ends up as "未確認".
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde_json::Value;
@@ -1320,6 +1320,28 @@ fn weight(role: &str) -> Option<Level> {
     }
 }
 
+/// The members of each role of one `_iam_*` resource.
+fn grants(values: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut add = |binding: &Value| {
+        let Some(role) = binding["role"].as_str() else {
+            return;
+        };
+        let members = binding["members"].as_array().into_iter().flatten();
+        found.entry(role.to_owned()).or_default().extend(
+            members
+                .chain([&binding["member"]])
+                .filter_map(|member| member.as_str().map(str::to_owned)),
+        );
+    };
+    add(values);
+    let policy = values["policy_data"].as_str().unwrap_or_default();
+    let policy: Value = serde_json::from_str(policy).unwrap_or_default();
+    let bindings = policy["bindings"].as_array().into_iter().flatten();
+    bindings.for_each(add);
+    found
+}
+
 fn access(case: &mut Case, report: &mut Report) {
     let mut whole_list = Vec::new();
     let mut lost = Vec::new();
@@ -1327,20 +1349,28 @@ fn access(case: &mut Case, report: &mut Report) {
     for item in &mut case.items {
         let kind = item.change.kind.as_str();
         let list = kind.ends_with("_iam_policy") || kind.ends_with("_iam_binding");
-        let role = item.becomes("/role").as_str().unwrap_or_default();
-        if let Some(weight) = weight(role)
-            && kind.contains("_iam_")
-            && item.was("/role") != role
-        {
-            let whom = match item.becomes("/member") {
-                Value::String(member) => member.clone(),
-                _ => item.becomes("/members").to_string(),
-            };
-            let line = format!("{}: {role} を {whom} に", item.label());
-            if weight == Level::Caution {
-                strong.push(line);
-            } else {
-                admins.push(line);
+        if kind.contains("_iam_") {
+            let had = grants(&item.change.before);
+            for (role, members) in grants(&item.change.after) {
+                let Some(weight) = weight(&role) else {
+                    continue;
+                };
+                let is_new =
+                    |member: &&String| had.get(&role).is_none_or(|had| !had.contains(*member));
+                let new: Vec<_> = members.iter().filter(is_new).cloned().collect();
+                let whom = if members.is_empty() {
+                    "適用するまで分からない相手".to_owned()
+                } else if new.is_empty() {
+                    continue;
+                } else {
+                    new.join("、")
+                };
+                let line = format!("{}: {role} を {whom} に", item.label());
+                if weight == Level::Caution {
+                    strong.push(line);
+                } else {
+                    admins.push(line);
+                }
             }
         }
         if !list && !kind.ends_with("_iam_member") && kind != "google_service_account" {

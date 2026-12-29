@@ -199,7 +199,7 @@ fn drift(context: &Context, report: &mut Report) {
         }
     }
     if differences.is_empty() {
-        report.pass("クラスタは Helm の記録どおり（手作業の変更なし）");
+        report.pass("台数、イメージ、Service の宛先は Helm の記録どおり");
         return;
     }
     report

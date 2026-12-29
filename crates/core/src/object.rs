@@ -169,7 +169,7 @@ fn regex(pattern: &str) -> Regex {
 
 static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)(secret|token|passw(or)?d|passphrase|pass$|(^|[-_.])pass[-_.]|pwd|credential|[-_]creds?$|(private|api|access|stream|signing|encryption|session|master|license|hmac|jwt|service[-_]?account)[-_]?key|[-_](key|auth|dsn|pat|sas|salt|pin)$|connection[-_]?string|authorization|webhook|cookie)",
+        r"(?i)(secret|token|passw(or)?d|passphrase|pass$|(^|[-_.])pass[-_.]|pwd|credential|[-_]creds?$|(private|api|access|stream|signing|encryption|session|master|license|hmac|jwt|service[-_]?account)[-_]?key|[-_](key|auth|dsn|pat|sas|salt|pin|pw|script|user[-_]data)$|connection[-_]?string|authorization|webhook|cookie)",
     )
 });
 /// Names that match `SENSITIVE_NAME` but hold a reference, a path or a number.
@@ -184,7 +184,7 @@ static HARMLESS_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// what these names end in is known to be a setting; the rest stays hidden.
 static SETTING_NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)(^|[-_.])(host|hostname|port|url|uri|endpoint|addr|address|dir|path|file|bucket|database|db|table|topic|queue|cluster|project|region|zones?|env|environment|name|namespace|user|username|id|index|version|tag|level|log|mode|format|type|types|kind|sources|connections|features?|origins?|enabled?|disabled?|management|timeout|interval|period|delay|ttl|ms|secs?|seconds|minutes|hours|days|bytes|kb|mb|gb|size|count|limit|min|max|hops|retries|concurrency|workers|threads|replicas|rate|ratio|bitrate|fps|width|height|codec|lang|language|locale|model|tz|debug|verbose|backtrace)$",
+        r"(?i)(^|[-_.])(host|hostname|port|url|uri|endpoint|addr|address|dir|path|file|bucket|database|db|table|topic|queue|cluster|project|region|zones?|env|environment|name|namespace|user|username|id|index|version|tag|level|log|mode|format|type|types|kind|sources|connections|features?|origins?|enabled?|disabled?|management|timeout|interval|period|delay|ttl|ms|secs?|seconds|minutes|hours|days|bytes|kb|mb|gb|size|count|limit|min|max|hops|retries|concurrency|workers|threads|replicas|rate|ratio|bitrate|fps|width|height|codec|lang|language|locale|model|tz|debug|verbose|backtrace|launcher|listen|bind|part)$",
     )
 });
 /// What well-known services hand out, wherever it turns up.
@@ -199,6 +199,14 @@ static JWT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"));
 static URL_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| regex(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@"));
+static QUERY: LazyLock<Regex> = LazyLock::new(|| regex(r#"([?&])([^=&\s]+)=([^&\s"'#]+)"#));
+/// What an argument may hold without its name saying so: a number, a path, an
+/// address or a variable.
+static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"^(\d{1,9}(\.\d+)?[a-zA-Z%]{0,2}|true|false|/[\w./-]*|(localhost|[\w-]+(\.[\w-]+)+)?:\d{1,5}|\$\([\w]+\))$",
+    )
+});
 /// `NAME=value` and `name: value`, in a URL, a script or a message.
 static ASSIGNMENT: LazyLock<Regex> =
     LazyLock::new(|| regex(r#"([A-Za-z0-9_.-]+)(["']?(?:=|: ?)["']?)([^\s"'&;,]+)"#));
@@ -332,7 +340,10 @@ pub(crate) fn hide_in(value: &mut Value) {
                     continue;
                 }
                 let hide = (named_secret && key == "value") || is_sensitive_name(key);
+                // What an operator has to read, however many lines it has.
+                let is_prose = matches!(key.as_str(), "description" | "query" | "definition_body");
                 match entry {
+                    Value::String(text) if is_prose => *text = hide_text(text),
                     Value::String(text) if hide && !text.is_empty() => *text = mark(text),
                     Value::Number(number) if hide => {
                         *entry = Value::String(mark(&number.to_string()))
@@ -351,46 +362,86 @@ pub(crate) fn hide_in(value: &mut Value) {
             }
         }
         Value::Array(items) => {
-            let mut hide_next = false;
+            // The flag before, `--auth-token VALUE`.
+            let mut flag: Option<String> = None;
             for item in items.iter_mut() {
-                match item {
-                    Value::String(text) => {
-                        if hide_next && !text.starts_with("--") {
-                            *text = mark(text);
-                            hide_next = false;
-                            continue;
+                let Value::String(text) = item else {
+                    hide_in(item);
+                    continue;
+                };
+                let before = flag.take();
+                if text.starts_with('-') {
+                    match text.split_once('=') {
+                        Some((name, value)) => {
+                            *text = format!("{name}={}", hide_argument(name, value));
                         }
-                        // `--auth-token VALUE` and `--auth-token=VALUE`.
-                        hide_next = false;
-                        if let Some(flag) = text.strip_prefix("--") {
-                            match flag.split_once('=') {
-                                Some((name, secret)) if is_sensitive_name(name) => {
-                                    *text = format!("--{name}={}", mark(secret));
-                                    continue;
-                                }
-                                None => hide_next = is_sensitive_name(flag),
-                                _ => {}
-                            }
+                        // `-pVALUE`, as database clients take it.
+                        None if text.starts_with("-p")
+                            && text.len() > 2
+                            && !names_setting(text) =>
+                        {
+                            *text = format!("-p{}", mark(&text[2..]));
                         }
-                        *text = hide_text(text);
+                        None => flag = Some(text.clone()),
                     }
-                    other => hide_in(other),
+                } else if let Some(name) = before {
+                    *text = hide_argument(&name, text);
+                } else {
+                    *text = hide_data(text);
                 }
             }
         }
-        Value::String(text) => *text = hide_text(text),
+        Value::String(text) => *text = hide_data(text),
         _ => {}
     }
 }
 
-/// Hides what looks like a secret in a text, which may itself be JSON or YAML.
-pub(crate) fn hide_text(text: &str) -> String {
+/// With its dashes, so that a bare `--key` counts.
+fn is_sensitive_flag(flag: &str) -> bool {
+    SENSITIVE_NAME.is_match(flag) && !HARMLESS_NAME.is_match(flag.trim_start_matches('-'))
+}
+
+fn names_setting(flag: &str) -> bool {
+    let name = flag.trim_start_matches('-');
+    !is_sensitive_flag(flag) && (SETTING_NAME.is_match(name) || HARMLESS_NAME.is_match(name))
+}
+
+/// Like an environment variable, a flag can have any name.
+fn hide_argument(flag: &str, value: &str) -> String {
+    if value.is_empty() {
+        String::new()
+    } else if is_sensitive_flag(flag) {
+        mark(value)
+    } else if PLAIN.is_match(value) {
+        value.to_owned()
+    } else if names_setting(flag) {
+        hide_data(value)
+    } else {
+        only_where(value)
+    }
+}
+
+/// Hides what looks like a secret in a value. A script or a file in a format
+/// that is not read here is hidden as a whole: it can hold a secret anywhere.
+pub(crate) fn hide_data(text: &str) -> String {
+    if let Some(shown) = hide_document(text) {
+        return shown;
+    }
+    let start = text.trim_start();
+    if text.trim_end().contains('\n') || start.starts_with('<') || start.starts_with("#!") {
+        return mark(text);
+    }
+    hide_text(text)
+}
+
+/// The same for a text that is JSON or YAML.
+fn hide_document(text: &str) -> Option<String> {
     let trimmed = text.trim_start();
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
         && let Ok(mut nested) = serde_json::from_str::<Value>(text)
     {
         hide_in(&mut nested);
-        return nested.to_string();
+        return Some(nested.to_string());
     }
     if text.trim_end().contains('\n')
         && text.contains(':')
@@ -399,11 +450,22 @@ pub(crate) fn hide_text(text: &str) -> String {
     {
         let mut hidden = nested.clone();
         hide_in(&mut hidden);
-        if hidden != nested {
+        return Some(if hidden == nested {
+            hide_words(text)
+        } else {
             // Without the comments, which may repeat the secret.
-            return serde_saphyr::to_string(&hidden).unwrap_or_else(|_| hidden.to_string());
-        }
+            serde_saphyr::to_string(&hidden).unwrap_or_else(|_| hidden.to_string())
+        });
     }
+    None
+}
+
+/// Hides what looks like a secret in a message, which may hold JSON or YAML.
+pub(crate) fn hide_text(text: &str) -> String {
+    hide_document(text).unwrap_or_else(|| hide_words(text))
+}
+
+fn hide_words(text: &str) -> String {
     // Most texts hold none of these, and the patterns are slow.
     let mut text = text.to_owned();
     let mut replace = |sign: &[&str], pattern: &Regex, hide: fn(&Captures) -> String| {
@@ -423,6 +485,14 @@ pub(crate) fn hide_text(text: &str) -> String {
     });
     replace(&["://"], &URL_PASSWORD, |found| {
         format!("{}{}:{}@", &found[1], &found[2], mark(&found[3]))
+    });
+    replace(&["?"], &QUERY, |found| {
+        let value = &found[3];
+        if names_setting(&found[2]) || value.contains(HIDDEN) {
+            found[0].to_owned()
+        } else {
+            format!("{}{}={}", &found[1], &found[2], mark(value))
+        }
     });
     replace(&["=", ":"], &ASSIGNMENT, |found| {
         let name = found[1].to_ascii_lowercase();
@@ -508,6 +578,92 @@ data:
         ] {
             assert_eq!(hide_text(text), text);
         }
+    }
+
+    /// What is in there can only be guessed, so nothing of it is shown.
+    #[test]
+    fn a_file_in_another_format_is_hidden_as_a_whole() {
+        let xml = "<clickhouse>\n <secret_access_key>hunter1</secret_access_key>\n</clickhouse>\n";
+        let mut data = serde_json::json!({
+            "storage.xml": xml,
+            "one-line.xml": "<a><secret_access_key>hunter2</secret_access_key></a>",
+            "users.ini": "[default]\nkey = hunter3\n",
+            "run.sh": "#!/bin/sh -c 'mysql -phunter4'",
+            "startup-script": "curl -u admin:hunter5 https://example.com",
+            "metadata": {"user-data": "REDIS_PW=hunter6 ./run"},
+            "note": "一行の説明",
+        });
+        let before = data.clone();
+        hide_in(&mut data);
+        let shown = data.to_string();
+        assert!(!shown.contains("hunter"), "{shown}");
+        assert!(shown.contains("一行の説明"), "{shown}");
+        // A change still shows.
+        let mut other = before;
+        other["storage.xml"] = xml.replace("hunter1", "hunter9").into();
+        hide_in(&mut other);
+        assert_ne!(other["storage.xml"], data["storage.xml"]);
+        assert_eq!(other["users.ini"], data["users.ini"]);
+    }
+
+    #[test]
+    fn an_argument_is_only_shown_when_it_is_known_to_be_a_setting() {
+        let mut args = serde_json::json!([
+            "serve",
+            "--key",
+            "hunter1",
+            "-p",
+            "hunter2",
+            "-phunter3",
+            "--partner=hunter4",
+            "--pin",
+            "123456",
+            "--auth",
+            "admin:12345",
+            "-c",
+            "exec x --code hunter5",
+            "--hook",
+            "https://cb.example.com/hunter6",
+            "--callback-url",
+            "https://cb.example.com/hook?key=hunter7&auth=hunter8&limit=5",
+            "--listen",
+            "0.0.0.0:8096",
+            "--launcher",
+            "kubernetes",
+            "--port=443",
+            "--tls-key=/etc/tls/tls.key",
+            "--composite-job",
+            "/etc/recorder/composite-job.json",
+            "--asr-identity-token",
+            "--wired",
+            "--drain",
+            "30s",
+            "--host",
+            "$(POD_IP)",
+        ]);
+        hide_in(&mut args);
+        let shown = args.to_string();
+        for hidden in ["hunter", "123456", "12345"] {
+            assert!(!shown.contains(hidden), "{hidden}: {shown}");
+        }
+        for kept in [
+            "serve",
+            "cb.example.com",
+            "limit=5",
+            "0.0.0.0:8096",
+            "kubernetes",
+            "--port=443",
+            "--tls-key=/etc/tls/tls.key",
+            "composite-job.json",
+            "--wired",
+            "30s",
+            "$(POD_IP)",
+        ] {
+            assert!(shown.contains(kept), "{kept}: {shown}");
+        }
+        let again = args.clone();
+        hide_in(&mut args);
+        assert_eq!(args, again);
     }
 
     #[test]

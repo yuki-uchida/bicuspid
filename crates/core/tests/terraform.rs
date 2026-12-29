@@ -476,6 +476,38 @@ fn access_and_exposure() {
         Level::Caution,
         "権限がなくなります",
     );
+    // The role stays, and somebody else gets it.
+    let policy = |members: Value| {
+        let bindings = json!([{"role": "roles/owner", "members": members}]);
+        json!({"policy_data": json!({"bindings": bindings}).to_string()})
+    };
+    for (kind, before, after) in [
+        (
+            "google_project_iam_binding",
+            json!({"role": "roles/owner", "members": ["user:a@example.com"]}),
+            json!({"role": "roles/owner", "members": ["user:a@example.com", "user:new@example.org"]}),
+        ),
+        (
+            "google_project_iam_member",
+            json!({"role": "roles/editor", "member": "user:a@example.com"}),
+            json!({"role": "roles/editor", "member": "user:new@example.org"}),
+        ),
+        (
+            "google_project_iam_policy",
+            policy(json!(["user:a@example.com"])),
+            policy(json!(["user:a@example.com", "user:new@example.org"])),
+        ),
+    ] {
+        let review = review(&made_up(kind, &["update"], before, after));
+        let strong = review
+            .findings
+            .iter()
+            .find(|finding| finding.title.contains("強い権限"))
+            .unwrap();
+        let evidence = strong.evidence.join("\n");
+        assert!(evidence.contains("user:new@example.org"), "{evidence}");
+        assert!(!evidence.contains("user:a@example.com"), "{evidence}");
+    }
     let granted = |role: &str| {
         let after = json!({"role": role, "member": "user:someone@example.org"});
         review(&made_up(
