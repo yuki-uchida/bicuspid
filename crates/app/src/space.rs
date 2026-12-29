@@ -347,6 +347,15 @@ impl Space {
         self.reading.is_none() && self.read_at.is_none_or(|at| at.elapsed() >= pause)
     }
 
+    fn lose(&mut self, gap: Gap) {
+        if let Some(follow) = &mut self.follow {
+            follow.write(|recorder| recorder.lose(&gap));
+        }
+        if let Some(watch) = &mut self.watch {
+            watch.lose(gap);
+        }
+    }
+
     /// Takes the answer of the cluster, and tells what nobody should miss.
     pub fn take(&mut self, answer: Result<LiveState>) -> Option<&'static str> {
         self.reading = None;
@@ -356,22 +365,30 @@ impl Space {
             Err(error) => {
                 let reason = format!("{error:#}");
                 if self.lost.is_none()
-                    && let Some(watch) = &mut self.watch
+                    && let Some(watch) = &self.watch
                 {
-                    let gap = Gap {
+                    self.lose(Gap {
                         since: watch.last.taken_at,
                         reason: reason.clone(),
-                    };
-                    if let Some(follow) = &mut self.follow {
-                        follow.write(|recorder| recorder.lose(&gap));
-                    }
-                    watch.lose(gap);
+                    });
                 }
                 self.lost = Some(reason);
                 return None;
             }
         };
         self.lost = None;
+        let pause = if self.follow.is_some() {
+            WATCHING
+        } else {
+            RESTING
+        };
+        if let Some(gap) = self
+            .watch
+            .as_ref()
+            .and_then(|watch| watch.missed(state.taken_at, pause.as_secs().cast_signed()))
+        {
+            self.lose(gap);
+        }
         if let Load::Ready(reviewed) = &mut self.reviewed
             && let Some(snapshot) = reviewed.saved.release()
             // Once it is handed out, a new revision is the change itself.

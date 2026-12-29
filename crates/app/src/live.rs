@@ -1,6 +1,6 @@
 //! ライブ: how the cluster moves, step by step.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cutover_core::{
     map::Map,
@@ -60,7 +60,6 @@ impl Workspace {
             .gap_4()
             .children(self.lost(space, cx))
             .children(space.playback().map(|playback| self.player(space.id, playback, cx)))
-            .children(space.unfinished.as_ref().map(|_| unfinished(space.id, cx)))
             .children(space.follow.as_ref().map(|follow| {
                 let folder = follow.folder.clone();
                 let id = space.id;
@@ -69,13 +68,14 @@ impl Workspace {
                     .gap_3()
                     .child(muted(
                         match &follow.tape {
-                            Tape::Running(_) => "動きを記録しています。「見守りを終える」を押すまで、ほかの画面に移っても続きます。Cutover を終了すると止まり、次に開いたときに続きから見守れます。".to_owned(),
+                            Tape::Running(_) => "動きを記録しています。ほかの画面に移っても続きます。Cutover を終了すると止まり、次に開いたときに続きから見守れます。".to_owned(),
                             Tape::Broken(reason) => format!("記録は途中で止まりました。画面の表示は続きます。{reason}"),
                         },
                         cx,
-                    ))
+                    ).flex_1().min_w_0())
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap_2()
                             .child(
                                 Button::new("show-folder")
@@ -182,7 +182,7 @@ impl Workspace {
 }
 
 /// Cutover was closed while it followed a change.
-fn unfinished(id: u64, cx: &mut Context<Workspace>) -> Div {
+pub fn unfinished(id: u64, cx: &mut Context<Workspace>) -> Div {
     v_flex()
         .gap_2()
         .child(
@@ -337,7 +337,7 @@ fn terraform(progress: Option<&Progress>, cx: &App) -> Div {
 
 /// The samples at even steps of time, whatever the time between two looks was.
 /// A count that nobody could read is left out, and never drawn as 0.
-fn points(samples: &[Sample]) -> Vec<Sample> {
+pub fn points(samples: &[Sample], gaps: &[(Timestamp, Timestamp)]) -> Vec<Sample> {
     let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
         return Vec::new();
     };
@@ -353,12 +353,50 @@ fn points(samples: &[Sample]) -> Vec<Sample> {
             while let Some(next) = seen.next_if(|next| next.at <= at) {
                 now = next;
             }
+            let unseen = gaps.iter().any(|(from, to)| *from < at && at < *to);
             Sample {
                 at,
-                groups: now.groups.clone(),
+                groups: if unseen {
+                    BTreeMap::new()
+                } else {
+                    now.groups.clone()
+                },
             }
         })
         .collect()
+}
+
+/// The stretches in which the count of this group is known. The chart joins
+/// the points around a missing one, so each stretch is a line of its own.
+pub fn stretches(points: &[Sample], group: &str) -> Vec<(Timestamp, Timestamp)> {
+    let known = |point: &Sample| point.groups.contains_key(group);
+    points
+        .chunk_by(|a, b| known(a) == known(b))
+        .filter_map(|stretch| {
+            Some((
+                stretch.first().filter(|point| known(point))?,
+                stretch.last()?,
+            ))
+        })
+        .map(|(first, last)| (first.at, last.at))
+        .collect()
+}
+
+fn counts_at(point: &Sample, names: &BTreeSet<String>, cx: &App) -> Div {
+    let rows = names.iter().map(|name| {
+        let count = point
+            .groups
+            .get(name)
+            .map_or_else(|| "不明".to_owned(), u64::to_string);
+        h_flex()
+            .gap_1p5()
+            .child(div().size_2().rounded_sm().bg(hue(name, cx)))
+            .child(format!("{name} {count}"))
+    });
+    v_flex()
+        .gap_1()
+        .child(muted(clock(point.at), cx))
+        .children(rows)
 }
 
 fn sessions(watch: &Watch, cx: &App) -> Div {
@@ -377,7 +415,7 @@ fn sessions(watch: &Watch, cx: &App) -> Div {
             cx,
         ));
     }
-    let points = points(samples);
+    let points = points(samples, &watch.gaps);
     let most = points
         .iter()
         .flat_map(|point| point.groups.values())
@@ -398,7 +436,16 @@ fn sessions(watch: &Watch, cx: &App) -> Div {
             .child(div().font_semibold().child(count))
     }));
     let ticks = points.len().div_ceil(4).max(1);
-    let chart = names.iter().fold(
+    let mut lines: Vec<_> = names
+        .iter()
+        .flat_map(|name| {
+            let known = stretches(&points, name).into_iter().enumerate();
+            known.map(move |(index, known)| (index, name, known))
+        })
+        .collect();
+    // The dots under the pointer take the colours of the first lines.
+    lines.sort_by_key(|(index, ..)| *index);
+    let chart = lines.into_iter().fold(
         AreaChart::new(points)
             .id("sessions")
             .accessibility_label("リレーのグループごとのセッション数")
@@ -408,17 +455,21 @@ fn sessions(watch: &Watch, cx: &App) -> Div {
             .y_padding(0., 0.)
             .y_tick_format(|count| format!("{count:.0}"))
             .tick_margin(ticks)
+            .tooltip_content({
+                let names = names.clone();
+                move |point: &Sample, _, cx| counts_at(point, &names, cx)
+            })
             .appear(false),
-        |chart, name| {
+        |chart, (_, name, (from, to))| {
             let (key, color) = (name.clone(), hue(name, cx));
             chart
                 .y(move |point: &Sample| {
                     point
                         .groups
                         .get(&key)
+                        .filter(|_| (from..=to).contains(&point.at))
                         .map_or(f64::NAN, |count| *count as f64)
                 })
-                .name(name.clone())
                 .stroke(color)
                 .fill(color.opacity(0.08))
                 .step_after()

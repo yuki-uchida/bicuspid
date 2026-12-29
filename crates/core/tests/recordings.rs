@@ -320,6 +320,19 @@ fn a_time_nobody_looked_is_told() {
 }
 
 #[test]
+fn a_slow_answer_is_a_time_nobody_looked() {
+    let mut watch = play(Recording::parse(MOVED).unwrap());
+    let since = watch.last.taken_at;
+    let after = |secs| since + SignedDuration::from_secs(secs);
+    assert_eq!(watch.missed(after(11), 2), None);
+    let gap = watch.missed(after(27), 2).unwrap();
+    assert_eq!(gap.since, since);
+    // The reason an error gave says more.
+    watch.lose(gap);
+    assert_eq!(watch.missed(after(27), 2), None);
+}
+
+#[test]
 fn a_watch_goes_on_after_cutover_was_closed() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join(recording::FILE_NAME);

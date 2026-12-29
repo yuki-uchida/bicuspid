@@ -402,6 +402,17 @@ impl Watch {
         self.plan.is_some()
     }
 
+    /// The gap before a look at `now`, when `pause` seconds between two looks
+    /// do not explain it: a slow answer, or a computer that slept.
+    pub fn missed(&self, now: Timestamp, pause: i64) -> Option<Gap> {
+        let since = self.last.taken_at;
+        let secs = now.duration_since(since).as_secs();
+        (self.gap.is_none() && secs >= pause + LONG_GAP_SECS).then(|| Gap {
+            since,
+            reason: "応答が遅れたか、読んでいませんでした".to_owned(),
+        })
+    }
+
     /// Nobody can look until the next `push`.
     pub fn lose(&mut self, gap: Gap) {
         self.gap.get_or_insert(gap);

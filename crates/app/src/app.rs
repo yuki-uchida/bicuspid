@@ -35,6 +35,7 @@ use jiff::Timestamp;
 
 use crate::{
     draw::{clock, muted, show_path, stamp},
+    live,
     settings::{self, Home, Settings},
     space::{self, Draft, Kind, Load, Resumed, Reviewed, Saved, Space},
 };
@@ -243,7 +244,7 @@ impl Workspace {
                     let mut space = Space::cluster(id, environment);
                     if unfinished.is_some() {
                         self.messages.push(format!(
-                            "{}: 前の変更の見守りが、途中で終わっています。「ライブ」で続きから見守れます",
+                            "{}: 前の変更の見守りが、途中で終わっています",
                             space.title
                         ));
                     }
@@ -588,6 +589,7 @@ impl Workspace {
         let Some(folder) = space.unfinished.take() else {
             return;
         };
+        self.page = Page::Live;
         self.opening.insert(id, "途中の見守り".to_owned());
         let resumed = cx.background_spawn(async move { Resumed::open(folder) });
         cx.spawn(async move |this, cx| {
@@ -1021,6 +1023,14 @@ impl Render for Workspace {
                             .pt_3()
                             .child(Alert::error("config-error", error).title("設定を読めません"))
                     }))
+                    // On every page, because nobody may look at a change that
+                    // is still going on.
+                    .children(
+                        space
+                            .unfinished
+                            .as_ref()
+                            .map(|_| div().px_5().pt_3().child(live::unfinished(space.id, cx))),
+                    )
                     .child(
                         div().flex_1().min_h_0().w_full().child(
                             div()

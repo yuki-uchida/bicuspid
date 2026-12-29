@@ -15,6 +15,7 @@ use core::prelude::v1::test;
 use cutover_core::{
     exec::Tools,
     recording::{FILE_NAME, Recording},
+    watch::Sample,
 };
 use gpui_kit::base::Root;
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     app::{self, Page, Start, Workspace},
+    live::{points, stretches},
     settings::Home,
     space::{Space, Tape},
 };
@@ -581,11 +583,7 @@ async fn every_page_fits_the_smallest_window(cx: &mut TestAppContext) {
     let config = Some(desk.path("cutover.toml"));
     let (window, workspace) = desk.start(config, size(px(1080.), px(640.)), cx);
     let id = with_space(&workspace, cx, |space| space.id);
-    workspace.update(cx, |workspace, cx| workspace.review(id, cx));
-    cx.run_until_parked();
-    workspace.update(cx, |workspace, cx| workspace.open_exercise(cx));
-    cx.run_until_parked();
-    for page in [Page::Now, Page::Change, Page::Live] {
+    let fits = |cx: &mut TestAppContext, page: Page| {
         workspace.update(cx, |workspace, cx| workspace.turn_to(page, cx));
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -600,5 +598,58 @@ async fn every_page_fits_the_smallest_window(cx: &mut TestAppContext) {
             }
         })
         .unwrap();
+    };
+    let pages = [Page::Now, Page::Change, Page::Live];
+    for page in pages {
+        fits(cx, page);
     }
+    // While a change is followed, with its command on the screen.
+    workspace.update(cx, |workspace, cx| workspace.review(id, cx));
+    cx.run_until_parked();
+    let name = workspace.read_with(cx, |workspace, _| workspace.reviewer.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        name.update(cx, |input, cx| input.set_value("Aoi", window, cx));
+    })
+    .unwrap();
+    workspace.update(cx, |workspace, cx| {
+        for finding in 0..20 {
+            workspace.accept(id, finding, cx);
+        }
+        workspace.approve(id, cx);
+    });
+    with_space(&workspace, cx, |space| assert!(space.follow.is_some()));
+    for page in pages {
+        fits(cx, page);
+    }
+    workspace.update(cx, |workspace, cx| workspace.open_exercise(cx));
+    cx.run_until_parked();
+    for page in pages {
+        fits(cx, page);
+    }
+}
+
+/// Nobody looked from second 10 to 20, and nobody could count from 24 to 28.
+#[test]
+fn the_chart_has_no_line_where_nothing_was_read() {
+    let at = |second| Timestamp::from_second(second).unwrap();
+    let sample = |second, count: Option<u64>| Sample {
+        at: at(second),
+        groups: count
+            .map(|count| ("main".to_owned(), count))
+            .into_iter()
+            .collect(),
+    };
+    let samples = [
+        sample(0, Some(5)),
+        sample(10, Some(5)),
+        sample(20, Some(7)),
+        sample(24, None),
+        sample(28, Some(7)),
+        sample(30, Some(7)),
+    ];
+    let points = points(&samples, &[(at(10), at(20))]);
+    assert_eq!(
+        stretches(&points, "main"),
+        [(at(0), at(10)), (at(20), at(22)), (at(28), at(30))]
+    );
 }

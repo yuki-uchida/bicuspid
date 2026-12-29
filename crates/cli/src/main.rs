@@ -287,6 +287,9 @@ fn save(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Seconds between two looks at the cluster.
+const PAUSE: u64 = 2;
+
 fn follow(
     out: &mut impl Write,
     reader: &Reader,
@@ -345,11 +348,17 @@ fn follow(
             return Ok(ExitCode::SUCCESS);
         }
         out.flush()?;
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(PAUSE));
         match reader.live() {
             Ok(now) => {
                 if std::mem::take(&mut lost) {
                     writeln!(out, "再びつながりました")?;
+                }
+                if let Some(gap) = watch.missed(now.taken_at, PAUSE.cast_signed()) {
+                    if let Some(recorder) = &mut recorder {
+                        recorder.lose(&gap)?;
+                    }
+                    watch.lose(gap);
                 }
                 let events = watch.push(now);
                 let eventful = !events.is_empty();
