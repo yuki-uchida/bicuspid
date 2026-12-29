@@ -1,0 +1,334 @@
+//! Reviews of a plan the real Terraform and Google provider made
+//! (scripts/terraform-fixtures.sh), changed in one place per case.
+
+#![allow(clippy::unwrap_used, reason = "test helpers")]
+
+use cutover_core::{
+    assess::{Level, Verdict},
+    collect::InputDigest,
+    config::Terraform,
+    diff::Effect,
+    live::{Fetched, LiveState},
+    review::Review,
+    tf::{self, Plan, Snapshot},
+};
+use serde_json::{Value, json};
+
+const PLAN: &str = include_str!("terraform/plan.json");
+const STATE: &str = include_str!("terraform/state.json");
+
+fn plan() -> Value {
+    serde_json::from_str(PLAN).unwrap()
+}
+
+/// Two relays on `relay-pool` and one VTS on `service-pool`.
+fn live() -> LiveState {
+    let pod = |name: &str, component: &str, node: &str| {
+        json!({"name": name, "component": component, "relay_group": null, "node": node, "ready": true, "terminating": false,
+               "image": "x:1", "restarts": 0, "problem": null, "uid": name, "finished": false})
+    };
+    let node = |name: &str, pool: &str| {
+        json!({"name": name, "pool": pool, "zone": null, "ready": true, "schedulable": true, "labels": {}})
+    };
+    let presence = |sessions: u64| json!({"client_sessions": sessions, "draining": false, "public_host": "x", "updated_at_ms": 0});
+    serde_json::from_value(json!({
+        "taken_at": "2026-12-30T00:00:00Z",
+        "release": {"revision": 3, "status": "deployed"},
+        "objects": [{"kind": "Service", "metadata": {"name": "moqt-relay-0"}, "status": {"loadBalancer": {"ingress": [{"ip": "203.0.113.9"}]}}}],
+        "pods": [pod("moqt-relay-0", "relay", "n1"), pod("moqt-relay-1", "relay", "n2"), pod("moqt-vts-x", "vts", "n3")],
+        "nodes": {"known": [node("n1", "relay-pool"), node("n2", "relay-pool"), node("n3", "service-pool")]},
+        "sessions": {"known": {"moqt-relay-0": presence(12), "moqt-relay-1": presence(30)}}
+    }))
+    .unwrap()
+}
+
+fn review_with(plan: &Value, live: Fetched<LiveState>) -> Review {
+    let plan = Plan::parse(&plan.to_string()).unwrap();
+    let taken_at = plan.planned_at.unwrap() + jiff::SignedDuration::from_mins(5);
+    Snapshot {
+        schema: 1,
+        taken_at,
+        environment: "test".into(),
+        title: "検証".into(),
+        production: false,
+        settings: Terraform { dir: "/infra".into(), plan: None, log: Some("/infra/apply.jsonl".into()) },
+        digest: InputDigest { path: "/infra/tfplan".into(), sha256: String::new() },
+        plan,
+        live,
+    }
+    .review()
+}
+
+fn review(plan: &Value) -> Review {
+    review_with(plan, Fetched::Known(live()))
+}
+
+/// The plan with only `address` left, after `edit`.
+fn only(address: &str, edit: impl FnOnce(&mut Value)) -> Value {
+    let mut plan = plan();
+    let changes = plan["resource_changes"].as_array_mut().unwrap();
+    changes.retain(|change| change["address"] == address);
+    assert_eq!(changes.len(), 1, "{address}");
+    edit(&mut changes[0]["change"]);
+    plan
+}
+
+/// One change of a resource the fixture does not have.
+fn made_up(kind: &str, actions: &[&str], before: Value, after: Value) -> Value {
+    let mut plan = plan();
+    plan["resource_changes"] = json!([{
+        "address": format!("{kind}.x"), "mode": "managed", "type": kind, "name": "x",
+        "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}, "before_sensitive": {}, "after_sensitive": {}}
+    }]);
+    plan
+}
+
+#[track_caller]
+fn assert_says(review: &Review, rule: &str, level: Level, title: &str) {
+    assert!(
+        review.findings.iter().any(|finding| finding.rule == rule && finding.level == level && finding.title.contains(title)),
+        "no {level:?} {rule} with {title:?} in {:#?}",
+        review.findings
+    );
+}
+
+#[track_caller]
+fn assert_only(review: &Review, rule: &str, level: Level, title: &str) {
+    assert_says(review, rule, level, title);
+    assert_eq!(review.findings.len(), 1, "{:#?}", review.findings);
+}
+
+#[test]
+fn the_real_plan_is_explained_completely() {
+    let review = review(&plan());
+    assert_eq!(review.verdict, Verdict::Stop);
+    assert!(!review.findings.iter().any(|finding| finding.rule == "unexplained"), "{:#?}", review.findings);
+    assert_says(&review, "refused", Level::Stop, "削除保護");
+    assert_says(&review, "refused", Level::Stop, "VM を止めない");
+    assert_says(&review, "data", Level::Caution, "データが入ったリソース");
+    assert_says(&review, "node-pool", Level::Caution, "1 台ずつ入れ替わります");
+    assert_says(&review, "cloud-sql", Level::Caution, "再起動");
+    assert_says(&review, "cloud-run", Level::Note, "リビジョン");
+    assert_says(&review, "exposure", Level::Caution, "インターネット全体");
+    assert_says(&review, "network", Level::Note, "サブネット");
+    assert_says(&review, "access", Level::Caution, "パスワード");
+    // The operator sees which relays an innocent looking "update" moves.
+    let nodes = review.findings.iter().find(|finding| finding.title.contains("1 台ずつ")).unwrap();
+    assert!(nodes.evidence.iter().any(|line| line.contains("moqt-relay-1（30 セッション）")), "{:#?}", nodes.evidence);
+    let effect = |target: &str| review.changes.iter().find(|row| row.target == target).unwrap().effect;
+    assert_eq!(effect("google_container_node_pool.relay"), Effect::Restarted);
+    assert_eq!(effect("google_storage_bucket.recordings"), Effect::DataDeleted);
+    assert_eq!(effect("google_bigquery_table.sessions"), Effect::Rejected);
+}
+
+#[test]
+fn no_secret_of_a_plan_survives() {
+    // The raw plan has it four ways: marked, unmarked, in the state and as a variable.
+    assert!(PLAN.matches("hunter").count() >= 4);
+    let plan = Plan::parse(PLAN).unwrap();
+    assert!(!serde_json::to_string(&plan).unwrap().contains("hunter"));
+    let resources = tf::parse_state(&STATE.replace("db-custom-2-7680", "eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl")).unwrap();
+    let shown = serde_json::to_string(&resources).unwrap();
+    assert!(!shown.contains("hunter") && !shown.contains("eyJ"), "{shown}");
+    let review = review(&self::plan());
+    assert!(!format!("{review:?}").contains("hunter"));
+    // Whether it changes is still visible.
+    assert!(review.findings.iter().any(|finding| finding.evidence.iter().any(|line| line.contains("password ‹非表示:"))));
+}
+
+#[test]
+fn losing_the_pool_under_the_relays_is_stopped() {
+    let replace_relays = |actions: Value| {
+        only("google_container_node_pool.service", |change| {
+            change["actions"] = actions;
+            change["before"]["name"] = "relay-pool".into();
+        })
+    };
+    let gone_first = replace_relays(json!(["delete", "create"]));
+    assert_only(&review(&gone_first), "node-pool", Level::Stop, "リレーが動いているノードプール");
+    assert_only(&review(&replace_relays(json!(["create", "delete"]))), "node-pool", Level::Caution, "なくなります");
+    // Not being able to look is not the same as nothing being there.
+    let blind = review_with(&gone_first, Fetched::Unavailable("接続できない".into()));
+    assert_only(&blind, "node-pool", Level::Unknown, "なくなります");
+    let service = only("google_container_node_pool.service", |_| {});
+    assert_only(&review(&service), "node-pool", Level::Caution, "なくなります");
+}
+
+#[test]
+fn node_pool_updates() {
+    let update = |field: &str, before: Value, after: Value| {
+        review(&only("google_container_node_pool.relay", |change| {
+            for (side, value) in [("before", before), ("after", after)] {
+                change[side]["node_config"][0]["machine_type"] = "same".into();
+                *change[side].pointer_mut(field).unwrap() = value;
+            }
+        }))
+    };
+    assert_only(&update("/node_count", json!(4), json!(2)), "node-pool", Level::Caution, "台数");
+    assert_only(&update("/node_config/0/labels", json!({}), json!({"a": "b"})), "node-pool", Level::Note, "ラベルや taint");
+    assert_only(&update("/version", json!("1.34"), json!("1.35")), "node-pool", Level::Caution, "1 台ずつ");
+}
+
+#[test]
+fn deletions() {
+    let table = |edit: fn(&mut Value)| review(&only("google_bigquery_table.sessions", edit));
+    let unprotected = table(|change| change["before"]["deletion_protection"] = false.into());
+    assert_only(&unprotected, "data", Level::Stop, "作り直しのために");
+    assert_only(&table(|change| change["before"]["deletion_protection"] = Value::Null), "refused", Level::Stop, "削除保護");
+    let bucket = |edit: fn(&mut Value)| review(&only("google_storage_bucket.recordings", edit));
+    assert_only(&bucket(|_| {}), "data", Level::Caution, "データが入った");
+    assert_only(&bucket(|change| change["before"]["force_destroy"] = false.into()), "data", Level::Caution, "空でなければ");
+    assert_only(&bucket(|change| change["before"]["deletion_policy"] = "PREVENT".into()), "refused", Level::Stop, "削除保護");
+    assert_only(&bucket(|change| change["before"]["deletion_policy"] = "ABANDON".into()), "data", Level::Note, "管理から外れる");
+    let view = made_up("google_bigquery_table", &["delete"], json!({"table_id": "v", "view": [{"query": "SELECT 1"}]}), Value::Null);
+    assert_only(&review(&view), "data", Level::Caution, "ビュー");
+}
+
+#[test]
+fn a_cluster_is_never_replaced_silently() {
+    let gone = made_up("google_container_cluster", &["delete", "create"], json!({"name": "moq", "deletion_protection": false}), json!({"name": "moq"}));
+    assert_only(&review(&gone), "cluster", Level::Stop, "GKE クラスタがなくなります");
+    let upgrade = |location: &str| {
+        let side = |version: &str| json!({"name": "moq", "location": location, "min_master_version": version});
+        let review = review(&made_up("google_container_cluster", &["update"], side("1.34"), side("1.35")));
+        assert_only(&review, "cluster", Level::Caution, "コントロールプレーン");
+        review.findings[0].impact.clone()
+    };
+    assert!(upgrade("asia-northeast1-a").contains("止まり"));
+    assert!(upgrade("asia-northeast1").contains("使えたまま"));
+}
+
+#[test]
+fn a_vm_that_may_stop_is_a_caution() {
+    let allowed = only("google_compute_instance.bastion", |change| change["after"]["allow_stopping_for_update"] = true.into());
+    assert_only(&review(&allowed), "instance", Level::Caution, "起動し直します");
+}
+
+#[test]
+fn an_address_in_use_is_stopped() {
+    let release = |ip: &str| made_up("google_compute_address", &["delete"], json!({"name": "a", "address": ip}), Value::Null);
+    assert_only(&review(&release("203.0.113.9")), "address", Level::Stop, "リレーが使っている");
+    assert_only(&review(&release("203.0.113.10")), "address", Level::Caution, "手放します");
+    let blind = review_with(&release("203.0.113.9"), Fetched::Unavailable("接続できない".into()));
+    assert_only(&blind, "address", Level::Unknown, "手放します");
+}
+
+#[test]
+fn access_and_exposure() {
+    let binding = made_up("google_project_iam_binding", &["create"], Value::Null, json!({"role": "roles/viewer", "members": ["user:a@example.com"]}));
+    assert_only(&review(&binding), "access", Level::Caution, "丸ごと置き換え");
+    let member = made_up("google_project_iam_member", &["delete"], json!({"role": "roles/viewer", "member": "user:a@example.com"}), Value::Null);
+    assert_only(&review(&member), "access", Level::Caution, "権限がなくなります");
+    let open = |direction: &str| {
+        let after = json!({"name": "f", "direction": direction, "allow": [{"protocol": "udp"}], "source_ranges": ["0.0.0.0/0"]});
+        review(&made_up("google_compute_firewall", &["create"], Value::Null, after))
+    };
+    assert_only(&open("INGRESS"), "exposure", Level::Caution, "インターネット全体");
+    assert!(!open("EGRESS").findings.iter().any(|finding| finding.rule == "exposure"));
+    let closing = only("google_compute_firewall.relay", |change| change["after"]["source_ranges"] = json!(["10.1.0.0/16"]));
+    assert_only(&review(&closing), "network", Level::Caution, "ファイアウォール");
+}
+
+#[test]
+fn shorter_retention_deletes_data() {
+    let side = |ms: &str| json!({"table_id": "t", "time_partitioning": [{"expiration_ms": ms}]});
+    let review = review(&made_up("google_bigquery_table", &["update"], side("8640000000"), side("86400000")));
+    assert_only(&review, "bigquery", Level::Caution, "保存期間");
+    assert_eq!(review.changes[0].effect, Effect::DataDeleted);
+}
+
+#[test]
+fn what_nobody_knows_is_unknown_and_never_fine() {
+    let strange = made_up("google_new_thing", &["delete"], json!({"name": "x"}), Value::Null);
+    let review_strange = review(&strange);
+    assert_only(&review_strange, "unexplained", Level::Unknown, "影響を知らない");
+    assert_eq!(review_strange.verdict, Verdict::Review);
+    // Next to it, "nothing with data goes" would be a guess.
+    assert!(!review_strange.passed.iter().any(|check| check.rule == "data"));
+
+    // One unknown field next to a known one.
+    let field = only("google_container_node_pool.relay", |change| change["after"]["brand_new"] = "x".into());
+    let review_field = review(&field);
+    assert_says(&review_field, "node-pool", Level::Caution, "1 台ずつ");
+    assert_says(&review_field, "unexplained", Level::Unknown, "影響を知らない");
+
+    let script = made_up("null_resource", &["create"], Value::Null, json!({}));
+    assert_only(&review(&script), "unexplained", Level::Unknown, "影響を知らない");
+    // An update without a visible difference.
+    let blank = made_up("google_sql_user", &["update"], json!({"name": "a"}), json!({"name": "a"}));
+    assert_only(&review(&blank), "unexplained", Level::Unknown, "影響を知らない");
+}
+
+#[test]
+fn harmless_changes_are_clear() {
+    let side = |label: &str| json!({"name": "x", "labels": {"team": label}, "etag": "1"});
+    let mut labels = made_up("google_pubsub_topic", &["update"], side("a"), side("b"));
+    labels["resource_changes"][0]["change"]["after"].as_object_mut().unwrap().remove("etag");
+    labels["resource_changes"][0]["change"]["after_unknown"] = json!({"etag": true});
+    labels["configuration"] = json!({"root_module": {"resources": [{"address": "google_pubsub_topic.x", "expressions": {"name": {}, "labels": {}}}]}});
+    let review = review(&labels);
+    assert_eq!(review.verdict, Verdict::Clear, "{:#?}", review.findings);
+    // A value that only the apply decides matters when the configuration sets it.
+    labels["configuration"]["root_module"]["resources"][0]["expressions"]["etag"] = json!({});
+    assert_only(&self::review(&labels), "unexplained", Level::Unknown, "影響を知らない");
+}
+
+#[test]
+fn the_plan_itself() {
+    let quiet = || only("google_cloud_run_v2_service.console", |change| change["after"]["ingress"] = change["before"]["ingress"].clone());
+    let with = |field: &str, value: Value| {
+        let mut plan = quiet();
+        plan[field] = value;
+        review(&plan)
+    };
+    assert_eq!(review(&quiet()).verdict, Verdict::Clear);
+    assert_says(&with("errored", json!(true)), "plan-complete", Level::Stop, "エラー");
+    assert_says(&with("complete", json!(false)), "plan-complete", Level::Unknown, "一部だけ");
+    let drift = json!([{"address": "google_compute_firewall.a", "mode": "managed", "type": "google_compute_firewall",
+        "change": {"actions": ["update"], "before": {"disabled": true}, "after": {"disabled": false}}}]);
+    let drifted = with("resource_drift", drift);
+    assert_says(&drifted, "outside-changes", Level::Caution, "Terraform の外で");
+    assert!(drifted.findings[0].evidence[0].contains("disabled true → false"));
+    let helm = made_up("helm_release", &["update"], json!({"name": "moqt", "values": ["a: 1"]}), json!({"name": "moqt", "values": ["a: 2"]}));
+    let helm = review(&helm);
+    assert_only(&helm, "helm-release", Level::Unknown, "Helm リリース");
+    assert!(!helm.passed.iter().any(|check| matches!(check.rule, "unexplained" | "data")));
+    assert_eq!(review(&{ let mut empty = plan(); empty["resource_changes"] = json!([]); empty }).verdict, Verdict::NoChange);
+}
+
+#[test]
+fn an_old_plan_is_not_trusted() {
+    let plan = Plan::parse(&only("google_cloud_run_v2_service.console", |_| {}).to_string()).unwrap();
+    let planned_at = plan.planned_at.unwrap();
+    let mut snapshot = Snapshot {
+        schema: 1,
+        taken_at: planned_at + jiff::SignedDuration::from_hours(30),
+        environment: "test".into(),
+        title: "検証".into(),
+        production: false,
+        settings: Terraform { dir: "/infra".into(), plan: None, log: None },
+        digest: InputDigest { path: "/infra/tfplan".into(), sha256: String::new() },
+        plan,
+        live: Fetched::Known(live()),
+    };
+    assert_says(&snapshot.review(), "plan-age", Level::Caution, "30 時間前");
+    // A saved review gives the same verdict when it is opened again.
+    let saved = serde_json::to_string(&snapshot).unwrap();
+    assert_eq!(Snapshot::parse(&saved).unwrap().review(), snapshot.review());
+    snapshot.plan.planned_at = None;
+    assert_says(&snapshot.review(), "plan-age", Level::Unknown, "いつ作ったか");
+}
+
+#[test]
+fn the_state_knows_what_sits_in_what() {
+    let resources = tf::parse_state(STATE).unwrap();
+    let parent = |address: &str| {
+        let resource = resources.iter().find(|resource| resource.address == address).unwrap();
+        tf::parent(resource, &resources).map(|parent| parent.address.as_str())
+    };
+    assert_eq!(parent("google_container_node_pool.relay"), Some("google_container_cluster.moq"));
+    assert_eq!(parent("google_container_cluster.moq"), Some("google_compute_network.moq"));
+    assert_eq!(parent("google_bigquery_table.sessions"), Some("google_bigquery_dataset.stats"));
+    assert_eq!(parent("google_compute_instance.bastion"), Some("google_compute_subnetwork.relay"));
+    assert_eq!(parent("google_storage_bucket.recordings"), None);
+}

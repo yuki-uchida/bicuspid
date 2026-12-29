@@ -1,0 +1,4 @@
+/target
+/dist
+/.audit
+.DS_Store

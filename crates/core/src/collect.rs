@@ -1,0 +1,464 @@
+//! Reads one environment through `exec` into the types the rest works on.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    assess::{Assessment, Input, assess},
+    config::{Environment, SessionSource, Terraform},
+    exec::{Query, Target, Tools},
+    live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release, parse_presence},
+    object::ManifestSet,
+    phase::Phase,
+    probe,
+    relay::Topology,
+    review::{Review, Row, Tool},
+    tf::release::{self, ReleaseInputs},
+};
+
+/// What changes the release.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// `helm upgrade` with these.
+    Upgrade {
+        chart: PathBuf,
+        values: Vec<PathBuf>,
+        #[serde(default)]
+        set: Vec<String>,
+    },
+    /// The `helm_release` in a Terraform plan.
+    Terraform { settings: Terraform, plan: PathBuf },
+}
+
+impl From<&Environment> for Change {
+    fn from(environment: &Environment) -> Self {
+        Self::Upgrade {
+            chart: environment.chart.clone(),
+            values: environment.values.clone(),
+            set: Vec::new(),
+        }
+    }
+}
+
+impl Change {
+    /// The `helm_release` of `plan`, or of the plan in the configuration.
+    pub fn from_plan(environment: &Environment, plan: Option<&Path>) -> Result<Self> {
+        let settings = environment.terraform()?.clone();
+        let plan = std::path::absolute(settings.plan_file(plan)?)?;
+        Ok(Self::Terraform { settings, plan })
+    }
+}
+
+/// Everything `helm template` is given.
+struct Rendering {
+    chart: PathBuf,
+    values: Vec<PathBuf>,
+    set: Vec<(&'static str, String)>,
+    inputs: Vec<InputDigest>,
+    _files: Option<ReleaseInputs>,
+}
+
+/// Everything one review rests on, with secrets already hidden. Saved to a file
+/// it gives the same verdict on another machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub schema: u32,
+    pub taken_at: Timestamp,
+    pub place: Place,
+    pub change: Change,
+    /// SHA-256 of the chart, the values files or the plan.
+    pub digests: Vec<InputDigest>,
+    pub before: ManifestSet,
+    pub after: ManifestSet,
+    pub live: Fetched<LiveState>,
+    pub endpoints: BTreeMap<String, Fetched<Endpoint>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub environment: String,
+    pub title: String,
+    pub production: bool,
+    pub context: String,
+    pub server: String,
+    pub namespace: String,
+    pub release: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputDigest {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+const SNAPSHOT_SCHEMA: u32 = 1;
+
+impl Snapshot {
+    pub fn assess(&self) -> Assessment {
+        assess(&Input {
+            before: &self.before,
+            after: &self.after,
+            live: &self.live,
+            endpoints: &self.endpoints,
+        })
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let snapshot: Self = serde_json::from_str(text).context("スナップショットとして読めません")?;
+        if snapshot.schema != SNAPSHOT_SCHEMA {
+            bail!("このスナップショットは別のバージョンの Cutover で作られています");
+        }
+        Ok(snapshot)
+    }
+
+    /// The command that applies exactly what was reviewed.
+    fn command(&self) -> String {
+        let place = &self.place;
+        let (chart, values, set) = match &self.change {
+            Change::Upgrade { chart, values, set } => (chart, values, set),
+            Change::Terraform { settings, plan } => return settings.apply_command(plan),
+        };
+        let mut words: Vec<String> = ["helm", "upgrade", &place.release].map(quote).into();
+        words.push(quote(&chart.to_string_lossy()));
+        for (flag, value) in [("--kube-context", &place.context), ("--namespace", &place.namespace)] {
+            words.extend([flag.to_owned(), quote(value)]);
+        }
+        // Values of earlier revisions were not part of the review.
+        words.push("--reset-values".to_owned());
+        for file in values {
+            words.extend(["--values".to_owned(), quote(&file.to_string_lossy())]);
+        }
+        for assignment in set {
+            words.extend(["--set".to_owned(), quote(assignment)]);
+        }
+        words.join(" ")
+    }
+
+    /// Why the review no longer describes what would be applied.
+    pub fn outdated(&self, now: &LiveState) -> Option<String> {
+        let then = self.live.known()?.release.revision;
+        (then != now.release.revision)
+            .then(|| format!("確認した後に revision が {then} から {} に進みました", now.release.revision))
+    }
+
+    pub fn review(&self) -> Review {
+        let assessment = self.assess();
+        let place = &self.place;
+        let revision = self.live.known().map_or_else(
+            || "不明".to_owned(),
+            |live| match live.release.revision {
+                0 => "未インストール".to_owned(),
+                revision => format!("{revision}（{}）", live.release.status),
+            },
+        );
+        Review {
+            tool: Tool::Helm,
+            title: format!("{} の変更確認", place.title),
+            environment: place.environment.clone(),
+            production: place.production,
+            taken_at: self.taken_at,
+            verdict: assessment.verdict,
+            facts: vec![
+                ("環境", place.marked_title()),
+                ("クラスタ", format!("{}（{}）", place.context, place.server)),
+                ("リリース", format!("{} / namespace {}", place.release, place.namespace)),
+                (
+                    "変更の方法",
+                    match &self.change {
+                        Change::Upgrade { .. } => "helm upgrade".to_owned(),
+                        Change::Terraform { plan, .. } => format!("terraform apply（{}）", plan.display()),
+                    },
+                ),
+                ("現在の revision", revision),
+                ("確認した時刻", self.taken_at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()),
+            ],
+            headline: assessment.phase.title(),
+            summary: assessment.phase.summary().to_owned(),
+            next: assessment.phase.next_step().to_owned(),
+            findings: assessment.findings,
+            passed: assessment.passed,
+            relays: assessment.relays,
+            changes: assessment.changes.into_iter().map(Row::from).collect(),
+            inputs: self.digests.clone(),
+            command: self.command(),
+        }
+    }
+}
+
+impl Place {
+    pub(crate) fn marked_title(&self) -> String {
+        format!("{}{}", self.title, if self.production { "（本番）" } else { "" })
+    }
+}
+
+impl InputDigest {
+    pub(crate) fn of(path: &Path) -> Result<Self> {
+        Ok(Self { path: path.to_owned(), sha256: digest(path)? })
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        digest(&self.path).is_ok_and(|now| now == self.sha256)
+    }
+}
+
+/// Single quotes keep `$(POD_INDEX)` and spaces as they are.
+pub(crate) fn quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+%".contains(c));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// The digest of a file, or of every file below a directory with its path.
+fn digest(path: &Path) -> Result<String> {
+    fn add(path: &Path, base: &Path, hash: &mut Sha256) -> Result<()> {
+        if path.is_dir() {
+            let mut entries = std::fs::read_dir(path)?
+                .map(|entry| Ok(entry?.path()))
+                .collect::<Result<Vec<_>>>()?;
+            entries.sort();
+            for entry in entries {
+                add(&entry, base, hash)?;
+            }
+        } else {
+            let content = std::fs::read(path)?;
+            let name = path.strip_prefix(base).unwrap_or(path).to_string_lossy();
+            hash.update((name.len() as u64).to_be_bytes());
+            hash.update(name.as_bytes());
+            hash.update((content.len() as u64).to_be_bytes());
+            hash.update(content);
+        }
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    add(path, path, &mut hash).with_context(|| format!("{} を読めません", path.display()))?;
+    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+pub struct Reader<'a> {
+    pub tools: &'a Tools,
+    pub environment: &'a Environment,
+}
+
+impl Reader<'_> {
+    fn ask(&self, query: &Query) -> Result<String> {
+        self.tools.run(
+            Target {
+                context: &self.environment.context,
+                namespace: &self.environment.namespace,
+                release: &self.environment.release,
+            },
+            query,
+        )
+    }
+
+    /// The API server behind the context, refused when it is not the one the
+    /// configuration pins.
+    pub fn server(&self) -> Result<String> {
+        let server = self
+            .ask(&Query::Server)
+            .with_context(|| format!("kubeconfig に context {} がありません", self.environment.context))?;
+        let server = server.trim().to_owned();
+        if let Some(expected) = &self.environment.server
+            && expected.trim_end_matches('/') != server.trim_end_matches('/')
+        {
+            bail!(
+                "接続先が設定と違います。設定は {expected}、kubeconfig の {} は {server} です",
+                self.environment.context
+            );
+        }
+        Ok(server)
+    }
+
+    pub fn live(&self) -> Result<LiveState> {
+        self.server()?;
+        self.read_cluster()
+    }
+
+    fn read_cluster(&self) -> Result<LiveState> {
+        let taken_at = Timestamp::now();
+        let (release, objects, pods, nodes) = std::thread::scope(|scope| {
+            let release = scope.spawn(|| self.release());
+            let objects = scope.spawn(|| ManifestSet::parse_kubectl(&self.ask(&Query::Workloads)?));
+            let nodes = scope.spawn(|| Node::parse_list(&self.ask(&Query::Nodes)?));
+            let pods = self.ask(&Query::Pods).and_then(|text| ManifestSet::parse_kubectl(&text));
+            (join(release), join(objects), pods, join(nodes))
+        });
+        let pods = Pod::all(&pods?);
+        let sessions = Fetched::from_result(self.sessions(&pods));
+        Ok(LiveState {
+            taken_at,
+            release: release?,
+            objects: objects?,
+            pods,
+            nodes: Fetched::from_result(nodes),
+            sessions,
+        })
+    }
+
+    fn release(&self) -> Result<Release> {
+        match self.ask(&Query::HelmStatus) {
+            Ok(text) => Release::parse_status(&text),
+            Err(error) if format!("{error:#}").contains("release: not found") => Ok(Release::not_installed()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn sessions(&self, pods: &[Pod]) -> Result<BTreeMap<String, RelayPresence>> {
+        if self.environment.sessions == SessionSource::None {
+            bail!("設定でセッション数の取得を有効にしていません（sessions = \"redis-exec\"）");
+        }
+        let redis = pods
+            .iter()
+            .find(|pod| pod.component.as_deref() == Some("redis") && pod.ready && !pod.terminating);
+        let Some(redis) = redis else {
+            bail!("Redis の Pod が動いていません（リレー 1 台の構成では使われません）");
+        };
+        parse_presence(&self.ask(&Query::RelayRegistry { pod: &redis.name })?)
+    }
+
+    /// The digests are taken first, so that an edit in between shows.
+    fn rendering(&self, change: &Change) -> Result<Rendering> {
+        match change {
+            // The chart's defaults alone are never what a team runs.
+            Change::Upgrade { values, set, .. } if values.is_empty() && set.is_empty() => {
+                bail!("values がありません。設定に書くか -f で指定してください")
+            }
+            Change::Upgrade { chart, values, set } => Ok(Rendering {
+                inputs: std::iter::once(chart).chain(values).map(|path| InputDigest::of(path)).collect::<Result<_>>()?,
+                chart: chart.clone(),
+                values: values.clone(),
+                set: set.iter().map(|assignment| ("--set", assignment.clone())).collect(),
+                _files: None,
+            }),
+            Change::Terraform { settings, plan } => {
+                let digest = InputDigest::of(plan)?;
+                let text = settings.read_plan(self.tools, plan)?;
+                let release = release::inputs(&text, &settings.dir, &self.environment.release, &self.environment.namespace)?;
+                Ok(Rendering {
+                    inputs: vec![digest, InputDigest::of(&release.chart)?],
+                    chart: release.chart.clone(),
+                    values: release.values.clone(),
+                    set: release.set.clone(),
+                    _files: Some(release),
+                })
+            }
+        }
+    }
+
+    pub fn review(&self, change: &Change) -> Result<Snapshot> {
+        let server = self.server()?;
+        let rendering = self.rendering(change)?;
+        let live = self.read_cluster()?;
+        let (before, after) = std::thread::scope(|scope| {
+            let after = scope.spawn(|| {
+                let text = self
+                    .ask(&Query::HelmTemplate {
+                        chart: &rendering.chart,
+                        values: &rendering.values,
+                        set: &rendering.set,
+                    })
+                    .context("この values でチャートを展開できません")?;
+                ManifestSet::parse_yaml(&text)
+            });
+            let before = if live.release.revision == 0 {
+                Ok(ManifestSet::default())
+            } else {
+                self.ask(&Query::HelmManifest).and_then(|text| ManifestSet::parse_yaml(&text))
+            };
+            (before, join(after))
+        });
+        let (before, after) = (before?, after?);
+        let (old, new) = (Topology::from_manifests(&before), Topology::from_manifests(&after));
+        // Only these relays exist already and are about to take clients.
+        let hosts = match Phase::classify(&old, &new) {
+            Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => {
+                to.iter().filter_map(|name| new.groups.get(name)).flat_map(|group| group.public_hosts()).collect()
+            }
+            _ => Vec::new(),
+        };
+        Ok(Snapshot {
+            schema: SNAPSHOT_SCHEMA,
+            taken_at: Timestamp::now(),
+            place: Place {
+                environment: self.environment.name.clone(),
+                title: self.environment.title().to_owned(),
+                production: self.environment.production,
+                context: self.environment.context.clone(),
+                server,
+                namespace: self.environment.namespace.clone(),
+                release: self.environment.release.clone(),
+            },
+            change: match change.clone() {
+                Change::Upgrade { chart, values, set } => Change::Upgrade {
+                    chart,
+                    values,
+                    // `--set` can carry a secret.
+                    set: set.iter().map(|assignment| hide_assignment(assignment)).collect(),
+                },
+                terraform @ Change::Terraform { .. } => terraform,
+            },
+            digests: rendering.inputs,
+            before,
+            after,
+            live: Fetched::Known(live),
+            endpoints: probe::probe_all(hosts),
+        })
+    }
+}
+
+fn hide_assignment(assignment: &str) -> String {
+    match assignment.split_once('=') {
+        Some((name, _)) if crate::object::is_sensitive_name(name) => format!("{name}=‹非表示›"),
+        _ => crate::object::hide_text(assignment),
+    }
+}
+
+fn join<T>(thread: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    thread.join().unwrap_or_else(|_| Err(anyhow::anyhow!("読み取り中に異常終了しました")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting_survives_a_shell() {
+        for word in ["plain-1.2/x", "relay-$(POD_INDEX).example.com:443", "it's", "", "a b;rm"] {
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("printf %s {}", quote(word))])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), word);
+        }
+    }
+
+    #[test]
+    fn a_digest_follows_content_and_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "1").unwrap();
+        let first = digest(dir.path()).unwrap();
+        assert_eq!(first, digest(dir.path()).unwrap());
+        std::fs::rename(dir.path().join("a"), dir.path().join("b")).unwrap();
+        assert_ne!(first, digest(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn a_secret_given_with_set_is_hidden() {
+        assert_eq!(hide_assignment("qdrant.apiKey=hunter2"), "qdrant.apiKey=‹非表示›");
+        assert_eq!(hide_assignment("relay.replicas=3"), "relay.replicas=3");
+    }
+}

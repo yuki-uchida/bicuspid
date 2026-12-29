@@ -1,0 +1,22 @@
+[package]
+name = "cutover-cli"
+description = "moq-wasm の変更を適用前に確かめ、適用中を見守る"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "cutover"
+path = "src/main.rs"
+
+[dependencies]
+cutover-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+
+[lints]
+workspace = true

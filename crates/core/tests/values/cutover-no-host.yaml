@@ -1,0 +1,1 @@
+relay: {replicas: 0, service: {shared: {group: next}}, groups: {next: {replicas: 3, image: {tag: 2222222222222222222222222222222222222222}}}}

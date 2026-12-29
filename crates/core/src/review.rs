@@ -1,0 +1,85 @@
+//! One reviewed change, from Helm or from Terraform, in the shape every screen,
+//! report and approval works on.
+
+use jiff::Timestamp;
+use serde::Serialize;
+
+use crate::{
+    assess::{Finding, Level, Passed, RelayFate, Verdict},
+    collect::InputDigest,
+    diff::{Action, Effect, FieldChange, ObjectChange},
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Review {
+    pub tool: Tool,
+    pub title: String,
+    pub environment: String,
+    pub production: bool,
+    pub taken_at: Timestamp,
+    pub verdict: Verdict,
+    pub facts: Vec<(&'static str, String)>,
+    pub headline: String,
+    pub summary: String,
+    pub next: String,
+    pub findings: Vec<Finding>,
+    pub passed: Vec<Passed>,
+    pub relays: Vec<RelayFate>,
+    pub changes: Vec<Row>,
+    pub inputs: Vec<InputDigest>,
+    /// Not shown on its own: `record::approve` hands it out.
+    #[serde(skip)]
+    pub(crate) command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Helm,
+    Terraform,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Row {
+    pub action: Action,
+    pub target: String,
+    pub effect: Effect,
+    pub fields: Vec<FieldChange>,
+}
+
+impl From<ObjectChange> for Row {
+    fn from(change: ObjectChange) -> Self {
+        Self {
+            action: change.action,
+            target: change.id.to_string(),
+            effect: change.effect,
+            fields: change.fields,
+        }
+    }
+}
+
+impl Review {
+    pub fn count(&self, level: Level) -> usize {
+        self.findings.iter().filter(|finding| finding.level == level).count()
+    }
+
+    /// The inputs that are no longer what was reviewed.
+    pub fn changed_inputs(&self) -> Vec<String> {
+        self.inputs
+            .iter()
+            .filter(|input| !input.is_current())
+            .map(|input| format!("確認した後に {} が変わりました", input.path.display()))
+            .collect()
+    }
+}
+
+/// `changed` is whether there is anything to apply.
+pub(crate) fn verdict(findings: &[Finding], changed: bool) -> Verdict {
+    match findings.iter().map(|finding| finding.level).min() {
+        Some(Level::Stop) => Verdict::Stop,
+        // Drift matters even then: applying would undo it.
+        None if !changed => Verdict::NoChange,
+        Some(Level::Unknown | Level::Caution) => Verdict::Review,
+        Some(Level::Note) | None => Verdict::Clear,
+    }
+}

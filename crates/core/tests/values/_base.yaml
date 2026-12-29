@@ -1,0 +1,18 @@
+# A production-like release: three relays behind a shared address, all services on.
+image: {tag: 1111111111111111111111111111111111111111}
+relayUrl: https://relay.example.com
+relay:
+  replicas: 3
+  publicHost: relay-$(POD_INDEX).example.com:443
+  tls: {secretName: relay-tls}
+  service: {shared: {enabled: true, group: main}}
+recorder: {enabled: true, store: gs://bucket/recordings}
+ingestGateway: {enabled: true}
+bots:
+  types:
+    voice-agent:
+      image: ghcr.io/example/voice-agent:1.0
+      maxSeconds: 3600
+      graceSeconds: 30
+      maxRunning: 4
+      args: ["--relay-url", "https://relay.example.com"]

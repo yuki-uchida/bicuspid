@@ -1,0 +1,1 @@
+botDispatcher: {store: gs://bucket/bots}

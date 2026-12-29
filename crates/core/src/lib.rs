@@ -1,0 +1,17 @@
+//! Cutover's logic without any window: read, compare, judge, report.
+
+pub mod assess;
+pub mod collect;
+pub mod config;
+pub mod diff;
+pub mod exec;
+pub mod live;
+pub mod object;
+pub mod phase;
+pub mod probe;
+pub mod record;
+pub mod relay;
+pub mod report;
+pub mod review;
+pub mod tf;
+pub mod watch;

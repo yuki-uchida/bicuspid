@@ -1,0 +1,288 @@
+//! `cutover`, the command line face of Cutover for terminals and CI.
+
+mod doctor;
+mod status;
+mod terraform;
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use cutover_core::{
+    assess::Verdict,
+    collect::{Change, Reader, Snapshot},
+    config::{self, Config},
+    exec::Tools,
+    relay::Topology,
+    report,
+    review::Review,
+    watch,
+};
+
+/// moq-wasm の「今」「変更で何が起きるか」「適用中の動き」を見る道具。クラスタは変更しません。
+#[derive(Parser)]
+#[command(name = "cutover", version, about, disable_help_subcommand = true)]
+struct Cli {
+    /// 設定ファイル。省略すると、今のフォルダから上へ cutover.toml を探します
+    #[arg(long, global = true, env = "CUTOVER_CONFIG")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 今の状態を表示する
+    Status(Place),
+    /// 変更で何が起きるかを確かめる（終了コード: 0 適用できる, 2 停止, 3 人の確認が必要, 1 確かめられない）
+    Check(Check),
+    /// 適用中の動きを追う
+    Watch {
+        #[command(flatten)]
+        place: Place,
+        /// cutover check --save で保存した確認。進み具合も表示します
+        #[arg(long)]
+        review: Option<PathBuf>,
+        /// 確認した変更が終わるか、この秒数が過ぎたら終わる
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    /// Terraform の現状・変更・適用中の動きを見る
+    #[command(subcommand)]
+    Tf(terraform::Command),
+    /// 必要なコマンド・接続・権限を調べる
+    Doctor(Place),
+    /// 設定ファイル cutover.toml のひな形を作る
+    Init,
+}
+
+#[derive(Args)]
+struct Place {
+    /// 環境の名前。設定に 1 つしかなければ省略できます
+    #[arg(short, long)]
+    env: Option<String>,
+}
+
+#[derive(Args)]
+struct Check {
+    #[command(flatten)]
+    place: Place,
+    /// 設定の values の代わりに使うファイル（複数可、後のものが優先）
+    #[arg(short = 'f', long = "values")]
+    values: Vec<PathBuf>,
+    /// Terraform の plan の中の helm_release を確かめる。値を省くと設定の plan を使います
+    #[arg(long, num_args = 0..=1, conflicts_with_all = ["values", "set", "chart"])]
+    plan: Option<Option<PathBuf>>,
+    /// helm の --set と同じ
+    #[arg(long = "set")]
+    set: Vec<String>,
+    /// 設定のチャートの代わりに使うフォルダ
+    #[arg(long)]
+    chart: Option<PathBuf>,
+    #[arg(long, value_enum, default_value_t)]
+    format: Format,
+    /// 確認の元になった情報を保存する。アプリで開くか watch --review に渡せます
+    #[arg(long)]
+    save: Option<PathBuf>,
+    /// 保存した確認を、クラスタにつながずに開く
+    #[arg(long, conflicts_with_all = ["values", "set", "chart", "save", "env"])]
+    snapshot: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+enum Format {
+    #[default]
+    Text,
+    Json,
+    Markdown,
+    Html,
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(error) => {
+            // A reader that left, such as `head`, is not an error.
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+            {
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("エラー: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let load = || -> Result<Config> { Config::load(&config_path(cli.config.as_deref())?) };
+    let mut out = std::io::stdout().lock();
+    match cli.command {
+        Command::Init => {
+            let path = Path::new(config::FILE_NAME);
+            let mut file = std::fs::File::create_new(path)
+                .with_context(|| format!("{} を作れません（すでにある場合は消しません）", path.display()))?;
+            file.write_all(config::TEMPLATE.as_bytes())?;
+            writeln!(out, "{} を作りました。context と values を書き換えて、cutover doctor で確かめてください。", path.display())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Doctor(place) => {
+            let config = load()?;
+            doctor::run(&mut out, &Tools::discover(), config.environment(place.env.as_deref())?)
+        }
+        Command::Status(place) => {
+            let config = load()?;
+            let environment = config.environment(place.env.as_deref())?;
+            let live = Reader { tools: &Tools::discover(), environment }.live()?;
+            status::print(&mut out, environment.title(), &live)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Check(check) => {
+            let snapshot = match &check.snapshot {
+                Some(path) => open(path)?,
+                None => {
+                    let config = load()?;
+                    let environment = config.environment(check.place.env.as_deref())?;
+                    let change = match (&check.plan, Change::from(environment)) {
+                        (Some(plan), _) => Change::from_plan(environment, plan.as_deref())?,
+                        (None, Change::Upgrade { chart, values, .. }) => Change::Upgrade {
+                            chart: check.chart.as_ref().map(std::path::absolute).transpose()?.unwrap_or(chart),
+                            values: if check.values.is_empty() {
+                                values
+                            } else {
+                                check.values.iter().map(std::path::absolute).collect::<Result<_, _>>()?
+                            },
+                            set: check.set.clone(),
+                        },
+                        (None, other) => other,
+                    };
+                    Reader { tools: &Tools::discover(), environment }.review(&change)?
+                }
+            };
+            let review = snapshot.review();
+            if let Some(path) = &check.save {
+                save(path, &serde_json::to_string(&snapshot)?)?;
+            }
+            show(&mut out, &review, check.format)
+        }
+        Command::Tf(command) => {
+            let config = load()?;
+            terraform::run(&mut out, &Tools::discover(), &config, command)
+        }
+        Command::Watch { place, review, timeout } => {
+            let config = load()?;
+            let environment = config.environment(place.env.as_deref())?;
+            let review = review.as_deref().map(open).transpose()?;
+            if let Some(review) = &review {
+                ensure!(
+                    review.place.context == environment.context
+                        && review.place.namespace == environment.namespace
+                        && review.place.release == environment.release,
+                    "この確認は {} のものです。{} には使えません",
+                    review.place.title,
+                    environment.title()
+                );
+            }
+            follow(&mut out, &Reader { tools: &Tools::discover(), environment }, review.as_ref(), timeout)
+        }
+    }
+}
+
+fn show(out: &mut impl Write, review: &Review, format: Format) -> Result<ExitCode> {
+    let text = match format {
+        Format::Text => report::text(review),
+        Format::Json => serde_json::to_string_pretty(review)? + "\n",
+        Format::Markdown => report::markdown(review, None),
+        Format::Html => report::html(review, None),
+    };
+    out.write_all(text.as_bytes())?;
+    Ok(ExitCode::from(match review.verdict {
+        Verdict::Clear | Verdict::NoChange => 0,
+        Verdict::Stop => 2,
+        Verdict::Review => 3,
+    }))
+}
+
+fn config_path(given: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = given {
+        return Ok(path.to_owned());
+    }
+    Config::find(&std::env::current_dir()?)
+        .context("cutover.toml が見つかりません。cutover init で作るか、--config で指定してください")
+}
+
+fn open(path: &Path) -> Result<Snapshot> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("{} を開けません", path.display()))?;
+    Snapshot::parse(&text)
+}
+
+/// It holds no secret, but the shape of a production cluster is not for everyone.
+fn save(path: &Path, text: &str) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("{} に保存できません", path.display()))?;
+    file.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+fn follow(out: &mut impl Write, reader: &Reader, review: Option<&Snapshot>, timeout: Option<u64>) -> Result<ExitCode> {
+    let started = std::time::Instant::now();
+    let plan = review.map(|review| {
+        (Topology::from_manifests(&review.before), Topology::from_manifests(&review.after))
+    });
+    let mut last = reader.live()?;
+    status::print(out, reader.environment.title(), &last)?;
+    let mut shown = Vec::new();
+    let mut lost = false;
+    loop {
+        if let Some((before, after)) = &plan {
+            let steps = watch::progress(before, after, &last);
+            if steps != shown {
+                writeln!(out, "\n進み具合")?;
+                for step in &steps {
+                    writeln!(out, "  {} {}（{}）", status::mark(step.state), step.title, step.detail)?;
+                }
+                shown = steps;
+            }
+            if watch::is_finished(&shown) {
+                writeln!(out, "\n確認した変更が終わりました。")?;
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+        if timeout.is_some_and(|limit| started.elapsed() >= Duration::from_secs(limit)) {
+            if plan.is_some() {
+                bail!("時間内に終わりませんでした");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        out.flush()?;
+        std::thread::sleep(Duration::from_secs(2));
+        match reader.live() {
+            Ok(now) => {
+                if std::mem::take(&mut lost) {
+                    writeln!(out, "再びつながりました")?;
+                }
+                for event in watch::events(&last, &now) {
+                    writeln!(out, "{}  {}", status::clock(event.at), event.text)?;
+                }
+                last = now;
+            }
+            Err(error) if !lost => {
+                lost = true;
+                writeln!(out, "クラスタを読めません。つながるまで続けます: {error:#}")?;
+            }
+            Err(_) => {}
+        }
+    }
+}
