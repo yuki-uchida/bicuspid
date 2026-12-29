@@ -1,4 +1,7 @@
-use std::io::{Result, Write};
+use std::{
+    io::{Result, Write},
+    net::IpAddr,
+};
 
 use cutover_core::{
     live::LiveState,
@@ -24,6 +27,14 @@ pub fn mark(state: StepState) -> &'static str {
     }
 }
 
+fn list(addresses: &[IpAddr]) -> String {
+    addresses
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn print(out: &mut impl Write, title: &str, live: &LiveState) -> Result<()> {
     let map = Map::now(live);
     writeln!(out, "{title} の現在（{}）", clock(live.taken_at))?;
@@ -37,8 +48,13 @@ pub fn print(out: &mut impl Write, title: &str, live: &LiveState) -> Result<()> 
         Some(shared) => {
             writeln!(
                 out,
-                "  共有アドレス {} → {}",
+                "  共有アドレス {}{} → {}",
                 shared.service,
+                if shared.addresses.is_empty() {
+                    String::new()
+                } else {
+                    format!("（{}）", list(&shared.addresses))
+                },
                 shared.target.as_deref().unwrap_or("全グループ")
             )?;
         }
@@ -63,9 +79,14 @@ pub fn print(out: &mut impl Write, title: &str, live: &LiveState) -> Result<()> 
                 |count| format!("{count} セッション"),
             );
             let node = relay.node.as_deref().unwrap_or("ノード未定");
+            let addresses = match &relay.addresses {
+                Some(addresses) if addresses.is_empty() => "  外部 IP はまだありません".to_owned(),
+                Some(addresses) => format!("  外部 IP {}", list(addresses)),
+                None => String::new(),
+            };
             writeln!(
                 out,
-                "    {}  {state}  {sessions}  {}  {node}",
+                "    {}  {state}  {sessions}  {}  {node}{addresses}",
                 relay.name, relay.tag
             )?;
         }

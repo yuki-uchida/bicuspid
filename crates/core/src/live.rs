@@ -149,7 +149,33 @@ fn is_true(condition: Option<&Value>) -> bool {
     condition.is_some_and(|condition| condition["status"] == "True")
 }
 
+/// What the usual problems of a Pod mean. The cluster's own words are long, so
+/// they stay with the Pod.
+pub fn in_short(problem: &str) -> String {
+    let reason = problem.split(':').next().unwrap_or_default();
+    let meaning = match reason {
+        "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName" => "イメージを取得できません",
+        "CrashLoopBackOff" => "起動してもすぐに終了し、再起動を繰り返しています",
+        "CreateContainerConfigError" => "Secret か ConfigMap が足りず、起動できません",
+        "CreateContainerError" | "RunContainerError" => "コンテナを起動できません",
+        _ if problem.contains("nodes are available") => "置けるノードがありません",
+        _ => {
+            let mut text: String = problem.chars().take(80).collect();
+            if text.len() < problem.len() {
+                text.push('…');
+            }
+            return text;
+        }
+    };
+    meaning.to_owned()
+}
+
 impl Pod {
+    /// Waits for something it never got, so none of its containers has run.
+    pub fn is_stuck(&self) -> bool {
+        !self.ready && self.restarts == 0 && self.problem.is_some() && !self.finished
+    }
+
     pub fn all(objects: &ManifestSet) -> Vec<Self> {
         objects
             .of_kind("Pod")
@@ -293,7 +319,14 @@ impl LiveState {
             .sum()
     }
 
-    /// The addresses of a relay's own load balancer.
+    /// The addresses of the Service a relay has for itself, which has the name
+    /// of its Pod. `None` when that is no load balancer.
+    pub fn own_addresses(&self, relay: &str) -> Option<Vec<IpAddr>> {
+        let service = self.objects.get("Service", relay)?;
+        (service["spec"]["type"] == "LoadBalancer").then(|| self.load_balancer_ips(relay))
+    }
+
+    /// The external addresses of a Service.
     pub fn load_balancer_ips(&self, service: &str) -> Vec<IpAddr> {
         self.objects
             .get("Service", service)

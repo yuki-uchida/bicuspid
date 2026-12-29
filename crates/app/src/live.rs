@@ -4,6 +4,7 @@ use cutover_core::{
     live::LiveState,
     map::Map,
     phase::Phase,
+    review::Tool,
     tf::progress::{Outcome, Progress},
     watch::{Event, Sample, Step, StepState},
 };
@@ -17,7 +18,7 @@ use jiff::Timestamp;
 
 use crate::{
     app::Workspace,
-    draw::{card, clock, event_color, heading, hue, muted, relay_map, step_mark},
+    draw::{card, clock, event_color, heading, hue, muted, relay_map, stamp, step_mark},
     space::{Playback, Space, Tape},
 };
 
@@ -36,8 +37,22 @@ impl Workspace {
             .ready()
             .and_then(|reviewed| reviewed.review.way_back)
             .map(|way_back| muted(format!("戻すとき: {way_back}"), cx));
-        let applying = space.progress.outcome != Outcome::Waiting;
-        let mut events: Vec<&Event> = watch.events.iter().chain(&space.progress.events).collect();
+        let progress = space.progress();
+        let mut events: Vec<&Event> = watch
+            .events
+            .iter()
+            .chain(progress.into_iter().flat_map(|progress| &progress.events))
+            .collect();
+        // Until the operator starts the command, there is nothing to show yet.
+        let awaited = space.follow.is_some()
+            && space
+                .environment()
+                .and_then(|environment| environment.terraform.as_ref()?.log.as_ref())
+                .is_some()
+            && space
+                .reviewed
+                .ready()
+                .is_some_and(|reviewed| reviewed.review.tool == Tool::Terraform);
         events.sort_by_key(|event| event.at);
         v_flex()
             .w_full()
@@ -52,8 +67,7 @@ impl Workspace {
                     .gap_3()
                     .child(muted(
                         match &follow.tape {
-                            Tape::Running(_) => "適用中の動きを記録しています。ほかの画面に移っても続きます。Cutover を終了すると止まります。".to_owned(),
-                            Tape::Done => "記録が終わりました。".to_owned(),
+                            Tape::Running(_) => "動きを記録しています。「見守りを終える」を押すまで、ほかの画面に移っても続きます。Cutover を終了すると止まります。".to_owned(),
                             Tape::Broken(reason) => format!("記録は途中で止まりました。画面の表示は続きます。{reason}"),
                         },
                         cx,
@@ -76,7 +90,7 @@ impl Workspace {
                             ),
                     )
             }))
-            .when(watch.is_finished(), |page| page.child(finished(space, &steps, cx)))
+            .children(watch.finished_at.map(|at| finished(space, at, watch.is_finished(), &steps, cx)))
             .child(
                 h_flex()
                     .w_full()
@@ -90,7 +104,9 @@ impl Workspace {
                             .when(!steps.is_empty(), |left| {
                                 left.child(card(cx).child(heading("進み具合")).children(self::steps(&steps, cx)).children(way_back))
                             })
-                            .when(applying, |left| left.child(terraform(&space.progress, cx)))
+                            .when(awaited || progress.is_some(), |left| {
+                                left.child(terraform(progress, cx))
+                            })
                             .child(card(cx).child(heading("リレー")).child(relay_map(&Map::now(&watch.last), None, cx))),
                     )
                     .child(
@@ -99,7 +115,7 @@ impl Workspace {
                             .flex_shrink_0()
                             .gap_4()
                             .child(sessions(&watch.samples, &watch.last, cx))
-                            .child(timeline(&events, cx)),
+                            .child(timeline(&events, watch.last.taken_at, cx)),
                     ),
             )
             .into_any_element()
@@ -108,7 +124,14 @@ impl Workspace {
     fn player(&self, id: u64, playback: &Playback, cx: &mut Context<Self>) -> Div {
         let (at, all) = (playback.at, playback.states.len());
         let ended = at + 1 == all;
-        h_flex()
+        let cut_short = playback.is_cut_short.then(|| {
+            Alert::warning(
+                "cut-short",
+                "記録している途中で Cutover が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。",
+            )
+            .title("この記録は、終わりが欠けています")
+        });
+        let buttons = h_flex()
             .gap_3()
             .child(
                 Button::new("play")
@@ -144,24 +167,34 @@ impl Workspace {
                     .states
                     .get(at)
                     .map(|state| muted(format!("{} の状態", clock(state.taken_at)), cx)),
-            )
+            );
+        v_flex().gap_3().children(cut_short).child(buttons)
     }
 }
 
 /// The change is over; whether it went well is said in the same breath.
-fn finished(space: &Space, steps: &[Step], cx: &App) -> Div {
-    let fine = steps.iter().all(|step| step.state == StepState::Done);
+fn finished(space: &Space, at: Timestamp, still: bool, steps: &[Step], cx: &App) -> Div {
+    let fine = still && steps.iter().all(|step| step.state == StepState::Done);
+    let at = clock(at);
     let (icon, color, title) = if fine {
         (
             IconName::CircleCheck,
             cx.theme().success,
-            "確認した変更が、確認したとおりに終わりました",
+            format!("確認した変更が、{at} に、確認したとおりに終わりました"),
         )
-    } else {
+    } else if still {
         (
             IconName::TriangleAlert,
             cx.theme().warning,
-            "変更は終わりましたが、下の「進み具合」に確かめることが残っています",
+            format!("変更は {at} に終わりましたが、下の「進み具合」に確かめることが残っています"),
+        )
+    } else {
+        (
+            IconName::CircleX,
+            cx.theme().danger,
+            format!(
+                "変更は {at} に終わりましたが、その後でリレーの状態が変わりました。「進み具合」と「できごと」を確かめてください"
+            ),
         )
     };
     let phase = space
@@ -222,9 +255,12 @@ fn steps(steps: &[Step], cx: &App) -> Vec<Div> {
         .collect()
 }
 
-fn terraform(progress: &Progress, cx: &App) -> Div {
+fn terraform(progress: Option<&Progress>, cx: &App) -> Div {
+    let Some(progress) = progress else {
+        return card(cx).child(heading("Terraform はまだ始まっていません"));
+    };
     let title = match progress.outcome {
-        Outcome::Waiting => "Terraform はまだ始まっていません",
+        Outcome::Waiting => "Terraform の適用を待っています",
         Outcome::Running => "Terraform が適用しています",
         Outcome::Done => "Terraform の適用が終わりました",
         Outcome::Failed => "Terraform の適用は途中で失敗しました。終わったものは元に戻りません",
@@ -235,8 +271,12 @@ fn terraform(progress: &Progress, cx: &App) -> Div {
         .iter()
         .map(|(_, step)| step.clone())
         .collect();
+    // The log stays after the apply, so this may be about last week.
+    let last = progress
+        .last_at
+        .map(|at| muted(format!("最後の記録は {}", stamp(at, Timestamp::now())), cx));
     card(cx)
-        .child(heading(title))
+        .child(v_flex().child(heading(title)).children(last))
         .when(silent, |card| {
             card.child(Alert::warning(
                 "silent",
@@ -323,7 +363,7 @@ fn sessions(samples: &[Sample], now: &LiveState, cx: &App) -> Div {
         .child(div().w_full().h(px(170.)).child(chart))
 }
 
-fn timeline(events: &[&Event], cx: &App) -> Div {
+fn timeline(events: &[&Event], today: Timestamp, cx: &App) -> Div {
     card(cx)
         .child(heading("できごと"))
         .when(events.is_empty(), |card| {
@@ -343,7 +383,7 @@ fn timeline(events: &[&Event], cx: &App) -> Div {
                         .rounded_full()
                         .bg(event_color(event.kind, cx)),
                 )
-                .child(muted(clock(event.at), cx).flex_shrink_0())
+                .child(muted(stamp(event.at, today), cx).flex_shrink_0())
                 .child(div().flex_1().min_w_0().child(event.text.clone()))
         }))
 }

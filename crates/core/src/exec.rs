@@ -59,6 +59,10 @@ pub enum Query<'a> {
         dir: &'a Path,
         plan: Option<&'a Path>,
     },
+    /// The whole state, secrets included. `tf` keeps only its version.
+    TerraformState {
+        dir: &'a Path,
+    },
 }
 
 /// Reads the relays' own registrations. `EVAL_RO` makes Redis refuse any write,
@@ -90,7 +94,9 @@ impl Query<'_> {
             | Self::HelmStatus
             | Self::HelmManifest
             | Self::HelmTemplate { .. } => "helm",
-            Self::TerraformVersion | Self::TerraformShow { .. } => "terraform",
+            Self::TerraformVersion | Self::TerraformShow { .. } | Self::TerraformState { .. } => {
+                "terraform"
+            }
         }
     }
 
@@ -236,6 +242,11 @@ impl Query<'_> {
                     add(&[plan]);
                 }
             }
+            Self::TerraformState { dir } => {
+                let mut chdir = OsString::from("-chdir=");
+                chdir.push(dir);
+                add(&[&chdir, &"state", &"pull"]);
+            }
         }
         arguments
     }
@@ -360,7 +371,7 @@ fn run(command: &mut Command, timeout: Duration) -> Result<String> {
         // An error can quote a rendered manifest.
         bail!(
             "{}",
-            crate::object::hide_text(last_lines(message.trim(), 6))
+            crate::object::hide_text(last_lines(&without_log(&message), 6))
         );
     }
     String::from_utf8(stdout).context("出力が UTF-8 ではありません")
@@ -374,6 +385,28 @@ fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
         let _ = sender.send(bytes);
     });
     receiver
+}
+
+/// kubectl logs every attempt in the format of klog, such as
+/// `E1230 09:00:00.000000    1234 memcache.go:265] ...`, before it says in one
+/// line what is wrong.
+fn without_log(message: &str) -> String {
+    let is_log = |line: &str| {
+        let mut letters = line.chars();
+        letters.next().is_some_and(|c| "IWEF".contains(c))
+            && letters.by_ref().take(4).all(|c| c.is_ascii_digit())
+            && line.contains(".go:")
+    };
+    let said: Vec<&str> = message
+        .trim()
+        .lines()
+        .filter(|line| !is_log(line))
+        .collect();
+    if said.is_empty() {
+        message.trim().to_owned()
+    } else {
+        said.join("\n")
+    }
 }
 
 fn last_lines(text: &str, count: usize) -> &str {
@@ -417,6 +450,9 @@ mod tests {
                 dir: Path::new("/t"),
                 plan: None,
             },
+            Query::TerraformState {
+                dir: Path::new("/t"),
+            },
         ]
     }
 
@@ -443,12 +479,14 @@ mod tests {
                     _ => false,
                 },
                 "helm" => matches!(verb, "version" | "status" | "get" | "template"),
-                "terraform" => matches!(verb, "version" | "show"),
+                "terraform" => {
+                    matches!(verb, "version" | "show") || command.ends_with(" state pull")
+                }
                 other => panic!("{other}"),
             };
             assert!(reads, "{command}");
             // Whatever talks to a cluster names it.
-            if !matches!(verb, "version" | "show") {
+            if query.program() != "terraform" && verb != "version" {
                 assert!(
                     arguments.iter().any(|argument| argument == "ctx"),
                     "{command}"
@@ -483,6 +521,21 @@ mod tests {
         assert!(
             error.contains("cannot reach") && !error.contains("hunter2"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn an_error_is_not_buried_under_what_kubectl_logs() {
+        let attempt = r#"E1230 09:12:33.104214   81236 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list""#;
+        let refused = "The connection to the server 127.0.0.1:6443 was refused";
+        assert_eq!(
+            without_log(&format!("{attempt}\n{attempt}\n{refused}\n")),
+            refused
+        );
+        assert_eq!(without_log(&format!("{attempt}\n")), attempt);
+        assert_eq!(
+            without_log("Error: no\nEvery line stays"),
+            "Error: no\nEvery line stays"
         );
     }
 

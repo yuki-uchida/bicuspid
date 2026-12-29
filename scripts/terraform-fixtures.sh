@@ -80,3 +80,12 @@ TF_VAR_db_password=hunter3 "$terraform" -chdir="$work" plan -no-color -input=fal
 "$terraform" -chdir="$work" show -json tfplan > "$here/plan.json"
 "$terraform" -chdir="$work" show -json > "$here/state.json"
 grep -E '^Plan:' "$work/plan.txt"
+
+# A plan file with the state it was made on.
+small=$(mktemp -d)
+printf 'resource "terraform_data" "a" {\n  input = "one"\n}\n' > "$small/main.tf"
+"$terraform" -chdir="$small" init -no-color > /dev/null
+"$terraform" -chdir="$small" apply -auto-approve -no-color > /dev/null
+"$terraform" -chdir="$small" plan -no-color -replace=terraform_data.a -out=tfplan > /dev/null
+"$terraform" -chdir="$small" state pull > "$here/small.tfstate"
+cp "$small/tfplan" "$here/small.tfplan"

@@ -12,7 +12,7 @@
 | `label` | | 画面に出す名前 |
 | `production` | | `true` にすると赤い **本番** の印を付ける |
 | `context` | はい | `kubectl` の context |
-| `server` | | API サーバーの URL。違うクラスタへの接続を拒否する |
+| `server` | | API サーバーの URL。違うクラスタへの接続を拒否する。本番で省くと `cutover doctor` が `✗` にする |
 | `namespace` | はい | リリースの namespace |
 | `release` | はい | Helm のリリース名 |
 | `chart` | はい | moq-wasm のチャートのフォルダ |
@@ -21,7 +21,7 @@
 | `[environment.terraform]` | | Terraform も見る場合に書く |
 | `dir` | はい | `terraform init` を済ませたフォルダ |
 | `plan` | | `terraform plan -out` のファイル。`terraform show -json` の `.json` も確認できるが、適用のコマンドは出ない |
-| `log` | | `terraform apply -json` の出力を書くファイル |
+| `log` | | `terraform apply -json` の出力を書くファイル。フォルダがなければ、適用のコマンドが作る |
 
 ## 言葉
 
@@ -80,6 +80,8 @@
 ## 読み取りの間隔
 
 **ライブ** を開いている間と、適用を記録している間は 2 秒ごとに読みます。それ以外は、選んでいる環境だけを 10 秒ごとに読みます。
+
+`適用中の動き.jsonl` には、何かが起きてから 1 分間はすべての読み取りを残します。何も起きない時間が続くと、間隔を少しずつ広げます。
 
 ## ファイルの場所
 

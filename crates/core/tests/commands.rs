@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use cutover_core::{
+    assess::Level,
     collect::{Change, InputDigest, Snapshot},
     config::Terraform,
     live::Fetched,
@@ -135,9 +136,21 @@ fn the_release_of_a_larger_plan_is_not_applied_alone() {
         approve(&snapshot.review()).unwrap().command,
         format!("terraform -chdir=/infra apply '{}'", plan.display())
     );
+    // The plan is only as good as the state it was made on.
+    let stale = |snapshot: &Snapshot| {
+        let findings = snapshot.review().findings;
+        let finding = findings.iter().find(|one| one.rule == "stale-plan");
+        finding.map(|finding| finding.level)
+    };
+    assert_eq!(stale(&snapshot), Some(Level::Unknown));
+    snapshot.plan_is_latest = Some(Fetched::Known(true));
+    assert_eq!(stale(&snapshot), None);
     snapshot.plan_has_more = true;
     let reason = approve(&snapshot.review()).unwrap_err();
     assert!(reason.contains("リリースのほかも変えます"), "{reason}");
+    snapshot.plan_is_latest = Some(Fetched::Known(false));
+    let reason = approve(&snapshot.review()).unwrap_err();
+    assert!(reason.contains("停止"), "{reason}");
 }
 
 #[test]

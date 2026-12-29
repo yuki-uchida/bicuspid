@@ -25,7 +25,7 @@ impl Team {
         std::fs::write(at.join("next.yaml"), "# after\n").unwrap();
         std::fs::write(at.join("same.yaml"), "# before\n").unwrap();
         let team = Self { folder };
-        team.configure("");
+        team.configure("server = \"https://127.0.0.1:6443\"\n");
         team
     }
 
@@ -126,7 +126,11 @@ fn check_without_a_change_is_fine() {
     expect(
         &Team::new().run(&["check", "-f", "same.yaml"]),
         0,
-        &["変更はありません", "リレーは変わらない"],
+        &[
+            "変更はありません",
+            "リレーは変わらない",
+            "適用するものはありません",
+        ],
     );
 }
 
@@ -158,6 +162,18 @@ fn doctor_checks_everything_a_change_needs() {
         &Team::new().run(&["doctor"]),
         0,
         &["kubectl", "helm", "東京本番", "revision"],
+    );
+}
+
+/// A kubeconfig may point the same name at another cluster one day.
+#[test]
+fn doctor_wants_production_pinned_to_its_server() {
+    let team = Team::new();
+    team.configure("");
+    expect(
+        &team.run(&["doctor"]),
+        1,
+        &["設定に server がありません", "https://127.0.0.1:6443"],
     );
 }
 

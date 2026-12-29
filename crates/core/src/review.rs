@@ -78,6 +78,16 @@ impl Review {
     }
 }
 
+/// What to do now. `usual` is for a change that may be applied.
+pub(crate) fn next_step(verdict: Verdict, usual: &str) -> String {
+    match verdict {
+        Verdict::Stop => "適用せずに、「停止」の項目を直して確認し直します。",
+        Verdict::NoChange => "適用するものはありません。",
+        Verdict::Review | Verdict::Clear => usual,
+    }
+    .to_owned()
+}
+
 /// With the offset, because a report is read in other places than it is made.
 pub(crate) fn time(at: Timestamp) -> String {
     at.to_zoned_datetime(jiff::tz::TimeZone::system())

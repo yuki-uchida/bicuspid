@@ -62,6 +62,7 @@ pub struct Playback {
     /// The state on screen.
     pub at: usize,
     pub playing: bool,
+    pub is_cut_short: bool,
     review: Option<collect::Snapshot>,
 }
 
@@ -73,9 +74,10 @@ pub struct Space {
     pub production: bool,
     pub source: Source,
     pub watch: Option<Watch>,
-    /// Since when the cluster cannot be read, and why.
-    pub lost: Option<(Timestamp, String)>,
-    pub reading: bool,
+    /// Why the cluster cannot be read. `watch` still has the last good look.
+    pub lost: Option<String>,
+    /// Since when an answer is awaited.
+    pub reading: Option<Instant>,
     pub read_at: Option<Instant>,
     pub draft: Draft,
     pub reviewed: Load<Box<Reviewed>>,
@@ -87,14 +89,13 @@ pub struct Space {
 
 /// A change that is being applied and recorded.
 pub struct Follow {
+    pub since: Timestamp,
     pub folder: PathBuf,
     pub tape: Tape,
 }
 
 pub enum Tape {
     Running(Recorder),
-    /// The change came to its end.
-    Done,
     Broken(String),
 }
 
@@ -206,7 +207,7 @@ impl Space {
             source,
             watch: None,
             lost: None,
-            reading: false,
+            reading: None,
             read_at: None,
             draft,
             reviewed: Load::Idle,
@@ -235,6 +236,7 @@ impl Space {
             anyhow::Ok(Recording {
                 review: Some(snapshot),
                 states,
+                is_cut_short: false,
             })
         });
         let recording = match recording {
@@ -249,6 +251,7 @@ impl Space {
                     Recording {
                         review: None,
                         states,
+                        is_cut_short: false,
                     },
                 );
                 space.production = snapshot.production;
@@ -276,6 +279,7 @@ impl Space {
                 states: recording.states,
                 at: 0,
                 playing: false,
+                is_cut_short: recording.is_cut_short,
                 review: review.clone(),
             })),
         );
@@ -310,22 +314,18 @@ impl Space {
         } else {
             RESTING
         };
-        !self.reading && self.read_at.is_none_or(|at| at.elapsed() >= pause)
+        self.reading.is_none() && self.read_at.is_none_or(|at| at.elapsed() >= pause)
     }
 
-    /// Takes the answer of the cluster.
-    pub fn take(&mut self, answer: Result<LiveState>) {
-        self.reading = false;
+    /// Takes the answer of the cluster, and tells what nobody should miss.
+    pub fn take(&mut self, answer: Result<LiveState>) -> Option<&'static str> {
+        self.reading = None;
         self.read_at = Some(Instant::now());
         let state = match answer {
             Ok(state) => state,
             Err(error) => {
-                let since = self
-                    .lost
-                    .take()
-                    .map_or_else(Timestamp::now, |(since, _)| since);
-                self.lost = Some((since, format!("{error:#}")));
-                return;
+                self.lost = Some(format!("{error:#}"));
+                return None;
             }
         };
         self.lost = None;
@@ -336,23 +336,39 @@ impl Space {
         {
             reviewed.stale = snapshot.outdated(&state);
         }
-        if let Some(follow) = &mut self.follow {
-            follow.add(&state);
-        }
         match &mut self.watch {
             Some(watch) => {
-                watch.push(state);
+                let (ended, was) = (watch.finished_at, watch.is_finished());
+                let eventful = !watch.push(state).is_empty();
+                if let Some(follow) = &mut self.follow {
+                    follow.add(&watch.last, eventful);
+                }
+                match (ended, watch.finished_at) {
+                    (None, Some(_)) => {
+                        Some("変更が終わりました。「ライブ」で結果を確かめてください")
+                    }
+                    (Some(_), _) if was && !watch.is_finished() => Some(
+                        "変更が終わった後で、リレーの状態が変わりました。「ライブ」を見てください",
+                    ),
+                    _ => None,
+                }
             }
-            None => self.watch = Some(Watch::new(state, None)),
-        }
-        if self.watch.as_ref().is_some_and(Watch::is_finished) {
-            // The last state is in the file; the folder stays for the screen.
-            if let Some(Follow { tape, .. }) = &mut self.follow
-                && matches!(tape, Tape::Running(_))
-            {
-                *tape = Tape::Done;
+            None => {
+                self.watch = Some(Watch::new(state, None));
+                None
             }
         }
+    }
+
+    /// What Terraform reports. While a change is followed, the log of an
+    /// earlier apply says nothing about it.
+    pub fn progress(&self) -> Option<&Progress> {
+        let since = self.follow.as_ref().map(|follow| follow.since);
+        Some(&self.progress).filter(|progress| {
+            progress
+                .last_at
+                .is_some_and(|at| since.is_none_or(|since| at >= since))
+        })
     }
 
     /// Shows the state `at` of a recording, with everything before it.
@@ -440,7 +456,7 @@ impl Space {
             Ok(mut follow) => {
                 if let Some(watch) = &mut self.watch {
                     watch.expect(reviewed.saved.release());
-                    follow.add(&watch.last);
+                    follow.add(&watch.last, true);
                 }
                 reviewed.refused = None;
                 reviewed.record = Some(record);
@@ -491,15 +507,16 @@ impl Follow {
         let recorder =
             Recorder::create(&folder.join("適用中の動き.jsonl"), reviewed.saved.release())?;
         Ok(Self {
+            since: record.reviewed_at,
             folder,
             tape: Tape::Running(recorder),
         })
     }
 
     /// A full disk must not stop the view that the operator needs right now.
-    fn add(&mut self, state: &LiveState) {
+    fn add(&mut self, state: &LiveState, eventful: bool) {
         if let Tape::Running(recorder) = &mut self.tape
-            && let Err(error) = recorder.add(state)
+            && let Err(error) = recorder.add(state, eventful)
         {
             self.tape = Tape::Broken(format!("{error:#}"));
         }

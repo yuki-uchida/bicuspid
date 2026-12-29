@@ -62,6 +62,7 @@ fn snapshot(plan: Plan, live: Fetched<LiveState>) -> Snapshot {
         },
         plan,
         live,
+        is_latest: Fetched::Known(true),
     }
 }
 
@@ -822,4 +823,23 @@ fn quiet_updates_that_matter_later_are_mentioned() {
         Level::Caution,
         "ネットワークタグ",
     );
+}
+
+#[test]
+fn a_plan_made_before_another_apply_is_stopped() {
+    let reviewed = |is_latest| {
+        let mut snapshot = snapshot(Plan::parse(PLAN).unwrap(), Fetched::Known(live()));
+        snapshot.is_latest = is_latest;
+        snapshot.review()
+    };
+    let level = |review: &Review| {
+        let finding = review.findings.iter().find(|one| one.rule == "stale-plan");
+        finding.map(|finding| finding.level)
+    };
+    assert_eq!(level(&reviewed(Fetched::Known(true))), None);
+    let old = reviewed(Fetched::Known(false));
+    assert_eq!(level(&old), Some(Level::Stop));
+    assert_eq!(old.verdict, Verdict::Stop);
+    let unknown = reviewed(Fetched::Unavailable("権限がありません".into()));
+    assert_eq!(level(&unknown), Some(Level::Unknown));
 }

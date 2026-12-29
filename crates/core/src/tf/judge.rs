@@ -10,7 +10,7 @@ use super::{Change, Plan, PlannedAction};
 use crate::{
     assess::{Level, Report},
     diff::{Effect, FieldChange},
-    live::LiveState,
+    live::{Fetched, LiveState},
     object::component,
 };
 
@@ -40,6 +40,8 @@ struct Item<'a> {
 
 struct Case<'a> {
     plan: &'a Plan,
+    /// Whether the plan was made on the state as it is now.
+    latest: &'a Fetched<bool>,
     live: Option<&'a LiveState>,
     now: Timestamp,
     items: Vec<Item<'a>>,
@@ -50,6 +52,7 @@ type Rule = fn(&mut Case, &mut Report);
 const RULES: &[(&str, Rule)] = &[
     ("plan-complete", plan_complete),
     ("plan-age", plan_age),
+    ("stale-plan", stale_plan),
     ("outside-changes", outside_changes),
     ("refused", refused),
     ("data", data),
@@ -68,7 +71,12 @@ const RULES: &[(&str, Rule)] = &[
     ("unexplained", unexplained),
 ];
 
-pub(super) fn judge(plan: &Plan, live: Option<&LiveState>, now: Timestamp) -> Judged {
+pub(super) fn judge(
+    plan: &Plan,
+    latest: &Fetched<bool>,
+    live: Option<&LiveState>,
+    now: Timestamp,
+) -> Judged {
     let items = plan
         .changes
         .iter()
@@ -91,6 +99,7 @@ pub(super) fn judge(plan: &Plan, live: Option<&LiveState>, now: Timestamp) -> Ju
         .collect();
     let mut case = Case {
         plan,
+        latest,
         live,
         now,
         items,
@@ -300,6 +309,10 @@ fn plan_age(case: &mut Case, report: &mut Report) {
             "terraform plan をやり直して、確認し直します。",
         );
     }
+}
+
+fn stale_plan(case: &mut Case, report: &mut Report) {
+    crate::assess::plan_state(case.latest, report);
 }
 
 fn outside_changes(case: &mut Case, report: &mut Report) {

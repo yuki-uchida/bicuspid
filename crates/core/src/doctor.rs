@@ -66,6 +66,15 @@ impl Reader<'_> {
                     .and_then(|_| exists(&terraform.dir)),
             );
         }
+        if environment.production && environment.server.is_none() {
+            report(
+                "本番の接続先の固定",
+                Err(anyhow::anyhow!(
+                    "設定に server がありません。kubeconfig の {} が別のクラスタを指していても気づけません。下の「接続先」が本番なら、その URL を server に書きます",
+                    environment.context
+                )),
+            );
+        }
         if !report("接続先", self.server()) {
             return;
         }

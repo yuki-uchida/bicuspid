@@ -32,6 +32,7 @@ type Rule = fn(&Context, &mut Report);
 
 const RULES: &[(&str, Rule)] = &[
     ("live", live_is_readable),
+    ("stale-plan", stale_plan),
     ("release-status", release_status),
     ("drift", drift),
     ("rejected-update", rejected_update),
@@ -112,6 +113,12 @@ fn live_is_readable(context: &Context, report: &mut Report) {
                 )
                 .because([reason.clone()]);
         }
+    }
+}
+
+fn stale_plan(context: &Context, report: &mut Report) {
+    if let Some(latest) = context.input.plan_is_latest {
+        super::plan_state(latest, report);
     }
 }
 

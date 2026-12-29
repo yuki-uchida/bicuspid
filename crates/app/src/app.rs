@@ -1,10 +1,10 @@
 //! The window: which space and page are open, and the work behind them.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
@@ -24,6 +24,7 @@ use gpui_kit::component::{
     notification::Notification,
     scroll::ScrollableElement as _,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
+    spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -32,7 +33,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 
 use crate::{
-    draw::{clock, muted, show_path},
+    draw::{clock, muted, show_path, stamp},
     settings::{self, Home, Settings},
     space::{Draft, Kind, Load, Reviewed, Saved, Space},
 };
@@ -111,6 +112,8 @@ pub struct Workspace {
     config: Option<PathBuf>,
     pub config_error: Option<String>,
     spaces: Vec<Space>,
+    /// The titles of files that are still being read.
+    opening: BTreeMap<u64, String>,
     next_id: u64,
     selected: Option<u64>,
     pub page: Page,
@@ -147,6 +150,7 @@ impl Workspace {
             home,
             tools: None,
             spaces: Vec::new(),
+            opening: BTreeMap::new(),
             next_id: 0,
             selected: None,
             page: Page::Now,
@@ -260,14 +264,34 @@ impl Workspace {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("{} を開けません", path.display()));
-        self.add_file(title, text, cx);
+        let path = path.to_owned();
+        self.add_file(title, cx, move || {
+            std::fs::read_to_string(&path)
+                .with_context(|| format!("{} を開けません", path.display()))
+        });
     }
 
-    fn add_file(&mut self, title: String, text: Result<String>, cx: &mut Context<Self>) {
+    /// A long recording takes some seconds to read, so not on this thread.
+    fn add_file(
+        &mut self,
+        title: String,
+        cx: &mut Context<Self>,
+        read: impl FnOnce() -> Result<String> + Send + 'static,
+    ) {
         let id = self.id();
-        match text.and_then(|text| Space::file(id, title, &text)) {
+        self.opening.insert(id, title.clone());
+        let space = cx.background_spawn(async move { Space::file(id, title, &read()?) });
+        cx.spawn(async move |this, cx| {
+            let space = space.await;
+            this.update(cx, |this, cx| this.show_file(id, space, cx))
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
+    }
+
+    fn show_file(&mut self, id: u64, space: Result<Space>, cx: &mut Context<Self>) {
+        self.opening.remove(&id);
+        match space {
             Ok(space) => {
                 self.page = match space.playback() {
                     Some(playback) if playback.states.len() > 1 => Page::Live,
@@ -282,11 +306,9 @@ impl Workspace {
     }
 
     pub fn open_exercise(&mut self, cx: &mut Context<Self>) {
-        self.add_file(
-            "練習：切り替えの記録".to_owned(),
-            Ok(EXERCISE.to_owned()),
-            cx,
-        );
+        self.add_file("練習：切り替えの記録".to_owned(), cx, || {
+            Ok(EXERCISE.to_owned())
+        });
     }
 
     fn close_file(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -378,17 +400,18 @@ impl Workspace {
                 let Some(space) = this.space(id) else { return };
                 let failed = progress.outcome == Outcome::Failed
                     && space.progress.outcome == Outcome::Running;
-                space.take(answer);
+                let news = space.take(answer);
                 space.progress = progress;
                 let title = space.title.clone();
-                if failed {
-                    this.messages
-                        .push(format!("{title}: Terraform の適用が途中で失敗しました"));
+                let failed = failed.then_some("Terraform の適用が途中で失敗しました");
+                // The operator may be on another page.
+                for news in news.into_iter().chain(failed) {
+                    this.messages.push(format!("{title}: {news}"));
                 }
             },
         );
         if asked && let Some(space) = self.space(id) {
-            space.reading = true;
+            space.reading = Some(Instant::now());
         }
     }
 
@@ -764,7 +787,7 @@ impl Workspace {
         let age = space
             .live()
             .map(|live| match (space.playback(), &space.lost) {
-                (Some(_), _) => format!("記録 {}", clock(live.taken_at)),
+                (Some(_), _) => format!("記録 {}", stamp(live.taken_at, Timestamp::now())),
                 (None, Some(_)) => format!("途切れています。最後は {}", clock(live.taken_at)),
                 (None, None) => {
                     let seconds = Timestamp::now()
@@ -958,11 +981,12 @@ impl Render for Workspace {
                     .child(
                         div().flex_1().min_h_0().w_full().child(
                             div()
-                                .id(("page", space.id * 4 + self.page as u64))
                                 .size_full()
                                 .p_5()
                                 .child(body)
-                                .overflow_y_scrollbar(),
+                                .overflow_y_scrollbar()
+                                // Each page has a scroll position of its own.
+                                .id(("page", space.id * 4 + self.page as u64)),
                         ),
                     )
                     .into_any_element()
@@ -992,8 +1016,24 @@ impl Render for Workspace {
                         .gap_3()
                         .text_sm()
                         .child(Icon::new(IconName::Network).small())
+                        .min_w_0()
                         .child(div().font_semibold().child("Cutover"))
-                        .child(muted(place, cx).text_xs().truncate()),
+                        // The name of the file is at its end.
+                        .child(
+                            muted(place, cx)
+                                .min_w_0()
+                                .text_xs()
+                                .truncate()
+                                .text_ellipsis_start(),
+                        )
+                        .children(self.opening.values().map(|title| {
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap_1()
+                                .text_xs()
+                                .child(Spinner::new().xsmall())
+                                .child(format!("{title} を開いています"))
+                        })),
                 ),
             )
             .child(

@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::{
     collect::Snapshot,
-    live::{LiveState, Pod},
+    live::{LiveState, Pod, in_short},
     relay::{RelayGroup, Topology, image_tag},
 };
 
@@ -29,12 +29,18 @@ pub enum EventKind {
     Problem,
 }
 
-/// `left` has the sessions of the relays that are gone, by Pod name.
-fn events(
-    before: &LiveState,
-    after: &LiveState,
-    left: &BTreeMap<String, Option<u64>>,
-) -> Vec<Event> {
+/// What became of the clients of a relay that is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// It was never Ready, so it had none.
+    NeverRan,
+    /// The sessions it still had.
+    Sessions(u64),
+    Unknown,
+}
+
+/// `left` is about the relays that are gone, by Pod name.
+fn events(before: &LiveState, after: &LiveState, left: &BTreeMap<String, Left>) -> Vec<Event> {
     let mut events = Vec::new();
     let mut add = |kind, text: String| {
         events.push(Event {
@@ -99,7 +105,7 @@ fn events(
 fn pods(
     before: &LiveState,
     after: &LiveState,
-    left: &BTreeMap<String, Option<u64>>,
+    left: &BTreeMap<String, Left>,
     add: &mut impl FnMut(EventKind, String),
 ) {
     // Bots and recording Jobs come and go on their own.
@@ -136,24 +142,30 @@ fn pods(
         } else if was_ready && !pod.ready && !pod.terminating {
             add(EventKind::Problem, format!("{name} が Ready でなくなった"));
         }
-        if let Some(problem) = &pod.problem
-            && was.and_then(|was| was.problem.as_ref()) != Some(problem)
-        {
-            add(EventKind::Problem, format!("{name}: {problem}"));
+        // `ErrImagePull` and `ImagePullBackOff` take turns for as long as it lasts.
+        if let Some(problem) = &pod.problem {
+            let problem = in_short(problem);
+            if was.and_then(|was| was.problem.as_deref()).map(in_short) != Some(problem.clone()) {
+                add(EventKind::Problem, format!("{name}: {problem}"));
+            }
         }
     }
     for (name, pod) in &old {
         if new.get(name).is_none_or(|now| now.uid != pod.uid) {
             match left.get(*name) {
-                Some(Some(0)) => add(
+                Some(Left::NeverRan) => add(
+                    EventKind::Progress,
+                    format!("{name} を削除（一度も Ready になっていない）"),
+                ),
+                Some(Left::Sessions(0)) => add(
                     EventKind::Done,
                     format!("{name} が停止（セッションはすべて移動済み）"),
                 ),
-                Some(Some(left)) => add(
+                Some(Left::Sessions(left)) => add(
                     EventKind::Problem,
                     format!("{name} が停止（直前に {left} セッションが残っていた）"),
                 ),
-                Some(None) => add(
+                Some(Left::Unknown) => add(
                     EventKind::Problem,
                     format!("{name} が停止（セッションが移れたかは不明）"),
                 ),
@@ -229,10 +241,24 @@ pub struct Watch {
     left: BTreeMap<String, Option<u64>>,
     /// The sessions of the old serving groups before the change was applied.
     baseline: Option<u64>,
+    /// The cluster has been specified as the review expects. If it no longer
+    /// is, somebody changed it again.
+    applied: bool,
+    /// As many clients as before have been on the new serving groups. Clients
+    /// that leave later on their own do not undo that.
+    arrived: bool,
+    /// Pods that have not been Ready in any look so far, by uid.
+    never_ready: BTreeSet<String>,
+    /// When nothing of the reviewed change was left to wait for. What the
+    /// cluster does after that is no longer the change.
+    pub finished_at: Option<Timestamp>,
 }
 
 /// Two hours at one look every two seconds.
 const MAX_SAMPLES: usize = 3600;
+
+/// With a longer gap between two looks, a Pod may have run unseen.
+const GAP_SECS: i64 = 30;
 
 impl Watch {
     pub fn new(first: LiveState, review: Option<&Snapshot>) -> Self {
@@ -244,6 +270,15 @@ impl Watch {
             stopping: BTreeMap::new(),
             left: BTreeMap::new(),
             baseline: None,
+            applied: false,
+            arrived: false,
+            never_ready: first
+                .pods
+                .iter()
+                .filter(|pod| pod.is_stuck())
+                .map(|pod| pod.uid.clone())
+                .collect(),
+            finished_at: None,
             last: first,
         };
         watch.note_counts();
@@ -251,8 +286,12 @@ impl Watch {
         watch
     }
 
-    /// Follows this review from now on.
+    /// Follows this review from now on, and forgets what happened before it.
     pub fn expect(&mut self, review: Option<&Snapshot>) {
+        self.events.clear();
+        self.applied = false;
+        self.arrived = false;
+        self.finished_at = None;
         self.plan = review.map(|review| {
             (
                 Topology::from_manifests(&review.before),
@@ -262,6 +301,7 @@ impl Watch {
         self.left.clear();
         self.baseline = None;
         self.note_baseline();
+        self.note_end();
     }
 
     fn drain_secs(&self, group: &str) -> Option<u64> {
@@ -287,9 +327,11 @@ impl Watch {
     }
 
     fn note_baseline(&mut self) {
-        if let Some((before, after)) = &self.plan
-            && !same_relays(&Topology::from_manifests(&self.last.objects), after)
-        {
+        let Some((before, after)) = &self.plan else {
+            return;
+        };
+        self.applied |= same_relays(&Topology::from_manifests(&self.last.objects), after);
+        if !self.applied {
             self.baseline = before
                 .serving()
                 .iter()
@@ -298,8 +340,34 @@ impl Watch {
         }
     }
 
+    fn note_never_ready(&mut self, now: &LiveState) {
+        let gap = now.taken_at.duration_since(self.last.taken_at).as_secs();
+        if gap > GAP_SECS {
+            self.never_ready.clear();
+        }
+        for pod in &now.pods {
+            if pod.ready {
+                self.never_ready.remove(&pod.uid);
+            } else if pod.is_stuck()
+                || gap <= GAP_SECS && !self.last.pods.iter().any(|old| old.uid == pod.uid)
+            {
+                self.never_ready.insert(pod.uid.clone());
+            }
+        }
+    }
+
+    fn note_end(&mut self) {
+        self.arrived |= matches!(self.arrival(), Some(Arrival { now: Some(now), was: Some(was), .. })
+            // ponytail: some always leave on their own; ask the team for a better share than 90 % if this misleads.
+            if now * 10 >= was * 9);
+        if self.finished_at.is_none() && self.is_finished() {
+            self.finished_at = Some(self.last.taken_at);
+        }
+    }
+
     /// Takes the next look and returns what happened since the last one.
     pub fn push(&mut self, now: LiveState) -> &[Event] {
+        self.note_never_ready(&now);
         for pod in now.pods.iter().filter(|pod| pod.terminating) {
             self.stopping
                 .entry(pod.uid.clone())
@@ -328,10 +396,20 @@ impl Watch {
                 .is_some_and(|(since, drain)| {
                     now.taken_at.duration_since(since).as_secs().unsigned_abs() < drain
                 });
-            let count = if early { Some(0) } else { count };
+            let fate = match count {
+                // The count of an earlier Pod with its name may still be there.
+                _ if self.never_ready.remove(&gone.uid) => Left::NeverRan,
+                _ if early => Left::Sessions(0),
+                Some(count) => Left::Sessions(count),
+                None => Left::Unknown,
+            };
             let total = self.left.entry(group.clone()).or_insert(Some(0));
-            *total = total.zip(count).map(|(a, b)| a + b);
-            left.insert(gone.name.clone(), count);
+            *total = match fate {
+                Left::NeverRan => *total,
+                Left::Sessions(count) => total.map(|total| total + count),
+                Left::Unknown => None,
+            };
+            left.insert(gone.name.clone(), fate);
         }
         let known = self.events.len();
         self.events.extend(events(&self.last, &now, &left));
@@ -342,6 +420,7 @@ impl Watch {
         self.last = now;
         self.note_counts();
         self.note_baseline();
+        self.note_end();
         &self.events[known..]
     }
 
@@ -363,15 +442,17 @@ impl Watch {
         let applied = same_relays(&Topology::from_manifests(&live.objects), after);
         add(
             "変更を適用".to_owned(),
-            if applied {
-                StepState::Done
-            } else {
-                StepState::Waiting
+            match (applied, self.applied) {
+                (true, _) => StepState::Done,
+                (false, true) => StepState::Problem,
+                (false, false) => StepState::Waiting,
             },
-            if applied {
-                format!("revision {}", live.release.revision)
-            } else {
-                "適用を待っています".to_owned()
+            match (applied, self.applied) {
+                (true, _) => format!("revision {}", live.release.revision),
+                (false, true) => {
+                    "適用した後に、リレーの指定が確認した内容から変わりました".to_owned()
+                }
+                (false, false) => "適用を待っています".to_owned(),
             },
         );
         for group in after.running() {
@@ -379,7 +460,7 @@ impl Watch {
             let problem = live
                 .relay_pods(&group.name)
                 .filter(|pod| !pod.terminating)
-                .find_map(|pod| Some(format!("{}: {}", pod.name, pod.problem.as_ref()?)));
+                .find_map(|pod| Some(format!("{}: {}", pod.name, in_short(pod.problem.as_ref()?))));
             let done = ready >= group.replicas as usize;
             add(
                 format!("{} が全台 Ready", group.name),
@@ -430,18 +511,12 @@ impl Watch {
             );
         }
         // Whoever was cut off has to come back on their own.
-        let (from, to) = (before.serving(), after.serving());
-        if from.is_disjoint(&to) && !to.is_empty() && self.baseline != Some(0) {
-            let now: Option<u64> = to.iter().map(|group| live.group_sessions(group)).sum();
-            let title = format!(
-                "クライアントが {} に接続",
-                to.iter().copied().collect::<Vec<_>>().join("・")
-            );
-            match (now, self.baseline) {
+        if let Some(Arrival { to, now, was }) = self.arrival() {
+            let title = format!("クライアントが {to} に接続");
+            match (now, was) {
                 (Some(now), Some(was)) => add(
                     title,
-                    // ponytail: some always leave on their own; ask the team for a better share than 90 % if this misleads.
-                    if now * 10 >= was * 9 {
+                    if self.arrived {
                         StepState::Done
                     } else {
                         working
@@ -456,6 +531,16 @@ impl Watch {
             }
         }
         steps
+    }
+
+    fn arrival(&self) -> Option<Arrival> {
+        let (before, after) = self.plan.as_ref()?;
+        let (from, to) = (before.serving(), after.serving());
+        (from.is_disjoint(&to) && !to.is_empty() && self.baseline != Some(0)).then(|| Arrival {
+            now: to.iter().map(|group| self.last.group_sessions(group)).sum(),
+            to: to.into_iter().collect::<Vec<_>>().join("・"),
+            was: self.baseline,
+        })
     }
 
     /// Whether nothing of the reviewed change is left to wait for.
@@ -474,6 +559,14 @@ impl Watch {
                     .any(|step| step.state == StepState::Doing)
         })
     }
+}
+
+/// The clients of the old serving groups on their way to the new ones.
+struct Arrival {
+    to: String,
+    /// `None` when a count could not be read.
+    now: Option<u64>,
+    was: Option<u64>,
 }
 
 fn sample(state: &LiveState) -> Sample {

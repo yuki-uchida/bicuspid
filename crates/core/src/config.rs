@@ -1,6 +1,6 @@
 //! `cutover.toml`: the environments a team works on, shared through its repository.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,23 @@ impl Environment {
     }
 }
 
+/// Without `..`, which nobody wants to read in a command. A path that does not
+/// exist is reported once it is needed.
+fn without_dots(path: &Path) -> PathBuf {
+    if let Ok(path) = std::fs::canonicalize(path) {
+        return path;
+    }
+    match (path.parent(), path.components().next_back()) {
+        (Some(parent), Some(Component::Normal(name))) => without_dots(parent).join(name),
+        (Some(parent), Some(Component::ParentDir)) => {
+            let mut path = without_dots(parent);
+            path.pop();
+            path
+        }
+        _ => path.to_owned(),
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -111,12 +128,7 @@ impl Config {
                 );
             }
             let resolve = |path: &mut PathBuf| {
-                let joined = base.join(&*path);
-                // Without `..`, which nobody wants to read in a command. A path
-                // that does not exist is reported once it is needed.
-                *path = std::fs::canonicalize(&joined)
-                    .or_else(|_| std::path::absolute(&joined))
-                    .unwrap_or(joined);
+                *path = without_dots(&base.join(&*path));
             };
             resolve(&mut environment.chart);
             environment.values.iter_mut().for_each(resolve);
@@ -200,6 +212,21 @@ mod tests {
             [Path::new("/team/ops/values/production.yaml")]
         );
         assert!(config.environments[1].production);
+    }
+
+    #[test]
+    fn a_path_in_a_command_has_no_dots() {
+        let folder = tempfile::tempdir().unwrap();
+        let real = folder.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("infra/live")).unwrap();
+        std::os::unix::fs::symlink(real.join("infra/live"), real.join("link")).unwrap();
+        for (written, meant) in [
+            ("link/../plan", "infra/plan"),
+            ("new/../logs/apply.jsonl", "logs/apply.jsonl"),
+            ("./infra/live/..", "infra"),
+        ] {
+            assert_eq!(without_dots(&real.join(written)), real.join(meant));
+        }
     }
 
     #[test]

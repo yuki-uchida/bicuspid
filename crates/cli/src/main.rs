@@ -297,7 +297,7 @@ fn follow(
     let started = std::time::Instant::now();
     let first = reader.live()?;
     if let Some(recorder) = &mut recorder {
-        recorder.add(&first)?;
+        recorder.add(&first, true)?;
     }
     status::print(out, reader.environment.title(), &first)?;
     let mut watch = Watch::new(first, review);
@@ -344,11 +344,13 @@ fn follow(
                 if std::mem::take(&mut lost) {
                     writeln!(out, "再びつながりました")?;
                 }
-                if let Some(recorder) = &mut recorder {
-                    recorder.add(&now)?;
-                }
-                for event in watch.push(now) {
+                let events = watch.push(now);
+                let eventful = !events.is_empty();
+                for event in events {
                     writeln!(out, "{}  {}", status::clock(event.at), event.text)?;
+                }
+                if let Some(recorder) = &mut recorder {
+                    recorder.add(&watch.last, eventful)?;
                 }
             }
             Err(error) if !lost => {

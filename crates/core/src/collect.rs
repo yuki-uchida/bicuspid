@@ -20,7 +20,10 @@ use crate::{
     probe,
     relay::Topology,
     review::{self, Review, Row, Tool},
-    tf::release::{self, ReleaseInputs},
+    tf::{
+        self,
+        release::{self, ReleaseInputs},
+    },
 };
 
 /// What changes the release.
@@ -64,6 +67,7 @@ struct Rendering {
     set: Vec<(&'static str, String)>,
     inputs: Vec<InputDigest>,
     plan_has_more: bool,
+    plan_is_latest: Option<Fetched<bool>>,
     _files: Option<ReleaseInputs>,
 }
 
@@ -86,6 +90,8 @@ pub struct Snapshot {
     /// The Terraform plan changes something besides the release.
     #[serde(default)]
     pub plan_has_more: bool,
+    #[serde(default)]
+    pub plan_is_latest: Option<Fetched<bool>>,
 }
 
 fn no_secret_names() -> Fetched<BTreeSet<String>> {
@@ -119,6 +125,11 @@ impl Snapshot {
             live: &self.live,
             endpoints: &self.endpoints,
             secrets: &self.secrets,
+            plan_is_latest: match (&self.change, &self.plan_is_latest) {
+                (Change::Upgrade { .. }, _) => None,
+                (Change::Terraform { .. }, Some(latest)) => Some(latest),
+                (Change::Terraform { .. }, None) => Some(&tf::NOT_COMPARED),
+            },
         })
     }
 
@@ -248,7 +259,7 @@ impl Snapshot {
             ],
             headline: assessment.phase.title(),
             summary: assessment.phase.summary().to_owned(),
-            next: assessment.phase.next_step().to_owned(),
+            next: review::next_step(assessment.verdict, assessment.phase.next_step()),
             way_back: assessment.phase.way_back(),
             findings: assessment.findings,
             passed: assessment.passed,
@@ -434,6 +445,7 @@ impl Reader<'_> {
                     .map(|assignment| ("--set", assignment.clone()))
                     .collect(),
                 plan_has_more: false,
+                plan_is_latest: None,
                 _files: None,
             }),
             Change::Terraform { settings, plan } => {
@@ -451,6 +463,7 @@ impl Reader<'_> {
                     values: release.values.clone(),
                     set: release.set.clone(),
                     plan_has_more: release.plan_has_more,
+                    plan_is_latest: Some(settings.is_latest(self.tools, plan)),
                     _files: Some(release),
                 })
             }
@@ -538,6 +551,7 @@ impl Reader<'_> {
             endpoints: probe::probe_all(hosts),
             secrets: Fetched::from_result(secrets),
             plan_has_more: rendering.plan_has_more,
+            plan_is_latest: rendering.plan_is_latest,
         })
     }
 }

@@ -21,7 +21,7 @@ Cutover は、あなたの `kubectl` の権限でクラスタを読みます。�
 
 2. `cutover.toml` の `context`、`namespace`、`release`、`chart`、`values` を書き換えます。`values` には、`helm upgrade` に渡すファイルをすべて、同じ順に書きます。
 3. 本番の環境には `production = true` を付けます。画面に赤い **本番** の印が出ます。
-4. 本番の環境には `server` も書きます。`kubectl` の接続先が別のクラスタに変わったとき、Cutover が接続を拒否します。値は `cutover doctor` の **接続先** に出ます。
+4. 本番の環境には `server` も書きます。`kubectl` の接続先が別のクラスタに変わったとき、Cutover が接続を拒否します。値は `cutover doctor` の **接続先** に出ます。本番に `server` がないと、`cutover doctor` は `✗` を出します。
 
 項目の一覧は [リファレンス](reference.md#cutovertoml) にあります。
 

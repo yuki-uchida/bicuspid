@@ -132,6 +132,7 @@ fn judge_with(
         live: &Fetched::Known(live),
         endpoints: &endpoints,
         secrets: &secrets(),
+        plan_is_latest: None,
     })
 }
 
@@ -519,6 +520,7 @@ fn what_could_not_be_read_is_never_reported_as_fine() {
             live: &Fetched::Unavailable("接続できません".into()),
             endpoints: &BTreeMap::new(),
             secrets: &Fetched::Unavailable("接続できません".into()),
+            plan_is_latest: None,
         });
         assert_eq!(offline.verdict, Verdict::Review, "{after}");
         expect(&offline, "live", Level::Unknown);
@@ -597,6 +599,7 @@ fn judge_edited(after: &str) -> Assessment {
         live: &Fetched::Known(healthy("steady", 3)),
         endpoints: &BTreeMap::new(),
         secrets: &secrets(),
+        plan_is_latest: None,
     })
 }
 

@@ -1,5 +1,7 @@
 //! 現状: what runs right now, and where.
 
+use std::time::Duration;
+
 use cutover_core::{
     live::Fetched,
     map::{self, Map, Place, Service},
@@ -14,9 +16,12 @@ use gpui_kit::*;
 
 use crate::{
     app::Workspace,
-    draw::{card, chip, heading, hue, mono, muted, relay_map, short},
+    draw::{card, chip, clock, heading, hue, mono, muted, relay_map, short},
     space::{Load, Space},
 };
+
+/// An answer usually takes a second or two.
+const SLOW: Duration = Duration::from_secs(10);
 
 impl Workspace {
     pub fn now_page(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
@@ -87,14 +92,26 @@ impl Workspace {
 
     /// Why the cluster cannot be read, and what to do about it.
     pub fn lost(&self, space: &Space, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (since, reason) = space.lost.as_ref()?;
-        let title = if space.live().is_some() {
-            format!(
-                "{} からクラスタを読めません。下は最後に読めた状態です",
-                crate::draw::clock(*since)
-            )
-        } else {
-            "クラスタを読めません".to_owned()
+        let seen = space.live().map(|live| clock(live.taken_at));
+        let Some(reason) = &space.lost else {
+            let waited = space.reading?.elapsed();
+            return (waited >= SLOW).then(|| {
+                Alert::warning(
+                    "slow",
+                    format!("下は {} の状態です。", seen.unwrap_or_default()),
+                )
+                .title(format!(
+                    "クラスタの応答を待っています（{} 秒）",
+                    waited.as_secs()
+                ))
+                .into_any_element()
+            });
+        };
+        let title = match seen {
+            Some(seen) => {
+                format!("{seen} を最後に、クラスタを読めていません。下はそのときの状態です")
+            }
+            None => "クラスタを読めません".to_owned(),
         };
         let id = space.id;
         let checks = match &space.checks {

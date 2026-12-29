@@ -1,7 +1,10 @@
 //! The pieces every page is made of, above all the map of the relays.
 
+use std::net::IpAddr;
+
 use cutover_core::{
     assess::{Fate, Level, Verdict},
+    live::in_short,
     map::{Group, Map, Relay, Role, State},
     watch::{EventKind, StepState},
 };
@@ -37,6 +40,17 @@ pub fn clock(at: Timestamp) -> String {
     at.to_zoned_datetime(TimeZone::system())
         .strftime("%H:%M:%S")
         .to_string()
+}
+
+/// With the date unless it is the day of `today`.
+pub fn stamp(at: Timestamp, today: Timestamp) -> String {
+    let local = |at: Timestamp| at.to_zoned_datetime(TimeZone::system());
+    let format = if local(at).date() == local(today).date() {
+        "%H:%M:%S"
+    } else {
+        "%m/%d %H:%M"
+    };
+    local(at).strftime(format).to_string()
 }
 
 pub fn level_color(level: Level, cx: &App) -> Hsla {
@@ -235,12 +249,18 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
                         .child(count),
                 )
         }))
-        .children(
-            relay
-                .problem
-                .clone()
-                .map(|problem| div().text_xs().text_color(theme.danger).child(problem)),
-        )
+        .children(relay.problem.clone().map(|problem| {
+            v_flex()
+                .text_xs()
+                .child(div().text_color(theme.danger).child(in_short(&problem)))
+                // The cluster repeats itself at length after the first lines.
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .line_clamp(4)
+                        .child(problem),
+                )
+        }))
         .when(!planned || relay.node.is_some(), |card| {
             card.child(
                 mono(
@@ -253,6 +273,21 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
                 .text_color(theme.muted_foreground),
             )
         })
+        .children(
+            relay
+                .addresses
+                .as_ref()
+                .map(|addresses| mono(external(addresses), cx).text_color(theme.muted_foreground)),
+        )
+}
+
+/// What to register in DNS.
+fn external(addresses: &[IpAddr]) -> String {
+    if addresses.is_empty() {
+        return "外部 IP はまだありません".to_owned();
+    }
+    let list: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+    format!("外部 IP {}", list.join(", "))
 }
 
 fn group(group: &Group, most: u64, cx: &App) -> Div {
@@ -288,7 +323,13 @@ fn group(group: &Group, most: u64, cx: &App) -> Div {
                             .min_w_0()
                             .gap_2()
                             .child(div().flex_shrink_0().size_2p5().rounded_sm().bg(hue))
-                            .child(div().font_semibold().truncate().child(group.name.clone()))
+                            // The tag may be cut short, but not the name.
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_semibold()
+                                    .child(group.name.clone()),
+                            )
                             .child(
                                 mono(short(&group.tag), cx)
                                     .truncate()
@@ -335,7 +376,10 @@ pub fn relay_map(map: &Map, was: Option<&Map>, cx: &App) -> Div {
                 mono(format!("{}:{}", shared.service, shared.port), cx)
                     .text_color(theme.muted_foreground)
                     .truncate(),
-            ),
+            )
+            .when(!shared.addresses.is_empty(), |row| {
+                row.child(mono(external(&shared.addresses), cx).text_color(theme.muted_foreground))
+            }),
         None => h_flex()
             .w_full()
             .justify_center()

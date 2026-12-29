@@ -27,6 +27,9 @@ pub struct Input<'a> {
     pub endpoints: &'a BTreeMap<String, Fetched<Endpoint>>,
     /// The names of the Secrets that exist, of those the Pods need.
     pub secrets: &'a Fetched<BTreeSet<String>>,
+    /// Whether the Terraform plan was made on the state as it is now. `None`
+    /// without a plan.
+    pub plan_is_latest: Option<&'a Fetched<bool>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -128,6 +131,31 @@ impl Report {
             rule: "",
             title: title.into(),
         });
+    }
+}
+
+/// Terraform refuses a plan as stale once anyone has applied something else.
+pub(crate) fn plan_state(latest: &Fetched<bool>, report: &mut Report) {
+    match latest {
+        Fetched::Known(true) => report.pass("plan は、いまの Terraform の状態から作られている"),
+        Fetched::Known(false) => {
+            report.add(
+                Level::Stop,
+                "plan を作った後に、ほかの適用で Terraform の状態が変わっています",
+                "この確認は、いまのインフラとの比較になっていません。terraform apply は「Saved plan is stale」と出て失敗します。",
+                "terraform plan をやり直して、確認し直します。",
+            );
+        }
+        Fetched::Unavailable(reason) => {
+            report
+                .add(
+                    Level::Unknown,
+                    "plan が、いまの Terraform の状態から作られたか分かりません",
+                    "plan の後にほかの適用があると、この確認はいまのインフラとの比較になっていません。",
+                    "plan の後にだれも適用していないことを確かめます。分からなければ plan を作り直します。",
+                )
+                .because([reason.clone()]);
+        }
     }
 }
 

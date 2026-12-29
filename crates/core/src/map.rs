@@ -1,7 +1,10 @@
 //! The one picture of a release that every view draws: now, after a change, and
 //! while it changes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+};
 
 use crate::{
     assess::Fate,
@@ -21,6 +24,8 @@ pub struct Map {
 pub struct Shared {
     pub service: String,
     pub port: u64,
+    /// Not known in a picture of what is planned.
+    pub addresses: Vec<IpAddr>,
     /// `None` sends clients to every group.
     pub target: Option<String>,
 }
@@ -59,6 +64,9 @@ pub struct Relay {
     pub state: State,
     pub tag: String,
     pub node: Option<String>,
+    /// Of its own load balancer: empty while it has none yet, and `None`
+    /// without a load balancer or in a picture of what is planned.
+    pub addresses: Option<Vec<IpAddr>>,
     pub sessions: Option<u64>,
     /// Why it does not run, in the cluster's own words.
     pub problem: Option<String>,
@@ -117,6 +125,7 @@ fn shared(topology: &Topology) -> Option<Shared> {
     topology.shared.as_ref().map(|shared| Shared {
         service: shared.service.clone(),
         port: shared.port,
+        addresses: Vec::new(),
         target: shared.group.clone(),
     })
 }
@@ -136,6 +145,7 @@ impl Map {
                         state: state(pod),
                         tag: image_tag(&pod.image).to_owned(),
                         node: pod.node.clone(),
+                        addresses: live.own_addresses(&pod.name),
                         sessions: live.sessions_of(&pod.name),
                         problem: pod.problem.clone(),
                     })
@@ -143,6 +153,7 @@ impl Map {
                 for name in group.pods() {
                     if !relays.iter().any(|relay| relay.name == name) {
                         relays.push(Relay {
+                            addresses: live.own_addresses(&name),
                             name,
                             state: State::Missing,
                             tag: group.tag().to_owned(),
@@ -164,7 +175,10 @@ impl Map {
             })
             .collect();
         Self {
-            shared: shared(&topology),
+            shared: shared(&topology).map(|shared| Shared {
+                addresses: live.load_balancer_ips(&shared.service),
+                ..shared
+            }),
             groups,
         }
     }
@@ -202,6 +216,7 @@ impl Map {
                             node: pod
                                 .filter(|_| fate.fate == Fate::Keeps || stops)
                                 .and_then(|pod| pod.node.clone()),
+                            addresses: None,
                             sessions: live.and_then(|live| live.sessions_of(&fate.pod)),
                             problem: None,
                         }

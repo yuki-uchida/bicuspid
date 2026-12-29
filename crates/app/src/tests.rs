@@ -16,6 +16,7 @@ use cutover_core::exec::Tools;
 use gpui_kit::base::Root;
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::*;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::{
@@ -249,9 +250,19 @@ async fn a_cutover_from_review_to_its_end(cx: &mut TestAppContext) {
     with_space(&workspace, cx, |space| {
         assert_eq!(space.live().unwrap().release.revision, 10);
         let watch = space.watch.as_ref().unwrap();
-        assert!(watch.is_finished(), "{:?}", watch.steps());
-        assert!(matches!(space.follow.as_ref().unwrap().tape, Tape::Done));
+        assert!(watch.finished_at.is_some(), "{:?}", watch.steps());
+        assert!(matches!(
+            space.follow.as_ref().unwrap().tape,
+            Tape::Running(_)
+        ));
     });
+
+    // The recording goes on until the operator ends it.
+    desk.change("status.json", |status| status["version"] = json!(11));
+    click(window, "refresh", cx);
+    cx.run_until_parked();
+    click(window, "stop-follow", cx);
+    with_space(&workspace, cx, |space| assert!(space.follow.is_none()));
 
     // The recording plays without the cluster.
     let recording = records
@@ -262,9 +273,10 @@ async fn a_cutover_from_review_to_its_end(cx: &mut TestAppContext) {
         })
         .unwrap();
     workspace.update(cx, |workspace, cx| workspace.open_file(recording, cx));
+    cx.run_until_parked();
     with_space(&workspace, cx, |space| {
         let states = &space.playback().unwrap().states;
-        assert_eq!(states.last().unwrap().release.revision, 10);
+        assert_eq!(states.last().unwrap().release.revision, 11);
     });
 }
 
@@ -335,7 +347,7 @@ async fn a_lost_cluster_is_never_shown_as_current(cx: &mut TestAppContext) {
     cx.run_until_parked();
     with_space(&workspace, cx, |space| {
         assert_eq!(space.live().unwrap().taken_at, seen);
-        assert!(space.lost.as_ref().unwrap().1.contains("kubectl"));
+        assert!(space.lost.as_ref().unwrap().contains("kubectl"));
     });
     click(window, "diagnose", cx);
     cx.run_until_parked();
@@ -343,6 +355,42 @@ async fn a_lost_cluster_is_never_shown_as_current(cx: &mut TestAppContext) {
         let checks = space.checks.ready().unwrap();
         assert!(checks[0].result.is_err());
     });
+}
+
+/// The log of the last apply stays where it is until the next one starts.
+#[gpui_kit::test]
+async fn an_earlier_apply_is_not_taken_for_this_one(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let config = std::fs::read_to_string(desk.path("cutover.toml")).unwrap();
+    std::fs::write(
+        desk.path("cutover.toml"),
+        config + "[environment.terraform]\ndir = \"infra\"\nlog = \"apply.jsonl\"\n",
+    )
+    .unwrap();
+    let log = include_str!("../../core/tests/terraform/apply-failed.jsonl");
+    std::fs::write(desk.path("apply.jsonl"), log).unwrap();
+    let (window, workspace) = desk.open(cx);
+    with_space(&workspace, cx, |space| assert!(space.progress().is_some()));
+
+    review(window, &workspace, cx).await;
+    click(window, "approve", cx);
+    with_space(&workspace, cx, |space| {
+        assert!(space.follow.is_some());
+        assert!(space.progress().is_none());
+    });
+    let year = Timestamp::now().strftime("%Y-").to_string();
+    let next = (year[..4].parse::<i32>().unwrap() + 1).to_string();
+    std::fs::write(
+        desk.path("apply.jsonl"),
+        log.replace(
+            "\"@timestamp\":\"2026-",
+            &format!("\"@timestamp\":\"{next}-"),
+        ),
+    )
+    .unwrap();
+    click(window, "refresh", cx);
+    cx.run_until_parked();
+    with_space(&workspace, cx, |space| assert!(space.progress().is_some()));
 }
 
 /// What was clicked last is gone with its page.
@@ -382,6 +430,7 @@ async fn it_can_be_practised_without_any_configuration(cx: &mut TestAppContext) 
     let desk = Desk::new();
     let (window, workspace) = desk.start(None, size(px(1360.), px(3000.)), cx);
     click(window, "welcome-exercise", cx);
+    cx.run_until_parked();
     let id = with_space(&workspace, cx, |space| {
         assert!(space.playback().is_some());
         space.id
@@ -437,6 +486,7 @@ async fn every_page_fits_the_smallest_window(cx: &mut TestAppContext) {
     workspace.update(cx, |workspace, cx| workspace.review(id, cx));
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| workspace.open_exercise(cx));
+    cx.run_until_parked();
     for page in [Page::Now, Page::Change, Page::Live] {
         workspace.update(cx, |workspace, cx| workspace.turn_to(page, cx));
         cx.update_window(window.into(), |_, window, cx| {
