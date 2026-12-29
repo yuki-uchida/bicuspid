@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#20262e"/>
+      <stop offset="1" stop-color="#0d1014"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#plate)"/>
+  <!-- One address above, two groups of relays below; the line has moved over. -->
+  <g fill="none" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M436 490 H412 Q352 490 352 550 V600" stroke="#257de0" opacity=".35" stroke-dasharray="1 74"/>
+    <path d="M512 330 V430 Q512 490 572 490 H612 Q672 490 672 550 V600" stroke="#00b894"/>
+  </g>
+  <rect x="392" y="236" width="240" height="104" rx="52" fill="#f4f6f8"/>
+  <rect x="252" y="630" width="200" height="150" rx="40" fill="#257de0" opacity=".45"/>
+  <rect x="572" y="630" width="200" height="150" rx="40" fill="#00b894"/>
+</svg>

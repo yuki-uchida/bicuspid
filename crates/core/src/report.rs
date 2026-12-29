@@ -6,7 +6,7 @@ use crate::{
     assess::{Fate, Level, Verdict},
     diff::{Action, Effect},
     record::Record,
-    review::Review,
+    review::{Review, time},
 };
 
 impl Effect {
@@ -112,6 +112,8 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub fn markdown(review: &Review, record: Option<&Record>) -> String {
     let mut out = format!("## {}: {}\n\n", review.title, review.verdict.label());
     for (name, value) in &review.facts {
@@ -167,8 +169,9 @@ pub fn markdown(review: &Review, record: Option<&Record>) -> String {
     if let Some(record) = record {
         let _ = writeln!(
             out,
-            "\n### 確認の記録\n\n- 確認した人: {}",
-            cell(&record.reviewer)
+            "\n### 確認の記録\n\n- 確認した人: {}\n- 確認した日時: {}\n- Cutover: {VERSION}",
+            cell(&record.reviewer),
+            time(record.reviewed_at)
         );
         for item in &record.acknowledged {
             let _ = writeln!(out, "- [x] {}", cell(item));
@@ -280,8 +283,9 @@ pub fn html(review: &Review, record: Option<&Record>) -> String {
     if let Some(record) = record {
         let _ = write!(
             body,
-            "<h2>確認の記録</h2><p>確認した人: {}</p><ul>",
-            escape(&record.reviewer)
+            "<h2>確認の記録</h2><dl><dt>確認した人</dt><dd>{}</dd><dt>確認した日時</dt><dd>{}</dd><dt>Cutover</dt><dd>{VERSION}</dd></dl><ul>",
+            escape(&record.reviewer),
+            time(record.reviewed_at)
         );
         for item in &record.acknowledged {
             let _ = write!(body, "<li>{}</li>", escape(item));

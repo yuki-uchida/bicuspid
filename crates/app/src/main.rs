@@ -15,8 +15,8 @@ use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::*;
 
 use app::{
-    NewConfig, OpenConfig, OpenFile, Quit, Refresh, ShowChange, ShowLive, ShowNow, ShowRecords,
-    Start, Workspace,
+    NewConfig, OpenConfig, OpenFile, Quit, Refresh, ShowChange, ShowDocs, ShowLive, ShowNow,
+    ShowRecords, Start, Workspace,
 };
 
 const USAGE: &str = "使い方: cutover-app [--config cutover.toml] [記録または確認ファイル ...]";
@@ -40,7 +40,12 @@ fn arguments(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<
 
 fn menus() -> Vec<Menu> {
     vec![
-        Menu::new("Cutover").items([MenuItem::action("Cutover を終了", Quit)]),
+        Menu::new("Cutover").items([
+            MenuItem::action(concat!("バージョン ", env!("CARGO_PKG_VERSION")), NoAction)
+                .disabled(true),
+            MenuItem::separator(),
+            MenuItem::action("Cutover を終了", Quit),
+        ]),
         Menu::new("ファイル").items([
             MenuItem::action("設定を開く…", OpenConfig),
             MenuItem::action("設定を新しく作る…", NewConfig),
@@ -55,7 +60,16 @@ fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("いま読み直す", Refresh),
         ]),
+        Menu::new("ヘルプ")
+            .items([MenuItem::action("使い方の文書を表示", ShowDocs).disabled(docs().is_none())]),
     ]
+}
+
+/// Where scripts/package-macos.sh puts them.
+fn docs() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let docs = program.parent()?.parent()?.join("Resources/docs");
+    docs.is_dir().then_some(docs)
 }
 
 fn main() {
@@ -72,6 +86,11 @@ fn main() {
             gpui_kit::init(cx);
             Theme::sync_system_appearance(None, cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &ShowDocs, cx| {
+                if let Some(docs) = docs() {
+                    cx.reveal_path(&docs.join("tutorial.md"));
+                }
+            });
             app::bind_keys(cx);
             cx.set_menus(menus());
             cx.on_window_closed(|cx, _| cx.quit()).detach();

@@ -1,0 +1,57 @@
+# Cutover
+
+Cutover は、moq-wasm のリリースを変えるときに「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の地図で見せる道具です。Helm と Terraform のどちらの変更も扱います。
+
+![変更の確認](docs/images/change.png)
+
+Cutover はクラスタにも Google Cloud にも書き込みません。変更は、Cutover が最後に渡すコマンドを、あなたが自分の端末で実行して適用します。
+
+- **現状**: どのリレーが動き、新しい接続がどこへ行き、何セッションつながっているかを見ます。GKE、Cloud SQL、Compute Engine、BigQuery、Cloud Run は Terraform の state から一覧にします。
+- **変更**: 適用した後の地図を、今の地図と並べて見ます。止めるべき理由があれば、根拠と直し方を示します。
+- **ライブ**: 適用している間、セッションが移る様子を見守り、そのまま記録に残します。
+
+## 入れる
+
+macOS 13 以降で動きます。`kubectl` と `helm` が必要です。Terraform の変更も見る場合は `terraform` も必要です。
+
+1. `Cutover-<version>.dmg` を開き、**Cutover** を **Applications** に入れます。
+2. 端末でも使う場合は、コマンドにリンクを張ります。
+
+	```sh
+	sudo ln -s /Applications/Cutover.app/Contents/MacOS/cutover /usr/local/bin/cutover
+	```
+
+Linux では、コマンドの `cutover` だけを使えます。`cargo build --release -p cutover-cli` で作ります。
+
+## 次に読むもの
+
+| したいこと | 文書 |
+| --- | --- |
+| クラスタなしで画面に慣れる | [記録で練習する](docs/tutorial.md) |
+| チームで使えるようにする | [チームに導入する](docs/setup.md) |
+| 本番のリレーを新しいイメージに替える | [リレーを止めずに切り替える](docs/cutover.md) |
+| Terraform の変更を適用する | [Terraform の変更を適用する](docs/terraform.md) |
+| 設定項目、終了コード、言葉の意味を調べる | [リファレンス](docs/reference.md) |
+| 何を読み、何を残すのかを知る | [安全のしくみ](docs/safety.md) |
+
+## 開発する
+
+Rust のバージョンは `rust-toolchain.toml` が決めます。
+
+```sh
+scripts/check.sh                          # 変更を送る前に通すもの。CI も同じものを動かす
+cargo run -p cutover-app                  # アプリ
+cargo run -p cutover-cli -- --help        # コマンド
+scripts/package-macos.sh                  # dist/ に dmg を作る
+```
+
+| 場所 | 中身 |
+| --- | --- |
+| `crates/core` | 読み取り、判定、地図、記録。画面を持たない |
+| `crates/cli` | `cutover` コマンド |
+| `crates/app` | デスクトップアプリ |
+| `crates/core/tests/rendered` | 本物のチャートを展開した結果（`scripts/render-scenarios.sh`） |
+| `crates/core/tests/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
+| `crates/core/tests/terraform` | 本物の Terraform の plan と state（`scripts/terraform-fixtures.sh`） |
+
+判定を足すときは `crates/core/src/assess/rules.rs`（Helm）か `crates/core/src/tf/judge.rs`（Terraform）に関数を 1 つ足し、先頭の表に登録します。`scripts/planted-failures.sh` は判定を 1 つずつ外し、テストが必ず落ちることを確かめます。

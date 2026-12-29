@@ -44,6 +44,7 @@ actions!(
         OpenFile,
         NewConfig,
         ShowRecords,
+        ShowDocs,
         Refresh,
         ShowNow,
         ShowChange,
@@ -733,7 +734,7 @@ impl Workspace {
                         .small()
                         .ghost()
                         .icon(IconName::BookOpen)
-                        .label("練習用の記録を開く")
+                        .label("記録で練習する")
                         .on_click(cx.listener(|this, _, _, cx| this.open_exercise(cx))),
                 ),
         )
