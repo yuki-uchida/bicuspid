@@ -193,9 +193,12 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
         .when(!leaving, |card| card.bg(theme.background))
         .child(
             h_flex()
+                .flex_wrap()
                 .justify_between()
-                .gap_2()
-                .child(mono(relay.name.clone(), cx).truncate())
+                .gap_x_2()
+                .gap_y_1()
+                // Never cut short: names differ in their last letters.
+                .child(mono(relay.name.clone(), cx).max_w_full())
                 .child(match relay.state {
                     State::Starting | State::Draining => h_flex()
                         .flex_shrink_0()
@@ -247,7 +250,6 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
                         .unwrap_or_else(|| "ノード未定".to_owned()),
                     cx,
                 )
-                .truncate()
                 .text_color(theme.muted_foreground),
             )
         })

@@ -228,7 +228,7 @@ fn places(places: Option<Fetched<Vec<Place>>>, cx: &App) -> Div {
                         .border_1()
                         .border_color(theme.border)
                         .when(place.free, |tile| tile.border_dashed())
-                        .child(mono(place.node.clone(), cx).truncate())
+                        .child(mono(place.node.clone(), cx))
                         .child(h_flex().child(what))
                         .when(!zone.is_empty(), |tile| {
                             tile.child(

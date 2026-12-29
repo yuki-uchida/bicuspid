@@ -477,13 +477,7 @@ impl Workspace {
                             })),
                     )
                     .child(chip(row.action.label(), color).w(px(84.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(row.target.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().child(row.target.clone()))
                     .child(match row.effect {
                         Effect::Unexplained => {
                             chip(row.effect.label(), theme.magenta).into_any_element()
