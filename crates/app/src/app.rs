@@ -52,6 +52,30 @@ actions!(
     ]
 );
 
+macro_rules! key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use key;
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(key!("q"), Quit, None),
+        KeyBinding::new(key!("o"), OpenConfig, None),
+        KeyBinding::new(key!("shift-o"), OpenFile, None),
+        KeyBinding::new(key!("r"), Refresh, None),
+        KeyBinding::new(key!("1"), ShowNow, None),
+        KeyBinding::new(key!("2"), ShowChange, None),
+        KeyBinding::new(key!("3"), ShowLive, None),
+    ]);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Now,
@@ -860,7 +884,7 @@ impl Workspace {
             .child(step("ライブ", "適用している間、セッションが移っていく様子を同じ地図で見守ります。"));
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
-                .w(px(560.))
+                .w(px(640.))
                 .gap_6()
                 .child(div().text_2xl().font_semibold().child("moq-wasm の変更を、分かったうえで進める"))
                 .children(self.config_error.clone().map(|error| {
@@ -905,6 +929,11 @@ impl Render for Workspace {
             window.defer(cx, move |window, cx| {
                 window.push_notification(Notification::new().message(message), cx)
             });
+        }
+        // The button that had it can be gone with its page, and the shortcuts
+        // and menus with it.
+        if !self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
         }
         let place = self.config.as_deref().map(show_path).unwrap_or_default();
         let page: AnyElement = match self.current() {

@@ -19,7 +19,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::{
-    app::{Page, Start, Workspace},
+    app::{self, Page, Start, Workspace},
     settings::Home,
     space::{Space, Tape},
 };
@@ -118,6 +118,7 @@ impl Desk {
         cx: &mut TestAppContext,
     ) -> (WindowHandle<Root>, Entity<Workspace>) {
         cx.update(gpui_kit::init);
+        cx.update(app::bind_keys);
         let tools = Tools::from_path(format!(
             "{}:/usr/bin:/bin",
             self.path("bin").to_str().unwrap()
@@ -342,6 +343,38 @@ async fn a_lost_cluster_is_never_shown_as_current(cx: &mut TestAppContext) {
         let checks = space.checks.ready().unwrap();
         assert!(checks[0].result.is_err());
     });
+}
+
+/// What was clicked last is gone with its page.
+#[gpui_kit::test]
+async fn shortcuts_survive_what_had_the_focus(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let config = std::fs::read_to_string(desk.path("cutover.toml")).unwrap();
+    std::fs::write(
+        desk.path("cutover.toml"),
+        config + "[environment.terraform]\ndir = \"infra\"\n",
+    )
+    .unwrap();
+    let (window, workspace) = desk.open(cx);
+    workspace.update(cx, |workspace, cx| workspace.turn_to(Page::Change, cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.within("kind").click(2usize, cx);
+    })
+    .unwrap();
+    for (key, page) in [
+        (app::key!("3"), Page::Live),
+        (app::key!("1"), Page::Now),
+        (app::key!("2"), Page::Change),
+    ] {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press(key, cx);
+        })
+        .unwrap();
+        workspace.read_with(cx, |workspace, _| assert_eq!(workspace.page, page));
+    }
 }
 
 #[gpui_kit::test]

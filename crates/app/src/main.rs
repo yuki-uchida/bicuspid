@@ -19,16 +19,6 @@ use app::{
     Start, Workspace,
 };
 
-macro_rules! key {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $key)
-        } else {
-            concat!("ctrl-", $key)
-        }
-    };
-}
-
 const USAGE: &str = "使い方: cutover-app [--config cutover.toml] [記録または確認ファイル ...]";
 
 fn arguments(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Start, String> {
@@ -82,15 +72,7 @@ fn main() {
             gpui_kit::init(cx);
             Theme::sync_system_appearance(None, cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([
-                KeyBinding::new(key!("q"), Quit, None),
-                KeyBinding::new(key!("o"), OpenConfig, None),
-                KeyBinding::new(key!("shift-o"), OpenFile, None),
-                KeyBinding::new(key!("r"), Refresh, None),
-                KeyBinding::new(key!("1"), ShowNow, None),
-                KeyBinding::new(key!("2"), ShowChange, None),
-                KeyBinding::new(key!("3"), ShowLive, None),
-            ]);
+            app::bind_keys(cx);
             cx.set_menus(menus());
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let options = WindowOptions {
