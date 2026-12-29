@@ -1,0 +1,14 @@
+#!/bin/sh
+# Answers what a real cluster answered (scripts/capture-cluster.sh). Anything
+# that Cutover has no reason to ask is an error.
+at=$(dirname "$0")/..
+case "$*" in
+  "config view "*) printf https://127.0.0.1:6443 ;;
+  "version --client "*) echo '{"clientVersion":{"gitVersion":"v1.36.1"}}' ;;
+  "auth can-i "*) echo yes ;;
+  "get statefulsets.apps,"*) cat "$at/workloads.json" ;;
+  "get pods "*) cat "$at/pods.json" ;;
+  "get nodes "*) cat "$at/nodes.json" ;;
+  "exec "*"redis-cli EVAL_RO "*) cat "$at/registry.json" ;;
+  *) echo "unexpected: kubectl $*" >&2; exit 64 ;;
+esac

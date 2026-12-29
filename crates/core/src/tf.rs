@@ -101,21 +101,33 @@ pub struct Plan {
 
 impl Plan {
     pub fn parse(text: &str) -> Result<Self> {
-        let plan: Value = serde_json::from_str(text).context("terraform show の出力を JSON として読めません")?;
+        let plan: Value =
+            serde_json::from_str(text).context("terraform show の出力を JSON として読めません")?;
         let version = plan["format_version"].as_str().unwrap_or_default();
-        ensure!(version.starts_with("1."), "この plan の形式 {version:?} には対応していません");
+        ensure!(
+            version.starts_with("1."),
+            "この plan の形式 {version:?} には対応していません"
+        );
         ensure!(
             plan.get("planned_values").is_some() || plan.get("resource_changes").is_some(),
             "これは plan ではありません（terraform plan -out で作ったファイルを指定してください）"
         );
         Ok(Self {
-            planned_at: plan["timestamp"].as_str().and_then(|text| text.parse().ok()),
-            terraform_version: plan["terraform_version"].as_str().unwrap_or("不明").to_owned(),
+            planned_at: plan["timestamp"]
+                .as_str()
+                .and_then(|text| text.parse().ok()),
+            terraform_version: plan["terraform_version"]
+                .as_str()
+                .unwrap_or("不明")
+                .to_owned(),
             errored: plan["errored"].as_bool().unwrap_or(false),
             // Older versions do not say, and cannot defer a change either.
             complete: plan["complete"].as_bool().unwrap_or(true),
             resources: resources(&plan["prior_state"]["values"]),
-            changes: changes(&plan["resource_changes"], &arguments(&plan["configuration"]))?,
+            changes: changes(
+                &plan["resource_changes"],
+                &arguments(&plan["configuration"]),
+            )?,
             drift: changes(&plan["resource_drift"], &BTreeMap::new())?,
         })
     }
@@ -123,7 +135,8 @@ impl Plan {
 
 /// `terraform show -json` of the state.
 pub fn parse_state(text: &str) -> Result<Vec<Resource>> {
-    let state: Value = serde_json::from_str(text).context("terraform show の出力を JSON として読めません")?;
+    let state: Value =
+        serde_json::from_str(text).context("terraform show の出力を JSON として読めません")?;
     Ok(resources(&state["values"]))
 }
 
@@ -133,7 +146,9 @@ fn resources(values: &Value) -> Vec<Resource> {
             if resource["mode"] != "managed" {
                 continue;
             }
-            let (Some(address), Some(kind)) = (resource["address"].as_str(), resource["type"].as_str()) else {
+            let (Some(address), Some(kind)) =
+                (resource["address"].as_str(), resource["type"].as_str())
+            else {
                 continue;
             };
             out.push(Resource {
@@ -155,7 +170,10 @@ fn resources(values: &Value) -> Vec<Resource> {
 fn arguments(configuration: &Value) -> BTreeMap<String, BTreeSet<String>> {
     fn add(module: &Value, prefix: &str, out: &mut BTreeMap<String, BTreeSet<String>>) {
         for resource in module["resources"].as_array().into_iter().flatten() {
-            if let (Some(address), Some(set)) = (resource["address"].as_str(), resource["expressions"].as_object()) {
+            if let (Some(address), Some(set)) = (
+                resource["address"].as_str(),
+                resource["expressions"].as_object(),
+            ) {
                 out.insert(format!("{prefix}{address}"), set.keys().cloned().collect());
             }
         }
@@ -189,11 +207,24 @@ fn changes(list: &Value, arguments: &BTreeMap<String, BTreeSet<String>>) -> Resu
         if resource["mode"] == "data" {
             continue;
         }
-        let address = resource["address"].as_str().context("plan に address のない変更があります")?;
+        let address = resource["address"]
+            .as_str()
+            .context("plan に address のない変更があります")?;
         let change = &resource["change"];
-        let actions: Vec<&str> = change["actions"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let actions: Vec<&str> = change["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         let action = match actions.as_slice() {
-            ["no-op"] if change.get("importing").is_some_and(|import| !import.is_null()) => PlannedAction::Import,
+            ["no-op"]
+                if change
+                    .get("importing")
+                    .is_some_and(|import| !import.is_null()) =>
+            {
+                PlannedAction::Import
+            }
             ["no-op" | "read"] => continue,
             ["create"] => PlannedAction::Create,
             ["update"] => PlannedAction::Update,
@@ -202,7 +233,9 @@ fn changes(list: &Value, arguments: &BTreeMap<String, BTreeSet<String>>) -> Resu
             ["create", "delete"] => PlannedAction::CreateThenDelete,
             ["forget"] => PlannedAction::Forget,
             // Guessing here would show a change as something it is not.
-            other => bail!("{address} の操作 {other:?} を Cutover は知りません。新しい Cutover が必要です"),
+            other => bail!(
+                "{address} の操作 {other:?} を Cutover は知りません。新しい Cutover が必要です"
+            ),
         };
         out.push(Change {
             address: address.to_owned(),
@@ -211,7 +244,12 @@ fn changes(list: &Value, arguments: &BTreeMap<String, BTreeSet<String>>) -> Resu
             before: hidden(&change["before"], &change["before_sensitive"]),
             after: hidden(&change["after"], &change["after_sensitive"]),
             unknown: change["after_unknown"].clone(),
-            replace_paths: change["replace_paths"].as_array().into_iter().flatten().map(path_of).collect(),
+            replace_paths: change["replace_paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(path_of)
+                .collect(),
             configured: arguments.get(&without_keys(address)).cloned(),
         });
     }
@@ -232,7 +270,10 @@ fn hidden(value: &Value, sensitive: &Value) -> Value {
                 }
             }
             (Value::Array(items), Value::Array(marks)) => {
-                items.iter_mut().zip(marks).for_each(|(item, mark)| mask(item, mark));
+                items
+                    .iter_mut()
+                    .zip(marks)
+                    .for_each(|(item, mark)| mask(item, mark));
             }
             _ => {}
         }
@@ -261,7 +302,9 @@ fn without_indexes(path: &str) -> String {
     let mut out = String::new();
     let mut rest = path;
     while let Some(start) = rest.find('[') {
-        let end = rest[start..].find(']').map_or(rest.len(), |end| start + end);
+        let end = rest[start..]
+            .find(']')
+            .map_or(rest.len(), |end| start + end);
         let inside = &rest[start + 1..end];
         if inside.bytes().all(|byte| byte.is_ascii_digit()) {
             out.push_str(&rest[..start]);
@@ -286,12 +329,20 @@ impl Change {
         let mut fields = Vec::new();
         compare("", &self.before, &after, &mut fields);
         let empty = |value: &Option<String>| {
-            value.as_deref().is_none_or(|value| matches!(value, "null" | "[]" | "{}" | "" | "0" | "false" | AFTER_APPLY))
+            value.as_deref().is_none_or(|value| {
+                matches!(
+                    value,
+                    "null" | "[]" | "{}" | "" | "0" | "false" | AFTER_APPLY
+                )
+            })
         };
         let computed = |field: &FieldChange| {
             let name = field.path.split(['.', '[']).next().unwrap_or_default();
             field.after.as_deref() == Some(AFTER_APPLY)
-                && self.configured.as_ref().is_some_and(|set| !set.contains(name))
+                && self
+                    .configured
+                    .as_ref()
+                    .is_some_and(|set| !set.contains(name))
         };
         // From unset to a zero value is no change, which Terraform hides too.
         // What the provider only reports back, such as an etag, is no news either.
@@ -309,7 +360,11 @@ impl Change {
 
     /// The name people know it by in Google Cloud.
     pub fn name(&self) -> &str {
-        let values = if self.before.is_object() { &self.before } else { &self.after };
+        let values = if self.before.is_object() {
+            &self.before
+        } else {
+            &self.after
+        };
         display_name(&self.kind, values).unwrap_or(&self.address)
     }
 }
@@ -322,17 +377,41 @@ impl Resource {
     /// The few values an operator looks for first.
     pub fn facts(&self) -> Vec<String> {
         let fields: &[(&str, &str)] = match self.kind.as_str() {
-            "google_container_cluster" => &[("", "/location"), ("", "/master_version"), ("", "/release_channel/0/channel")],
-            "google_container_node_pool" => &[("", "/node_config/0/machine_type"), ("ノード ", "/node_count"), ("", "/version")],
-            "google_sql_database_instance" => &[("", "/database_version"), ("", "/settings/0/tier"), ("", "/settings/0/availability_type")],
-            "google_compute_instance" => &[("", "/machine_type"), ("", "/zone"), ("", "/current_status")],
-            "google_cloud_run_v2_service" => &[("", "/template/0/containers/0/image"), ("", "/ingress"), ("", "/uri")],
+            "google_container_cluster" => &[
+                ("", "/location"),
+                ("", "/master_version"),
+                ("", "/release_channel/0/channel"),
+            ],
+            "google_container_node_pool" => &[
+                ("", "/node_config/0/machine_type"),
+                ("ノード ", "/node_count"),
+                ("", "/version"),
+            ],
+            "google_sql_database_instance" => &[
+                ("", "/database_version"),
+                ("", "/settings/0/tier"),
+                ("", "/settings/0/availability_type"),
+            ],
+            "google_compute_instance" => &[
+                ("", "/machine_type"),
+                ("", "/zone"),
+                ("", "/current_status"),
+            ],
+            "google_cloud_run_v2_service" => &[
+                ("", "/template/0/containers/0/image"),
+                ("", "/ingress"),
+                ("", "/uri"),
+            ],
             "google_bigquery_dataset" | "google_storage_bucket" => &[("", "/location")],
             "google_bigquery_table" => &[("行 ", "/num_rows")],
             "google_compute_subnetwork" => &[("", "/ip_cidr_range"), ("", "/region")],
             "google_compute_address" | "google_compute_global_address" => &[("", "/address")],
             "google_dns_record_set" => &[("", "/type"), ("", "/rrdatas/0")],
-            "helm_release" => &[("", "/namespace"), ("revision ", "/metadata/0/revision"), ("", "/status")],
+            "helm_release" => &[
+                ("", "/namespace"),
+                ("revision ", "/metadata/0/revision"),
+                ("", "/status"),
+            ],
             _ => &[],
         };
         fields
@@ -372,7 +451,10 @@ fn fill_unknown(after: &mut Value, unknown: &Value) {
             }
         }
         (Value::Array(after), Value::Array(unknown)) => {
-            after.iter_mut().zip(unknown).for_each(|(after, mark)| fill_unknown(after, mark));
+            after
+                .iter_mut()
+                .zip(unknown)
+                .for_each(|(after, mark)| fill_unknown(after, mark));
         }
         _ => {}
     }
@@ -408,7 +490,11 @@ impl Area {
 
     pub fn of(kind: &str) -> Self {
         let Some(kind) = kind.strip_prefix("google_") else {
-            return if kind == "helm_release" || kind.starts_with("kubernetes_") { Self::Gke } else { Self::Other };
+            return if kind == "helm_release" || kind.starts_with("kubernetes_") {
+                Self::Gke
+            } else {
+                Self::Other
+            };
         };
         let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| kind.starts_with(prefix));
         if kind.contains("_iam_") || starts(&["service_account", "project_iam", "secret_manager"]) {
@@ -423,9 +509,25 @@ impl Area {
             Self::BigQuery
         } else if starts(&["storage_"]) {
             Self::Storage
-        } else if starts(&["compute_instance", "compute_disk", "compute_image", "compute_snapshot", "compute_autoscaler", "compute_region_instance", "compute_region_autoscaler", "compute_region_disk"]) {
+        } else if starts(&[
+            "compute_instance",
+            "compute_disk",
+            "compute_image",
+            "compute_snapshot",
+            "compute_autoscaler",
+            "compute_region_instance",
+            "compute_region_autoscaler",
+            "compute_region_disk",
+        ]) {
             Self::ComputeEngine
-        } else if starts(&["compute_", "dns_", "network_", "vpc_access", "service_networking", "certificate_manager"]) {
+        } else if starts(&[
+            "compute_",
+            "dns_",
+            "network_",
+            "vpc_access",
+            "service_networking",
+            "certificate_manager",
+        ]) {
             Self::Network
         } else {
             Self::Other
@@ -452,10 +554,14 @@ impl Area {
 pub fn parent<'a>(resource: &Resource, all: &'a [Resource]) -> Option<&'a Resource> {
     let (field, kind) = match resource.kind.as_str() {
         "google_container_node_pool" => ("/cluster", "google_container_cluster"),
-        "google_container_cluster" | "google_compute_firewall" | "google_compute_router" | "google_compute_subnetwork" => {
-            ("/network", "google_compute_network")
-        }
-        "google_compute_instance" => ("/network_interface/0/subnetwork", "google_compute_subnetwork"),
+        "google_container_cluster"
+        | "google_compute_firewall"
+        | "google_compute_router"
+        | "google_compute_subnetwork" => ("/network", "google_compute_network"),
+        "google_compute_instance" => (
+            "/network_interface/0/subnetwork",
+            "google_compute_subnetwork",
+        ),
         "google_sql_database" | "google_sql_user" => ("/instance", "google_sql_database_instance"),
         "google_bigquery_table" => ("/dataset_id", "google_bigquery_dataset"),
         "google_cloud_run_v2_service_iam_member" | "google_cloud_run_v2_service_iam_binding" => {
@@ -465,7 +571,8 @@ pub fn parent<'a>(resource: &Resource, all: &'a [Resource]) -> Option<&'a Resour
     };
     let last = |text: &str| text.rsplit('/').next().unwrap_or_default().to_owned();
     let wanted = last(resource.values.pointer(field)?.as_str()?);
-    all.iter().find(|candidate| candidate.kind == kind && candidate.name() == wanted)
+    all.iter()
+        .find(|candidate| candidate.kind == kind && candidate.name() == wanted)
 }
 
 /// Everything a review of a plan rests on. Like `collect::Snapshot`, it holds no
@@ -488,7 +595,8 @@ const SNAPSHOT_SCHEMA: u32 = 1;
 
 impl Snapshot {
     pub fn parse(text: &str) -> Result<Self> {
-        let snapshot: Self = serde_json::from_str(text).context("Terraform の確認として読めません")?;
+        let snapshot: Self =
+            serde_json::from_str(text).context("Terraform の確認として読めません")?;
         ensure!(
             snapshot.schema == SNAPSHOT_SCHEMA,
             "この確認は別のバージョンの Cutover で作られています"
@@ -501,7 +609,11 @@ impl Snapshot {
         let mut findings: Vec<Finding> = judged.report.findings;
         findings.sort_by_key(|finding| finding.level);
         let count = |wanted: &dyn Fn(PlannedAction) -> bool| {
-            self.plan.changes.iter().filter(|change| wanted(change.action)).count()
+            self.plan
+                .changes
+                .iter()
+                .filter(|change| wanted(change.action))
+                .count()
         };
         let mut changes: Vec<Row> = self
             .plan
@@ -515,7 +627,11 @@ impl Snapshot {
                 fields: change.fields(),
             })
             .collect();
-        changes.sort_by(|a, b| a.effect.cmp(&b.effect).then_with(|| a.target.cmp(&b.target)));
+        changes.sort_by(|a, b| {
+            a.effect
+                .cmp(&b.effect)
+                .then_with(|| a.target.cmp(&b.target))
+        });
         Review {
             tool: Tool::Terraform,
             title: format!("{} の Terraform の確認", self.title),
@@ -531,7 +647,7 @@ impl Snapshot {
                     "plan を作った時刻",
                     self.plan
                         .planned_at
-                        .map_or_else(|| "不明".to_owned(), |at| at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()),
+                        .map_or_else(|| "不明".to_owned(), review::time),
                 ),
                 ("Terraform", self.plan.terraform_version.clone()),
             ],
@@ -552,6 +668,9 @@ impl Snapshot {
             } else {
                 "確認した plan のファイルをそのまま適用し、ライブで 1 つずつ終わるのを見ます。".to_owned()
             },
+            way_back: (!changes.is_empty()).then_some(
+                "Terraform に巻き戻しはありません。前のコードで plan を作り直し、同じように確認します。消えたデータは戻りません。",
+            ),
             findings,
             passed: judged.report.passed,
             relays: Vec::new(),
@@ -566,7 +685,10 @@ impl Terraform {
     /// Applies the reviewed plan file, never a new plan.
     pub(crate) fn apply_command(&self, plan: &Path) -> String {
         use crate::collect::quote;
-        let mut command = format!("terraform {} apply", quote(&format!("-chdir={}", self.dir.display())));
+        let mut command = format!(
+            "terraform {} apply",
+            quote(&format!("-chdir={}", self.dir.display()))
+        );
         if self.log.is_some() {
             command += " -json";
         }
@@ -578,16 +700,29 @@ impl Terraform {
     }
 
     pub fn state(&self, tools: &Tools) -> Result<Vec<Resource>> {
-        parse_state(&tools.terraform(&Query::TerraformShow { dir: &self.dir, plan: None })?)
+        parse_state(&tools.terraform(&Query::TerraformShow {
+            dir: &self.dir,
+            plan: None,
+        })?)
     }
 
     /// A plan file as JSON, or the JSON `terraform show -json` made of one.
     pub(crate) fn read_plan(&self, tools: &Tools, path: &Path) -> Result<String> {
-        ensure!(path.is_file(), "plan のファイル {} がありません", path.display());
-        if path.extension().is_some_and(|extension| extension == "json") {
+        ensure!(
+            path.is_file(),
+            "plan のファイル {} がありません",
+            path.display()
+        );
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
             return Ok(std::fs::read_to_string(path)?);
         }
-        tools.terraform(&Query::TerraformShow { dir: &self.dir, plan: Some(path) })
+        tools.terraform(&Query::TerraformShow {
+            dir: &self.dir,
+            plan: Some(path),
+        })
     }
 
     /// `given`, or the plan of the configuration.
@@ -601,9 +736,12 @@ impl Terraform {
 
 impl Environment {
     pub fn terraform(&self) -> Result<&Terraform> {
-        self.terraform
-            .as_ref()
-            .with_context(|| format!("環境 {} の設定に [environment.terraform] がありません", self.name))
+        self.terraform.as_ref().with_context(|| {
+            format!(
+                "環境 {} の設定に [environment.terraform] がありません",
+                self.name
+            )
+        })
     }
 }
 
@@ -615,8 +753,12 @@ impl Reader<'_> {
         let digest = InputDigest::of(&path)?;
         let (plan, live) = std::thread::scope(|scope| {
             let live = scope.spawn(|| Fetched::from_result(self.live()));
-            let plan = settings.read_plan(self.tools, &path).and_then(|text| Plan::parse(&text));
-            let live = live.join().unwrap_or_else(|_| Fetched::Unavailable("読み取り中に異常終了しました".to_owned()));
+            let plan = settings
+                .read_plan(self.tools, &path)
+                .and_then(|text| Plan::parse(&text));
+            let live = live.join().unwrap_or_else(|_| {
+                Fetched::Unavailable("読み取り中に異常終了しました".to_owned())
+            });
             (plan, live)
         });
         Ok(Snapshot {
@@ -640,21 +782,37 @@ mod tests {
     #[test]
     fn indexes_of_blocks_go_and_names_stay() {
         assert_eq!(without_indexes("node_config[0].spot"), "node_config.spot");
-        assert_eq!(without_indexes("template[0].containers[0].env[TOKEN]"), "template.containers.env[TOKEN]");
+        assert_eq!(
+            without_indexes("template[0].containers[0].env[TOKEN]"),
+            "template.containers.env[TOKEN]"
+        );
         assert_eq!(without_indexes("name"), "name");
     }
 
     #[test]
     fn instance_keys_go_from_an_address() {
-        assert_eq!(without_keys(r#"module.a["x].y"].google_b.c[0]"#), "module.a.google_b.c");
+        assert_eq!(
+            without_keys(r#"module.a["x].y"].google_b.c[0]"#),
+            "module.a.google_b.c"
+        );
     }
 
     #[test]
     fn something_that_is_not_a_plan_is_refused() {
         assert!(Plan::parse("{}").is_err());
-        assert!(Plan::parse(r#"{"format_version":"1.0","values":{}}"#).unwrap_err().to_string().contains("plan ではありません"));
+        assert!(
+            Plan::parse(r#"{"format_version":"1.0","values":{}}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("plan ではありません")
+        );
         assert!(Plan::parse(r#"{"format_version":"2.0","resource_changes":[]}"#).is_err());
         let unheard_of = r#"{"format_version":"1.2","resource_changes":[{"address":"a.b","mode":"managed","change":{"actions":["melt"]}}]}"#;
-        assert!(Plan::parse(unheard_of).unwrap_err().to_string().contains("melt"));
+        assert!(
+            Plan::parse(unheard_of)
+                .unwrap_err()
+                .to_string()
+                .contains("melt")
+        );
     }
 }

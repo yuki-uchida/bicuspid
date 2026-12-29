@@ -16,7 +16,8 @@ use crate::{
 const NODE_POOLS: &str = "GKE ドキュメント「Add and manage node pools」";
 const CLUSTER_UPGRADES: &str = "GKE ドキュメント「Standard cluster upgrades」";
 const SQL_SETTINGS: &str = "Cloud SQL ドキュメント「About instance settings」";
-const RUN_ROLLOUTS: &str = "Cloud Run ドキュメント「Rollbacks, gradual rollouts, and traffic migration」";
+const RUN_ROLLOUTS: &str =
+    "Cloud Run ドキュメント「Rollbacks, gradual rollouts, and traffic migration」";
 const SUBNETS: &str = "VPC ドキュメント「Create and manage VPC networks」";
 const PROVIDER: &str = "Google provider の各リソースの説明";
 
@@ -75,7 +76,11 @@ pub(super) fn judge(plan: &Plan, live: Option<&LiveState>, now: Timestamp) -> Ju
             let update = change.action == PlannedAction::Update;
             Item {
                 change,
-                open: if update { (0..fields.len()).collect() } else { BTreeSet::new() },
+                open: if update {
+                    (0..fields.len()).collect()
+                } else {
+                    BTreeSet::new()
+                },
                 // An update without a visible field is still an update.
                 whole: !update || fields.is_empty(),
                 fields,
@@ -83,14 +88,25 @@ pub(super) fn judge(plan: &Plan, live: Option<&LiveState>, now: Timestamp) -> Ju
             }
         })
         .collect();
-    let mut case = Case { plan, live, now, items };
+    let mut case = Case {
+        plan,
+        live,
+        now,
+        items,
+    };
     let mut report = Report::default();
     for (name, rule) in RULES {
         report.run(name, |report| rule(&mut case, report));
     }
     // "Nothing is deleted" may not stand next to a change nobody understands.
-    if case.items.iter().any(|item| item.effect == Effect::Unexplained) {
-        report.passed.retain(|check| !matches!(check.rule, "data" | "exposure"));
+    if case
+        .items
+        .iter()
+        .any(|item| item.effect == Effect::Unexplained)
+    {
+        report
+            .passed
+            .retain(|check| !matches!(check.rule, "data" | "exposure"));
     }
     Judged {
         report,
@@ -128,8 +144,12 @@ impl Item<'_> {
         match self.change.action {
             PlannedAction::Delete => format!("{} を削除", self.label()),
             PlannedAction::Create => format!("{} を作成", self.label()),
-            PlannedAction::DeleteThenCreate => format!("{} を消してから作る{replaced_by}", self.label()),
-            PlannedAction::CreateThenDelete => format!("{} を作ってから消す{replaced_by}", self.label()),
+            PlannedAction::DeleteThenCreate => {
+                format!("{} を消してから作る{replaced_by}", self.label())
+            }
+            PlannedAction::CreateThenDelete => {
+                format!("{} を作ってから消す{replaced_by}", self.label())
+            }
             _ => self.label(),
         }
     }
@@ -143,7 +163,11 @@ impl Item<'_> {
             .open
             .iter()
             .copied()
-            .filter(|index| prefixes.iter().any(|prefix| under(&self.fields[*index].path, prefix)))
+            .filter(|index| {
+                prefixes
+                    .iter()
+                    .any(|prefix| under(&self.fields[*index].path, prefix))
+            })
             .collect();
         if !taken.is_empty() {
             self.explain(effect);
@@ -167,7 +191,13 @@ impl Item<'_> {
                 text.to_owned()
             }
         };
-        format!("{}: {} {} → {}", self.label(), field.path, value(&field.before), value(&field.after))
+        format!(
+            "{}: {} {} → {}",
+            self.label(),
+            field.path,
+            value(&field.before),
+            value(&field.after)
+        )
     }
 
     fn was(&self, pointer: &str) -> &Value {
@@ -181,16 +211,25 @@ impl Item<'_> {
 
 impl<'a> Case<'a> {
     fn of<'b>(&'b mut self, kinds: &'b [&'b str]) -> impl Iterator<Item = &'b mut Item<'a>> {
-        self.items.iter_mut().filter(|item| kinds.contains(&item.change.kind.as_str()))
+        self.items
+            .iter_mut()
+            .filter(|item| kinds.contains(&item.change.kind.as_str()))
     }
 
     /// Claims fields of all resources of these kinds.
     fn fields(&mut self, kinds: &[&str], prefixes: &[&str], effect: Effect) -> Vec<String> {
-        self.of(kinds).flat_map(|item| item.claim_fields(prefixes, effect)).collect()
+        self.of(kinds)
+            .flat_map(|item| item.claim_fields(prefixes, effect))
+            .collect()
     }
 
     /// Claims whole changes of these kinds.
-    fn whole(&mut self, kinds: &[&str], wanted: impl Fn(&Item) -> bool, effect: Effect) -> Vec<String> {
+    fn whole(
+        &mut self,
+        kinds: &[&str],
+        wanted: impl Fn(&Item) -> bool,
+        effect: Effect,
+    ) -> Vec<String> {
         self.of(kinds)
             .filter(|item| item.whole && wanted(item))
             .map(|item| item.claim(effect))
@@ -199,9 +238,20 @@ impl<'a> Case<'a> {
 }
 
 /// Adds a finding when there is something to say.
-fn say(report: &mut Report, evidence: Vec<String>, level: Level, title: &str, impact: &str, action: &str, source: &'static str) {
+fn say(
+    report: &mut Report,
+    evidence: Vec<String>,
+    level: Level,
+    title: &str,
+    impact: &str,
+    action: &str,
+    source: &'static str,
+) {
     if !evidence.is_empty() {
-        report.add(level, title, impact, action).because(evidence).documented_in(source);
+        report
+            .add(level, title, impact, action)
+            .because(evidence)
+            .documented_in(source);
     }
 }
 
@@ -265,7 +315,13 @@ fn outside_changes(case: &mut Case, report: &mut Report) {
                 .into_iter()
                 .map(|field| {
                     let value = |value: Option<String>| value.unwrap_or_else(|| "なし".to_owned());
-                    format!("{}: {} {} → {}", change.address, field.path, value(field.before), value(field.after))
+                    format!(
+                        "{}: {} {} → {}",
+                        change.address,
+                        field.path,
+                        value(field.before),
+                        value(field.after)
+                    )
                 })
                 .collect()
         })
@@ -301,7 +357,10 @@ fn refused(case: &mut Case, report: &mut Report) {
         } else {
             continue;
         };
-        evidence.push(format!("{}（今の {why} が削除を拒否）", item.claim(Effect::Rejected)));
+        evidence.push(format!(
+            "{}（今の {why} が削除を拒否）",
+            item.claim(Effect::Rejected)
+        ));
     }
     if evidence.is_empty() {
         report.pass("削除保護で途中失敗するものはない");
@@ -318,7 +377,10 @@ fn refused(case: &mut Case, report: &mut Report) {
     // The provider only learns whether the VM runs when it applies.
     let evidence: Vec<String> = case
         .of(&["google_compute_instance"])
-        .filter(|item| item.becomes("/allow_stopping_for_update") != true && item.was("/desired_status") != "TERMINATED")
+        .filter(|item| {
+            item.becomes("/allow_stopping_for_update") != true
+                && item.was("/desired_status") != "TERMINATED"
+        })
         .flat_map(|item| item.claim_fields(NEEDS_STOP, Effect::Rejected))
         .collect();
     say(
@@ -377,7 +439,8 @@ fn data(case: &mut Case, report: &mut Report) {
         .items
         .iter_mut()
         .filter(|item| {
-            item.change.action == PlannedAction::Forget || deletes(item) && item.was("/deletion_policy") == "ABANDON"
+            item.change.action == PlannedAction::Forget
+                || deletes(item) && item.was("/deletion_policy") == "ABANDON"
         })
         .map(|item| item.claim(Effect::Settings))
         .collect();
@@ -390,15 +453,28 @@ fn data(case: &mut Case, report: &mut Report) {
         "残った実物を誰が管理するかを決めておきます。",
         PROVIDER,
     );
-    let not_a_view = |item: &Item| item.was("/view/0").is_null() && item.was("/materialized_view/0").is_null();
+    let not_a_view =
+        |item: &Item| item.was("/view/0").is_null() && item.was("/materialized_view/0").is_null();
     let empty_only = |item: &Item| match item.change.kind.as_str() {
         "google_storage_bucket" => item.was("/force_destroy") != true,
         "google_bigquery_dataset" => item.was("/delete_contents_on_destroy") != true,
         _ => false,
     };
-    let replaced = case.whole(DATA, |item| item.change.action.replaces() && not_a_view(item) && !empty_only(item), Effect::DataDeleted);
-    let deleted = case.whole(DATA, |item| deletes(item) && not_a_view(item) && !empty_only(item), Effect::DataDeleted);
-    let only_when_empty = case.whole(DATA, |item| deletes(item) && empty_only(item), Effect::DataDeleted);
+    let replaced = case.whole(
+        DATA,
+        |item| item.change.action.replaces() && not_a_view(item) && !empty_only(item),
+        Effect::DataDeleted,
+    );
+    let deleted = case.whole(
+        DATA,
+        |item| deletes(item) && not_a_view(item) && !empty_only(item),
+        Effect::DataDeleted,
+    );
+    let only_when_empty = case.whole(
+        DATA,
+        |item| deletes(item) && empty_only(item),
+        Effect::DataDeleted,
+    );
     if replaced.is_empty() && deleted.is_empty() && only_when_empty.is_empty() {
         report.pass("データを持つリソースは消えない");
     }
@@ -455,12 +531,20 @@ fn cluster(case: &mut Case, report: &mut Report) {
     );
     let zonal = case
         .of(KIND)
-        .filter(|item| item.was("/location").as_str().is_some_and(|location| location.matches('-').count() == 2))
+        .filter(|item| {
+            item.was("/location")
+                .as_str()
+                .is_some_and(|location| location.matches('-').count() == 2)
+        })
         .count()
         > 0;
     say(
         report,
-        case.fields(KIND, &["min_master_version", "release_channel"], Effect::Settings),
+        case.fields(
+            KIND,
+            &["min_master_version", "release_channel"],
+            Effect::Settings,
+        ),
         Level::Caution,
         "クラスタのコントロールプレーンが更新されることがあります",
         if zonal {
@@ -475,7 +559,11 @@ fn cluster(case: &mut Case, report: &mut Report) {
         report,
         case.fields(
             KIND,
-            &["master_authorized_networks_config", "private_cluster_config", "control_plane_endpoints_config"],
+            &[
+                "master_authorized_networks_config",
+                "private_cluster_config",
+                "control_plane_endpoints_config",
+            ],
             Effect::Settings,
         ),
         Level::Caution,
@@ -486,7 +574,16 @@ fn cluster(case: &mut Case, report: &mut Report) {
     );
     say(
         report,
-        case.fields(KIND, &["node_config", "node_pool", "node_version", "initial_node_count"], Effect::Restarted),
+        case.fields(
+            KIND,
+            &[
+                "node_config",
+                "node_pool",
+                "node_version",
+                "initial_node_count",
+            ],
+            Effect::Restarted,
+        ),
         Level::Caution,
         "クラスタに直接書かれたノードの設定が変わります",
         "ノードが入れ替わり、その上の Pod が移ります。",
@@ -514,7 +611,11 @@ fn on_pool(live: Option<&LiveState>, pool: &str) -> Option<OnPool> {
     if nodes.is_empty() {
         return None;
     }
-    let here = || live.pods.iter().filter(|pod| !pod.finished && pod.node.as_deref().is_some_and(|node| nodes.contains(node)));
+    let here = || {
+        live.pods.iter().filter(|pod| {
+            !pod.finished && pod.node.as_deref().is_some_and(|node| nodes.contains(node))
+        })
+    };
     let relays = here()
         .filter(|pod| pod.component.as_deref() == Some("relay"))
         .map(|pod| match live.sessions_of(&pod.name) {
@@ -522,14 +623,25 @@ fn on_pool(live: Option<&LiveState>, pool: &str) -> Option<OnPool> {
             None => format!("{}（セッション数不明）", pod.name),
         })
         .collect::<Vec<_>>();
-    Some(OnPool { nodes: nodes.len(), others: here().count() - relays.len(), relays })
+    Some(OnPool {
+        nodes: nodes.len(),
+        others: here().count() - relays.len(),
+        relays,
+    })
 }
 
 impl OnPool {
     fn describe(&self) -> String {
         match self.relays.as_slice() {
-            [] => format!("ノード {} 台で、リレー以外の Pod {} 個が動いている", self.nodes, self.others),
-            relays => format!("ノード {} 台で、リレー {} が動いている", self.nodes, relays.join("・")),
+            [] => format!(
+                "ノード {} 台で、リレー以外の Pod {} 個が動いている",
+                self.nodes, self.others
+            ),
+            relays => format!(
+                "ノード {} 台で、リレー {} が動いている",
+                self.nodes,
+                relays.join("・")
+            ),
         }
     }
 }
@@ -538,7 +650,11 @@ fn node_pool(case: &mut Case, report: &mut Report) {
     const KIND: &[&str] = &["google_container_node_pool"];
     const RECREATES: &[&str] = &["node_config", "version", "node_locations"];
     // GKE changes these on the running nodes.
-    const IN_PLACE: &[&str] = &["node_config.labels", "node_config.taint", "node_config.tags"];
+    const IN_PLACE: &[&str] = &[
+        "node_config.labels",
+        "node_config.taint",
+        "node_config.tags",
+    ];
     let live = case.live;
     let unread = || "このプールで今何が動いているかは読めていない".to_owned();
     let mut lost = (Vec::new(), Vec::new(), Vec::new());
@@ -600,8 +716,14 @@ fn node_pool(case: &mut Case, report: &mut Report) {
             relays |= now.as_ref().is_none_or(|now| !now.relays.is_empty());
             recreated.push(now.map_or_else(unread, |now| now.describe()));
         }
-        resized.extend(item.claim_fields(&["node_count", "initial_node_count", "autoscaling"], Effect::Scaled));
-        item.claim_fields(&["upgrade_settings", "management", "node_drain_config"], Effect::Settings);
+        resized.extend(item.claim_fields(
+            &["node_count", "initial_node_count", "autoscaling"],
+            Effect::Scaled,
+        ));
+        item.claim_fields(
+            &["upgrade_settings", "management", "node_drain_config"],
+            Effect::Settings,
+        );
     }
     say(
         report,
@@ -671,7 +793,9 @@ fn cloud_sql(case: &mut Case, report: &mut Report) {
     let backups_off: Vec<String> = case
         .of(KIND)
         .filter(|item| item.becomes("/settings/0/backup_configuration/0/enabled") != true)
-        .flat_map(|item| item.claim_fields(&["settings.backup_configuration.enabled"], Effect::Settings))
+        .flat_map(|item| {
+            item.claim_fields(&["settings.backup_configuration.enabled"], Effect::Settings)
+        })
         .collect();
     say(
         report,
@@ -709,7 +833,11 @@ fn instance(case: &mut Case, report: &mut Report) {
         "止まってよい時間に行います。",
         PROVIDER,
     );
-    case.fields(KIND, &["metadata", "allow_stopping_for_update"], Effect::Settings);
+    case.fields(
+        KIND,
+        &["metadata", "allow_stopping_for_update"],
+        Effect::Settings,
+    );
 }
 
 fn cloud_run(case: &mut Case, report: &mut Report) {
@@ -741,7 +869,11 @@ fn cloud_run(case: &mut Case, report: &mut Report) {
         "流す先のリビジョンが今も動くことを確かめます。",
         RUN_ROLLOUTS,
     );
-    case.fields(KIND, &["scaling", "client", "client_version", "annotations"], Effect::Settings);
+    case.fields(
+        KIND,
+        &["scaling", "client", "client_version", "annotations"],
+        Effect::Settings,
+    );
 }
 
 fn bigquery(case: &mut Case, report: &mut Report) {
@@ -766,7 +898,11 @@ fn bigquery(case: &mut Case, report: &mut Report) {
     );
     say(
         report,
-        case.fields(&["google_bigquery_table"], &["schema", "view", "materialized_view"], Effect::Settings),
+        case.fields(
+            &["google_bigquery_table"],
+            &["schema", "view", "materialized_view"],
+            Effect::Settings,
+        ),
         Level::Note,
         "BigQuery のテーブルやビューの定義が変わります",
         "今あるデータは残ります。足した列は、今ある行では空になります。",
@@ -778,7 +914,10 @@ fn bigquery(case: &mut Case, report: &mut Report) {
 fn is_open(value: &Value) -> bool {
     match value {
         Value::String(text) => {
-            matches!(text.as_str(), "allUsers" | "allAuthenticatedUsers" | "0.0.0.0/0" | "::/0" | "INGRESS_TRAFFIC_ALL")
+            matches!(
+                text.as_str(),
+                "allUsers" | "allAuthenticatedUsers" | "0.0.0.0/0" | "::/0" | "INGRESS_TRAFFIC_ALL"
+            )
         }
         Value::Array(items) => items.iter().any(is_open),
         Value::Object(map) => map.values().any(is_open),
@@ -789,7 +928,10 @@ fn is_open(value: &Value) -> bool {
 /// A firewall rule that lets nothing in.
 fn denies(item: &Item) -> bool {
     item.change.kind == "google_compute_firewall"
-        && (item.change.after["direction"] == "EGRESS" || item.change.after["allow"].as_array().is_none_or(Vec::is_empty))
+        && (item.change.after["direction"] == "EGRESS"
+            || item.change.after["allow"]
+                .as_array()
+                .is_none_or(Vec::is_empty))
 }
 
 fn exposure(case: &mut Case, report: &mut Report) {
@@ -804,7 +946,9 @@ fn exposure(case: &mut Case, report: &mut Report) {
         }
         let open = |value: &Option<String>| {
             value.as_deref().is_some_and(|text| {
-                is_open(&serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned())))
+                is_open(
+                    &serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned())),
+                )
             })
         };
         let opened: Vec<usize> = item
@@ -835,8 +979,16 @@ fn exposure(case: &mut Case, report: &mut Report) {
     say(
         report,
         case.fields(
-            &["google_cloud_run_v2_service", "google_cloud_run_service", "google_sql_database_instance"],
-            &["ingress", "settings.ip_configuration.authorized_networks", "settings.ip_configuration.ipv4_enabled"],
+            &[
+                "google_cloud_run_v2_service",
+                "google_cloud_run_service",
+                "google_sql_database_instance",
+            ],
+            &[
+                "ingress",
+                "settings.ip_configuration.authorized_networks",
+                "settings.ip_configuration.ipv4_enabled",
+            ],
             Effect::Settings,
         ),
         Level::Caution,
@@ -856,7 +1008,10 @@ fn access(case: &mut Case, report: &mut Report) {
         if !list && !kind.ends_with("_iam_member") && kind != "google_service_account" {
             continue;
         }
-        let mut lines = item.claim_fields(&["members", "member", "policy_data", "role", "condition"], Effect::Settings);
+        let mut lines = item.claim_fields(
+            &["members", "member", "policy_data", "role", "condition"],
+            Effect::Settings,
+        );
         if item.whole && (deletes(item) || list) {
             lines.push(item.claim(Effect::Settings));
         }
@@ -882,7 +1037,11 @@ fn access(case: &mut Case, report: &mut Report) {
     );
     say(
         report,
-        case.fields(&["google_sql_user"], &["password", "password_wo", "password_wo_version"], Effect::Settings),
+        case.fields(
+            &["google_sql_user"],
+            &["password", "password_wo", "password_wo_version"],
+            Effect::Settings,
+        ),
         Level::Caution,
         "データベースのパスワードが変わります",
         "前のパスワードのままのアプリは、次の接続から失敗します。",
@@ -903,7 +1062,11 @@ fn access(case: &mut Case, report: &mut Report) {
 fn network(case: &mut Case, report: &mut Report) {
     say(
         report,
-        case.whole(&["google_compute_network", "google_compute_subnetwork"], deletes, Effect::Stopped),
+        case.whole(
+            &["google_compute_network", "google_compute_subnetwork"],
+            deletes,
+            Effect::Stopped,
+        ),
         Level::Stop,
         "ネットワークがなくなります",
         "この上で動くものが残っていると削除は失敗し、作り直しでは上のものも道連れになります。",
@@ -912,17 +1075,37 @@ fn network(case: &mut Case, report: &mut Report) {
     );
     say(
         report,
-        case.fields(&["google_compute_subnetwork"], &["ip_cidr_range"], Effect::Settings),
+        case.fields(
+            &["google_compute_subnetwork"],
+            &["ip_cidr_range"],
+            Effect::Settings,
+        ),
         Level::Note,
         "サブネットの範囲が広がります",
         "通信は途切れません。一度広げた範囲は元に戻せません。",
         "元の範囲を書いたファイアウォールや、GKE の接続元の許可も広げます。",
         SUBNETS,
     );
-    let mut rules = case.whole(&["google_compute_firewall"], |item| deletes(item) || denies(item), Effect::Settings);
+    let mut rules = case.whole(
+        &["google_compute_firewall"],
+        |item| deletes(item) || denies(item),
+        Effect::Settings,
+    );
     rules.extend(case.fields(
         &["google_compute_firewall"],
-        &["source_ranges", "source_tags", "target_tags", "allow", "deny", "direction", "disabled", "priority", "destination_ranges", "source_service_accounts", "target_service_accounts"],
+        &[
+            "source_ranges",
+            "source_tags",
+            "target_tags",
+            "allow",
+            "deny",
+            "direction",
+            "disabled",
+            "priority",
+            "destination_ranges",
+            "source_service_accounts",
+            "target_service_accounts",
+        ],
         Effect::Settings,
     ));
     say(
@@ -935,7 +1118,11 @@ fn network(case: &mut Case, report: &mut Report) {
         PROVIDER,
     );
     let mut names = case.whole(&["google_dns_record_set"], deletes, Effect::Settings);
-    names.extend(case.fields(&["google_dns_record_set"], &["rrdatas", "ttl", "routing_policy", "type"], Effect::Settings));
+    names.extend(case.fields(
+        &["google_dns_record_set"],
+        &["rrdatas", "ttl", "routing_policy", "type"],
+        Effect::Settings,
+    ));
     say(
         report,
         names,
@@ -953,17 +1140,27 @@ fn address(case: &mut Case, report: &mut Report) {
     let in_use: Option<Vec<(String, String)>> = live.map(|live| {
         live.objects
             .of_kind("Service")
-            .flat_map(|(name, _)| live.load_balancer_ips(name).into_iter().map(move |ip| (ip.to_string(), name.to_owned())))
+            .flat_map(|(name, _)| {
+                live.load_balancer_ips(name)
+                    .into_iter()
+                    .map(move |ip| (ip.to_string(), name.to_owned()))
+            })
             .collect()
     });
     let (mut used, mut unknown, mut free) = (Vec::new(), Vec::new(), Vec::new());
     for item in case.of(KIND).filter(|item| item.whole && deletes(item)) {
-        let ip = item.was("/address").as_str().unwrap_or("IP 不明").to_owned();
+        let ip = item
+            .was("/address")
+            .as_str()
+            .unwrap_or("IP 不明")
+            .to_owned();
         let line = format!("{}: {ip}", item.claim(Effect::Stopped));
         match &in_use {
             None => unknown.push(line),
             Some(services) => match services.iter().find(|(candidate, _)| *candidate == ip) {
-                Some((_, service)) => used.push(format!("{line} を Service {service} が使っている")),
+                Some((_, service)) => {
+                    used.push(format!("{line} を Service {service} が使っている"))
+                }
                 None => free.push(line),
             },
         }
@@ -1005,8 +1202,14 @@ fn helm_release(case: &mut Case, report: &mut Report) {
             item.open.clear();
             let mut line = item.claim(Effect::Unexplained);
             if !all.is_empty() {
-                let paths: BTreeSet<&str> = all.iter().map(|index| item.fields[*index].path.as_str()).collect();
-                line = format!("{line}: {} が変わる", paths.into_iter().collect::<Vec<_>>().join(", "));
+                let paths: BTreeSet<&str> = all
+                    .iter()
+                    .map(|index| item.fields[*index].path.as_str())
+                    .collect();
+                line = format!(
+                    "{line}: {} が変わる",
+                    paths.into_iter().collect::<Vec<_>>().join(", ")
+                );
             }
             line
         })
@@ -1039,7 +1242,9 @@ fn harmless(case: &mut Case, _report: &mut Report) {
     for item in case.items.iter_mut() {
         if !item.change.kind.starts_with("google_") {
             // These only keep values in the state.
-            let inert = ["random_", "tls_", "time_"].iter().any(|prefix| item.change.kind.starts_with(prefix));
+            let inert = ["random_", "tls_", "time_"]
+                .iter()
+                .any(|prefix| item.change.kind.starts_with(prefix));
             if inert && item.change.action == PlannedAction::Create {
                 item.claim(Effect::Settings);
             }
@@ -1047,7 +1252,14 @@ fn harmless(case: &mut Case, _report: &mut Report) {
         }
         item.claim_fields(FIELDS, Effect::Settings);
         if item.change.kind == "google_container_cluster" {
-            item.claim_fields(&["maintenance_policy", "notification_config", "cost_management_config"], Effect::Settings);
+            item.claim_fields(
+                &[
+                    "maintenance_policy",
+                    "notification_config",
+                    "cost_management_config",
+                ],
+                Effect::Settings,
+            );
         }
         match item.change.action {
             // Something new next to what runs.
@@ -1061,7 +1273,11 @@ fn harmless(case: &mut Case, _report: &mut Report) {
                         | "google_container_node_pool"
                         | "google_sql_database_instance"
                 );
-                item.claim(if runs { Effect::Started } else { Effect::Settings });
+                item.claim(if runs {
+                    Effect::Started
+                } else {
+                    Effect::Settings
+                });
             }
             PlannedAction::Import if item.whole => {
                 item.claim(Effect::Settings);
@@ -1076,7 +1292,10 @@ fn unexplained(case: &mut Case, report: &mut Report) {
     for item in &mut case.items {
         if item.whole {
             evidence.push(match item.change.action {
-                PlannedAction::Update => format!("{} を変更（どの項目が変わるかは plan に出ていない）", item.label()),
+                PlannedAction::Update => format!(
+                    "{} を変更（どの項目が変わるかは plan に出ていない）",
+                    item.label()
+                ),
                 _ => item.claim(Effect::Unexplained),
             });
             item.explain(Effect::Unexplained);
@@ -1087,7 +1306,12 @@ fn unexplained(case: &mut Case, report: &mut Report) {
         }
     }
     if evidence.is_empty() {
-        if !case.items.is_empty() && case.items.iter().all(|item| item.effect != Effect::Unexplained) {
+        if !case.items.is_empty()
+            && case
+                .items
+                .iter()
+                .all(|item| item.effect != Effect::Unexplained)
+        {
             report.pass("すべての変更の影響が分かっている");
         }
         return;

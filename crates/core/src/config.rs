@@ -81,12 +81,22 @@ impl Config {
     /// Paths in the file are relative to the file.
     fn parse(text: &str, base: &Path) -> Result<Self> {
         let mut config: Self = toml::from_str(text)?;
-        ensure!(config.schema == 1, "schema は 1 だけに対応しています（{} でした）", config.schema);
-        ensure!(!config.environments.is_empty(), "[[environment]] が 1 つもありません");
+        ensure!(
+            config.schema == 1,
+            "schema は 1 だけに対応しています（{} でした）",
+            config.schema
+        );
+        ensure!(
+            !config.environments.is_empty(),
+            "[[environment]] が 1 つもありません"
+        );
         let mut names = std::collections::BTreeSet::new();
         for environment in &mut config.environments {
             let name = &environment.name;
-            ensure!(names.insert(name.clone()), "environment の name が重複しています: {name}");
+            ensure!(
+                names.insert(name.clone()),
+                "environment の name が重複しています: {name}"
+            );
             for (field, value) in [
                 ("name", name),
                 ("context", &environment.context),
@@ -95,11 +105,18 @@ impl Config {
             ] {
                 ensure!(!value.trim().is_empty(), "{name}: {field} が空です");
                 // It becomes a command line argument.
-                ensure!(!value.starts_with('-'), "{name}: {field} は - で始められません");
+                ensure!(
+                    !value.starts_with('-'),
+                    "{name}: {field} は - で始められません"
+                );
             }
             let resolve = |path: &mut PathBuf| {
                 let joined = base.join(&*path);
-                *path = std::path::absolute(&joined).unwrap_or(joined);
+                // Without `..`, which nobody wants to read in a command. A path
+                // that does not exist is reported once it is needed.
+                *path = std::fs::canonicalize(&joined)
+                    .or_else(|_| std::path::absolute(&joined))
+                    .unwrap_or(joined);
             };
             resolve(&mut environment.chart);
             environment.values.iter_mut().for_each(resolve);
@@ -114,7 +131,10 @@ impl Config {
 
     /// The nearest `cutover.toml`, from `start` up to the root.
     pub fn find(start: &Path) -> Option<PathBuf> {
-        start.ancestors().map(|dir| dir.join(FILE_NAME)).find(|path| path.is_file())
+        start
+            .ancestors()
+            .map(|dir| dir.join(FILE_NAME))
+            .find(|path| path.is_file())
     }
 
     pub fn environment(&self, name: Option<&str>) -> Result<&Environment> {
@@ -175,7 +195,10 @@ mod tests {
     #[test]
     fn the_template_is_valid_and_paths_are_relative_to_it() {
         let config = Config::parse(TEMPLATE, Path::new("/team/ops")).unwrap();
-        assert_eq!(config.environments[1].values, [Path::new("/team/ops/values/production.yaml")]);
+        assert_eq!(
+            config.environments[1].values,
+            [Path::new("/team/ops/values/production.yaml")]
+        );
         assert!(config.environments[1].production);
     }
 
@@ -183,8 +206,17 @@ mod tests {
     fn an_ambiguous_environment_is_never_guessed() {
         let config = Config::parse(TEMPLATE, Path::new("/")).unwrap();
         assert!(config.environment(None).is_err());
-        assert!(config.environment(Some("prod")).unwrap_err().to_string().contains("production"));
-        assert_eq!(config.environment(Some("staging")).unwrap().title(), "ステージング");
+        assert!(
+            config
+                .environment(Some("prod"))
+                .unwrap_err()
+                .to_string()
+                .contains("production")
+        );
+        assert_eq!(
+            config.environment(Some("staging")).unwrap().title(),
+            "ステージング"
+        );
     }
 
     #[test]
@@ -195,7 +227,10 @@ mod tests {
             ("release = \"moqt\"", "release = \"--post-renderer=x\""),
             ("production = true", "prodution = true"),
         ] {
-            assert!(Config::parse(&TEMPLATE.replacen(from, to, 1), Path::new("/")).is_err(), "{to}");
+            assert!(
+                Config::parse(&TEMPLATE.replacen(from, to, 1), Path::new("/")).is_err(),
+                "{to}"
+            );
         }
     }
 }

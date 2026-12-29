@@ -76,8 +76,7 @@ impl Release {
     }
 
     pub fn parse_status(text: &str) -> Result<Self> {
-        let value: Value =
-            serde_json::from_str(text).context("helm status の出力を読めません")?;
+        let value: Value = serde_json::from_str(text).context("helm status の出力を読めません")?;
         let info = &value["info"];
         Ok(Self {
             revision: value["version"]
@@ -246,8 +245,7 @@ impl Node {
 /// Parses what the read-only Redis script in `collect` prints: one JSON object
 /// per relay, or an empty table.
 pub fn parse_presence(output: &str) -> Result<BTreeMap<String, RelayPresence>> {
-    let value: Value =
-        serde_json::from_str(output.trim()).context("Redis の応答を読めません")?;
+    let value: Value = serde_json::from_str(output.trim()).context("Redis の応答を読めません")?;
     // Lua's cjson prints an empty table as `{}`.
     let Some(relays) = value.as_array() else {
         return Ok(BTreeMap::new());

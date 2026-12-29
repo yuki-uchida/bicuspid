@@ -34,17 +34,29 @@ pub enum Query<'a> {
     Pods,
     Nodes,
     /// Whether the operator may do something, for `doctor`.
-    CanI { verb: &'a str, resource: &'a str },
-    RelayRegistry { pod: &'a str },
+    CanI {
+        verb: &'a str,
+        resource: &'a str,
+    },
+    RelayRegistry {
+        pod: &'a str,
+    },
     HelmVersion,
     HelmStatus,
     HelmManifest,
     /// Renders the chart. `--dry-run=server` lets the chart's `lookup` read
     /// Secrets it generated earlier; nothing is sent to be applied.
-    HelmTemplate { chart: &'a Path, values: &'a [PathBuf], set: &'a [(&'static str, String)] },
+    HelmTemplate {
+        chart: &'a Path,
+        values: &'a [PathBuf],
+        set: &'a [(&'static str, String)],
+    },
     TerraformVersion,
     /// `plan` is `None` for the state.
-    TerraformShow { dir: &'a Path, plan: Option<&'a Path> },
+    TerraformShow {
+        dir: &'a Path,
+        plan: Option<&'a Path>,
+    },
 }
 
 /// Reads the relays' own registrations. `EVAL_RO` makes Redis refuse any write,
@@ -71,7 +83,10 @@ impl Query<'_> {
             | Self::Nodes
             | Self::CanI { .. }
             | Self::RelayRegistry { .. } => "kubectl",
-            Self::HelmVersion | Self::HelmStatus | Self::HelmManifest | Self::HelmTemplate { .. } => "helm",
+            Self::HelmVersion
+            | Self::HelmStatus
+            | Self::HelmManifest
+            | Self::HelmTemplate { .. } => "helm",
             Self::TerraformVersion | Self::TerraformShow { .. } => "terraform",
         }
     }
@@ -85,40 +100,106 @@ impl Query<'_> {
         match self {
             Self::KubectlVersion => add(&[&"version", &"--client", &"-o", &"json"]),
             Self::Server => add(&[
-                &"config", &"view", &"--minify", &"--context", &target.context,
-                &"-o", &"jsonpath={.clusters[0].cluster.server}",
+                &"config",
+                &"view",
+                &"--minify",
+                &"--context",
+                &target.context,
+                &"-o",
+                &"jsonpath={.clusters[0].cluster.server}",
             ]),
             Self::Workloads => add(&[
-                &"get", &"statefulsets.apps,deployments.apps,services,persistentvolumeclaims",
-                &"--context", &target.context, &"--namespace", &target.namespace,
-                &"--selector", &selector, &"-o", &"json", &API_TIMEOUT,
+                &"get",
+                &"statefulsets.apps,deployments.apps,services,persistentvolumeclaims",
+                &"--context",
+                &target.context,
+                &"--namespace",
+                &target.namespace,
+                &"--selector",
+                &selector,
+                &"-o",
+                &"json",
+                &API_TIMEOUT,
             ]),
             Self::Pods => add(&[
-                &"get", &"pods", &"--context", &target.context, &"--namespace", &target.namespace,
-                &"--selector", &selector, &"-o", &"json", &API_TIMEOUT,
+                &"get",
+                &"pods",
+                &"--context",
+                &target.context,
+                &"--namespace",
+                &target.namespace,
+                &"--selector",
+                &selector,
+                &"-o",
+                &"json",
+                &API_TIMEOUT,
             ]),
-            Self::Nodes => add(&[&"get", &"nodes", &"--context", &target.context, &"-o", &"json", &API_TIMEOUT]),
+            Self::Nodes => add(&[
+                &"get",
+                &"nodes",
+                &"--context",
+                &target.context,
+                &"-o",
+                &"json",
+                &API_TIMEOUT,
+            ]),
             Self::CanI { verb, resource } => add(&[
-                &"auth", &"can-i", verb, resource, &"--context", &target.context,
-                &"--namespace", &target.namespace, &API_TIMEOUT,
+                &"auth",
+                &"can-i",
+                verb,
+                resource,
+                &"--context",
+                &target.context,
+                &"--namespace",
+                &target.namespace,
+                &API_TIMEOUT,
             ]),
             Self::RelayRegistry { pod } => add(&[
-                &"exec", pod, &"--context", &target.context, &"--namespace", &target.namespace,
-                &API_TIMEOUT, &"--", &"redis-cli", &"EVAL_RO", &REGISTRY_SCRIPT, &"0",
+                &"exec",
+                pod,
+                &"--context",
+                &target.context,
+                &"--namespace",
+                &target.namespace,
+                &API_TIMEOUT,
+                &"--",
+                &"redis-cli",
+                &"EVAL_RO",
+                &REGISTRY_SCRIPT,
+                &"0",
             ]),
             Self::HelmVersion => add(&[&"version", &"--short"]),
             Self::HelmStatus => add(&[
-                &"status", &target.release, &"--kube-context", &target.context,
-                &"--namespace", &target.namespace, &"-o", &"json",
+                &"status",
+                &target.release,
+                &"--kube-context",
+                &target.context,
+                &"--namespace",
+                &target.namespace,
+                &"-o",
+                &"json",
             ]),
             Self::HelmManifest => add(&[
-                &"get", &"manifest", &target.release, &"--kube-context", &target.context,
-                &"--namespace", &target.namespace,
+                &"get",
+                &"manifest",
+                &target.release,
+                &"--kube-context",
+                &target.context,
+                &"--namespace",
+                &target.namespace,
             ]),
             Self::HelmTemplate { chart, values, set } => {
                 add(&[
-                    &"template", &target.release, chart, &"--kube-context", &target.context,
-                    &"--namespace", &target.namespace, &"--is-upgrade", &"--no-hooks", &"--dry-run=server",
+                    &"template",
+                    &target.release,
+                    chart,
+                    &"--kube-context",
+                    &target.context,
+                    &"--namespace",
+                    &target.namespace,
+                    &"--is-upgrade",
+                    &"--no-hooks",
+                    &"--dry-run=server",
                 ]);
                 for file in *values {
                     add(&[&"--values", file]);
@@ -164,7 +245,9 @@ impl Tools {
         .ok()
         .and_then(|output| Some(output.rsplit_once("__PATH__")?.1.trim().to_owned()))
         .unwrap_or_default();
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
         let usual = [
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
@@ -192,16 +275,25 @@ impl Tools {
 
     /// Terraform reads its own directory, not a release in a cluster.
     pub fn terraform(&self, query: &Query) -> Result<String> {
-        self.run(Target { context: "", namespace: "", release: "" }, query)
+        self.run(
+            Target {
+                context: "",
+                namespace: "",
+                release: "",
+            },
+            query,
+        )
     }
 
     pub fn run(&self, target: Target, query: &Query) -> Result<String> {
         let name = query.program();
-        let program = self
-            .find(name)
-            .with_context(|| format!("{name} が見つかりません。インストールして PATH に入れてください"))?;
+        let program = self.find(name).with_context(|| {
+            format!("{name} が見つかりません。インストールして PATH に入れてください")
+        })?;
         let mut command = Command::new(program);
-        command.args(query.arguments(target)).env("PATH", &self.path);
+        command
+            .args(query.arguments(target))
+            .env("PATH", &self.path);
         run(&mut command, TIMEOUT).with_context(|| format!("{name} が失敗しました"))
     }
 }
@@ -224,7 +316,10 @@ fn run(command: &mut Command, timeout: Duration) -> Result<String> {
             break status;
         }
         if Instant::now() >= deadline {
-            if let Some(group) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
+            if let Some(group) = i32::try_from(child.id())
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
                 let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             }
             let _ = child.wait();
@@ -238,9 +333,16 @@ fn run(command: &mut Command, timeout: Duration) -> Result<String> {
     let stderr = stderr.recv_timeout(rest).unwrap_or_default();
     if !status.success() {
         let message = String::from_utf8_lossy(&stderr);
-        let message = if message.trim().is_empty() { String::from_utf8_lossy(&stdout) } else { message };
+        let message = if message.trim().is_empty() {
+            String::from_utf8_lossy(&stdout)
+        } else {
+            message
+        };
         // An error can quote a rendered manifest.
-        bail!("{}", crate::object::hide_text(last_lines(message.trim(), 6)));
+        bail!(
+            "{}",
+            crate::object::hide_text(last_lines(message.trim(), 6))
+        );
     }
     String::from_utf8(stdout).context("出力が UTF-8 ではありません")
 }
@@ -265,7 +367,11 @@ fn last_lines(text: &str, count: usize) -> &str {
 mod tests {
     use super::*;
 
-    const TARGET: Target = Target { context: "ctx", namespace: "ns", release: "rel" };
+    const TARGET: Target = Target {
+        context: "ctx",
+        namespace: "ns",
+        release: "rel",
+    };
 
     fn every_query() -> Vec<Query<'static>> {
         vec![
@@ -274,14 +380,24 @@ mod tests {
             Query::Workloads,
             Query::Pods,
             Query::Nodes,
-            Query::CanI { verb: "get", resource: "pods" },
+            Query::CanI {
+                verb: "get",
+                resource: "pods",
+            },
             Query::RelayRegistry { pod: "redis-0" },
             Query::HelmVersion,
             Query::HelmStatus,
             Query::HelmManifest,
-            Query::HelmTemplate { chart: Path::new("/c"), values: &[], set: &[] },
+            Query::HelmTemplate {
+                chart: Path::new("/c"),
+                values: &[],
+                set: &[],
+            },
             Query::TerraformVersion,
-            Query::TerraformShow { dir: Path::new("/t"), plan: None },
+            Query::TerraformShow {
+                dir: Path::new("/t"),
+                plan: None,
+            },
         ]
     }
 
@@ -294,7 +410,11 @@ mod tests {
                 .map(|argument| argument.into_string().unwrap())
                 .collect();
             let command = arguments.join(" ");
-            let verb = arguments.iter().find(|argument| !argument.starts_with('-')).unwrap().as_str();
+            let verb = arguments
+                .iter()
+                .find(|argument| !argument.starts_with('-'))
+                .unwrap()
+                .as_str();
             let reads = match query.program() {
                 "kubectl" => match verb {
                     "get" | "version" => true,
@@ -310,7 +430,10 @@ mod tests {
             assert!(reads, "{command}");
             // Whatever talks to a cluster names it.
             if !matches!(verb, "version" | "show") {
-                assert!(arguments.iter().any(|argument| argument == "ctx"), "{command}");
+                assert!(
+                    arguments.iter().any(|argument| argument == "ctx"),
+                    "{command}"
+                );
             }
         }
     }
@@ -318,7 +441,11 @@ mod tests {
     #[test]
     fn a_hanging_program_is_stopped_with_its_children() {
         let started = Instant::now();
-        let error = run(Command::new("/bin/sh").args(["-c", "sleep 30 & sleep 30"]), Duration::from_millis(300)).unwrap_err();
+        let error = run(
+            Command::new("/bin/sh").args(["-c", "sleep 30 & sleep 30"]),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(error.to_string().contains("応答がありません"));
     }
@@ -326,17 +453,25 @@ mod tests {
     #[test]
     fn an_error_shows_the_reason_without_secrets() {
         let error = run(
-            Command::new("/bin/sh").args(["-c", "echo 'cannot reach redis://user:hunter2@host' >&2; exit 1"]),
+            Command::new("/bin/sh").args([
+                "-c",
+                "echo 'cannot reach redis://user:hunter2@host' >&2; exit 1",
+            ]),
             TIMEOUT,
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("cannot reach") && !error.contains("hunter2"), "{error}");
+        assert!(
+            error.contains("cannot reach") && !error.contains("hunter2"),
+            "{error}"
+        );
     }
 
     #[test]
     fn a_missing_program_says_so() {
-        let error = Tools::from_path("/nonexistent").run(TARGET, &Query::HelmVersion).unwrap_err();
+        let error = Tools::from_path("/nonexistent")
+            .run(TARGET, &Query::HelmVersion)
+            .unwrap_err();
         assert!(error.to_string().contains("helm が見つかりません"));
     }
 }

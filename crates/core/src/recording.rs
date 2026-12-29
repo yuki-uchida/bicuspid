@@ -18,9 +18,12 @@ impl Recording {
     pub fn parse(text: &str) -> Result<Self> {
         let mut lines = text.lines();
         let review = lines.next().context("記録が空です")?;
-        let review: Option<Snapshot> = serde_json::from_str(review).context("Cutover の記録として読めません")?;
+        let review: Option<Snapshot> =
+            serde_json::from_str(review).context("Cutover の記録として読めません")?;
         // The last line is cut off when the watch was killed.
-        let states: Vec<LiveState> = lines.map_while(|line| serde_json::from_str(line).ok()).collect();
+        let states: Vec<LiveState> = lines
+            .map_while(|line| serde_json::from_str(line).ok())
+            .collect();
         ensure!(!states.is_empty(), "記録にクラスタの状態が入っていません");
         Ok(Self { review, states })
     }
@@ -37,7 +40,12 @@ impl Recorder {
             .create_new(true)
             .mode(0o600)
             .open(path)
-            .with_context(|| format!("{} に記録できません（すでにあるファイルには書きません）", path.display()))?;
+            .with_context(|| {
+                format!(
+                    "{} に記録できません（すでにあるファイルには書きません）",
+                    path.display()
+                )
+            })?;
         let mut recorder = Self(file);
         recorder.line(&review)?;
         Ok(recorder)
@@ -50,6 +58,8 @@ impl Recorder {
     fn line(&mut self, value: &impl serde::Serialize) -> Result<()> {
         let mut text = serde_json::to_string(value)?;
         text.push('\n');
-        self.0.write_all(text.as_bytes()).context("記録に書けません")
+        self.0
+            .write_all(text.as_bytes())
+            .context("記録に書けません")
     }
 }

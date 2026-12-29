@@ -50,7 +50,13 @@ fn healthy(name: &str, spare: usize) -> LiveState {
                     updated_at_ms: 0,
                 },
             );
-            services.push((pod.clone(), format!("203.0.113.{}", ordinal + if group.name == "main" { 10 } else { 20 })));
+            services.push((
+                pod.clone(),
+                format!(
+                    "203.0.113.{}",
+                    ordinal + if group.name == "main" { 10 } else { 20 }
+                ),
+            ));
         }
     }
     let nodes = (0..pods.len() + spare)
@@ -60,7 +66,11 @@ fn healthy(name: &str, spare: usize) -> LiveState {
             zone: None,
             ready: true,
             schedulable: true,
-            labels: [("cloud.google.com/gke-nodepool".to_owned(), "relay-pool".to_owned())].into(),
+            labels: [(
+                "cloud.google.com/gke-nodepool".to_owned(),
+                "relay-pool".to_owned(),
+            )]
+            .into(),
         })
         .collect();
     // The load balancers have their addresses.
@@ -68,13 +78,20 @@ fn healthy(name: &str, spare: usize) -> LiveState {
     for (service, ip) in services {
         let service = list
             .iter_mut()
-            .find(|value| value["kind"] == "Service" && value["metadata"]["name"] == service.as_str())
+            .find(|value| {
+                value["kind"] == "Service" && value["metadata"]["name"] == service.as_str()
+            })
             .unwrap();
         service["status"] = json!({"loadBalancer": {"ingress": [{"ip": ip}]}});
     }
     LiveState {
         taken_at: "2026-12-30T00:00:00Z".parse().unwrap(),
-        release: Release { revision: 7, status: "deployed".into(), updated: None, description: None },
+        release: Release {
+            revision: 7,
+            status: "deployed".into(),
+            updated: None,
+            description: None,
+        },
         objects: serde_json::from_value(json!(list)).unwrap(),
         pods,
         nodes: Fetched::Known(nodes),
@@ -120,7 +137,10 @@ fn judge_with(
 #[track_caller]
 fn expect(assessment: &Assessment, rule: &str, level: Level) {
     assert!(
-        assessment.findings.iter().any(|finding| finding.rule == rule && finding.level == level),
+        assessment
+            .findings
+            .iter()
+            .any(|finding| finding.rule == rule && finding.level == level),
         "no {level:?} from {rule} in {:#?}",
         assessment.findings
     );
@@ -128,22 +148,58 @@ fn expect(assessment: &Assessment, rule: &str, level: Level) {
 
 #[track_caller]
 fn expect_none(assessment: &Assessment, rule: &str) {
-    let found: Vec<_> = assessment.findings.iter().filter(|finding| finding.rule == rule).collect();
+    let found: Vec<_> = assessment
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == rule)
+        .collect();
     assert!(found.is_empty(), "unexpected {found:#?}");
 }
 
 #[test]
 fn the_documented_update_passes_both_steps() {
     let prepare = judge("steady", "prepared");
-    assert_eq!(prepare.phase, Phase::Prepare { groups: vec!["next".into()] });
+    assert_eq!(
+        prepare.phase,
+        Phase::Prepare {
+            groups: vec!["next".into()]
+        }
+    );
     assert_eq!(prepare.verdict, Verdict::Clear, "{:#?}", prepare.findings);
-    assert_eq!(prepare.relays.iter().filter(|relay| relay.fate == Fate::Starts).count(), 3);
-    assert_eq!(prepare.relays.iter().filter(|relay| relay.fate == Fate::Keeps).count(), 3);
+    assert_eq!(
+        prepare
+            .relays
+            .iter()
+            .filter(|relay| relay.fate == Fate::Starts)
+            .count(),
+        3
+    );
+    assert_eq!(
+        prepare
+            .relays
+            .iter()
+            .filter(|relay| relay.fate == Fate::Keeps)
+            .count(),
+        3
+    );
 
     let cutover = judge("prepared", "cutover");
-    assert_eq!(cutover.phase, Phase::Cutover { from: vec!["main".into()], to: vec!["next".into()] });
+    assert_eq!(
+        cutover.phase,
+        Phase::Cutover {
+            from: vec!["main".into()],
+            to: vec!["next".into()]
+        }
+    );
     assert_eq!(cutover.verdict, Verdict::Clear, "{:#?}", cutover.findings);
-    assert_eq!(cutover.relays.iter().filter(|relay| relay.fate == Fate::Drains).count(), 3);
+    assert_eq!(
+        cutover
+            .relays
+            .iter()
+            .filter(|relay| relay.fate == Fate::Drains)
+            .count(),
+        3
+    );
     expect(&cutover, "sessions", Level::Note);
 }
 
@@ -159,10 +215,29 @@ fn moving_only_the_shared_address_is_stopped() {
     expect(&assessment, "shared-address", Level::Stop);
 }
 
+/// What `helm rollback` does right after a cutover. The way back is a new
+/// update in the other direction, as the review says.
+#[test]
+fn going_straight_back_is_stopped() {
+    let cutover = judge("prepared", "cutover");
+    assert!(
+        cutover
+            .phase
+            .way_back()
+            .is_some_and(|text| text.contains("helm rollback は使いません"))
+    );
+    assert_eq!(judge("cutover", "prepared").verdict, Verdict::Stop);
+}
+
 #[test]
 fn stopping_the_group_clients_reach_is_stopped() {
     let assessment = judge("prepared", "outage");
-    assert_eq!(assessment.phase, Phase::Outage { from: vec!["main".into()] });
+    assert_eq!(
+        assessment.phase,
+        Phase::Outage {
+            from: vec!["main".into()]
+        }
+    );
     expect(&assessment, "shared-address", Level::Stop);
 }
 
@@ -173,7 +248,11 @@ fn skipping_step_one_is_stopped() {
 
 #[test]
 fn changing_the_target_during_the_switch_is_stopped() {
-    expect(&judge("prepared", "cutover-changes-next"), "target-ready", Level::Stop);
+    expect(
+        &judge("prepared", "cutover-changes-next"),
+        "target-ready",
+        Level::Stop,
+    );
 }
 
 #[test]
@@ -182,7 +261,11 @@ fn a_target_that_is_not_ready_is_stopped_with_the_reason() {
         "prepared",
         "cutover",
         |live| {
-            let pod = live.pods.iter_mut().find(|pod| pod.name == "moqt-relay-next-1").unwrap();
+            let pod = live
+                .pods
+                .iter_mut()
+                .find(|pod| pod.name == "moqt-relay-next-1")
+                .unwrap();
             pod.ready = false;
             pod.problem = Some("ImagePullBackOff".into());
         },
@@ -198,7 +281,10 @@ fn a_target_still_on_the_old_image_is_not_ready() {
         "prepared",
         "cutover",
         |live| {
-            live.pods.iter_mut().filter(|pod| pod.relay_group.as_deref() == Some("next")).for_each(|pod| pod.image = "old".into());
+            live.pods
+                .iter_mut()
+                .filter(|pod| pod.relay_group.as_deref() == Some("next"))
+                .for_each(|pod| pod.image = "old".into());
         },
         next_endpoints(),
     );
@@ -208,7 +294,12 @@ fn a_target_still_on_the_old_image_is_not_ready() {
 #[test]
 fn a_new_group_behind_an_open_shared_address_takes_clients() {
     let assessment = judge("steady-open", "prepared-open");
-    assert_eq!(assessment.phase, Phase::ExpandServing { groups: vec!["next".into()] });
+    assert_eq!(
+        assessment.phase,
+        Phase::ExpandServing {
+            groups: vec!["next".into()]
+        }
+    );
     expect(&assessment, "standby-gets-clients", Level::Caution);
 }
 
@@ -225,7 +316,10 @@ fn a_relay_url_left_on_the_old_group_is_stopped() {
     let default = judge("prepared-default-url", "cutover-default-url");
     expect(&default, "relay-url", Level::Stop);
     let evidence = format!("{:?}", default.findings);
-    assert!(evidence.contains("moqt-recorder") && evidence.contains("moqt-ingest-gateway"), "{evidence}");
+    assert!(
+        evidence.contains("moqt-recorder") && evidence.contains("moqt-ingest-gateway"),
+        "{evidence}"
+    );
     // A bot type of the operator's own is found inside the ConfigMap's JSON.
     let bot = judge("prepared", "cutover-old-bot-url");
     expect(&bot, "relay-url", Level::Stop);
@@ -235,25 +329,53 @@ fn a_relay_url_left_on_the_old_group_is_stopped() {
 #[test]
 fn changing_the_production_image_in_place_is_pointed_out() {
     let assessment = judge("steady", "in-place-image");
-    assert_eq!(assessment.phase, Phase::RestartServing { groups: vec!["main".into()] });
+    assert_eq!(
+        assessment.phase,
+        Phase::RestartServing {
+            groups: vec!["main".into()]
+        }
+    );
     expect(&assessment, "production-restart", Level::Caution);
-    assert!(assessment.relays.iter().all(|relay| relay.fate == Fate::Restarts));
+    assert!(
+        assessment
+            .relays
+            .iter()
+            .all(|relay| relay.fate == Fate::Restarts)
+    );
 }
 
 #[test]
 fn an_affinity_change_is_only_right_with_the_drain() {
     let unset = |live: &mut LiveState| {
-        let text = serde_json::to_string(&live.objects).unwrap().replace("\"ClientIP\"", "\"None\"");
+        let text = serde_json::to_string(&live.objects)
+            .unwrap()
+            .replace("\"ClientIP\"", "\"None\"");
         live.objects = serde_json::from_str(&text).unwrap();
     };
-    expect(&judge_with("steady", "prepared", unset, next_endpoints()), "affinity", Level::Stop);
-    expect(&judge_with("prepared", "cutover", unset, next_endpoints()), "affinity", Level::Note);
+    expect(
+        &judge_with("steady", "prepared", unset, next_endpoints()),
+        "affinity",
+        Level::Stop,
+    );
+    expect(
+        &judge_with("prepared", "cutover", unset, next_endpoints()),
+        "affinity",
+        Level::Note,
+    );
 }
 
 #[test]
 fn public_names() {
-    expect(&judge("steady", "prepared-same-host"), "public-host", Level::Caution);
-    expect(&judge("prepared-same-host", "cutover-no-host"), "public-host", Level::Stop);
+    expect(
+        &judge("steady", "prepared-same-host"),
+        "public-host",
+        Level::Caution,
+    );
+    expect(
+        &judge("prepared-same-host", "cutover-no-host"),
+        "public-host",
+        Level::Stop,
+    );
 }
 
 #[test]
@@ -261,9 +383,16 @@ fn dns_and_certificates_of_the_target() {
     let mut wrong_ip = next_endpoints();
     wrong_ip.insert(
         "relay-next-0.example.com:443".into(),
-        Fetched::Known(Endpoint { addresses: vec!["198.51.100.1".parse().unwrap()], tls: Fetched::Known(()) }),
+        Fetched::Known(Endpoint {
+            addresses: vec!["198.51.100.1".parse().unwrap()],
+            tls: Fetched::Known(()),
+        }),
     );
-    expect(&judge_with("prepared", "cutover", |_| {}, wrong_ip), "endpoint", Level::Stop);
+    expect(
+        &judge_with("prepared", "cutover", |_| {}, wrong_ip),
+        "endpoint",
+        Level::Stop,
+    );
 
     let mut bad_certificate = next_endpoints();
     bad_certificate.insert(
@@ -273,8 +402,16 @@ fn dns_and_certificates_of_the_target() {
             tls: Fetched::Unavailable("証明書にこの名前がありません".into()),
         }),
     );
-    expect(&judge_with("prepared", "cutover", |_| {}, bad_certificate), "endpoint", Level::Stop);
-    expect(&judge_with("prepared", "cutover", |_| {}, BTreeMap::new()), "endpoint", Level::Unknown);
+    expect(
+        &judge_with("prepared", "cutover", |_| {}, bad_certificate),
+        "endpoint",
+        Level::Stop,
+    );
+    expect(
+        &judge_with("prepared", "cutover", |_| {}, BTreeMap::new()),
+        "endpoint",
+        Level::Unknown,
+    );
 }
 
 #[test]
@@ -284,7 +421,11 @@ fn nodes_for_the_new_relays() {
             nodes.truncate(5);
         }
     };
-    expect(&judge_with("steady", "prepared", few, next_endpoints()), "nodes", Level::Caution);
+    expect(
+        &judge_with("steady", "prepared", few, next_endpoints()),
+        "nodes",
+        Level::Caution,
+    );
     // Six nodes are free, none of them in the pool the group asks for.
     expect(&judge("steady", "node-selector"), "nodes", Level::Caution);
     expect_none(&judge("steady", "prepared"), "nodes");
@@ -292,19 +433,42 @@ fn nodes_for_the_new_relays() {
 
 #[test]
 fn smaller_findings() {
-    expect(&judge("prepared-fewer", "cutover-fewer"), "capacity", Level::Caution);
-    expect(&judge("slow-drain", "slow-drain-cutover"), "stop-time", Level::Caution);
+    expect(
+        &judge("prepared-fewer", "cutover-fewer"),
+        "capacity",
+        Level::Caution,
+    );
+    expect(
+        &judge("slow-drain", "slow-drain-cutover"),
+        "stop-time",
+        Level::Caution,
+    );
     expect(&judge("steady", "mutable-tag"), "image", Level::Caution);
-    expect(&judge("steady", "prepared-same-image"), "image", Level::Caution);
-    expect(&judge("steady", "self-signed"), "certificate", Level::Caution);
+    expect(
+        &judge("steady", "prepared-same-image"),
+        "image",
+        Level::Caution,
+    );
+    expect(
+        &judge("steady", "self-signed"),
+        "certificate",
+        Level::Caution,
+    );
     expect(&judge("steady", "ingest-image"), "services", Level::Caution);
-    expect(&judge("steady", "dispatcher-store"), "data-loss", Level::Stop);
+    expect(
+        &judge("steady", "dispatcher-store"),
+        "data-loss",
+        Level::Stop,
+    );
 }
 
 #[test]
 fn an_update_the_api_server_refuses_is_stopped() {
     let text = serde_json::to_string(&manifests("prepared")).unwrap();
-    let renamed = text.replace("\"serviceName\":\"moqt-relay-headless\"", "\"serviceName\":\"moqt-relays\"");
+    let renamed = text.replace(
+        "\"serviceName\":\"moqt-relay-headless\"",
+        "\"serviceName\":\"moqt-relays\"",
+    );
     assert_ne!(text, renamed);
     let assessment = assess(&Input {
         before: &manifests("steady"),
@@ -318,7 +482,11 @@ fn an_update_the_api_server_refuses_is_stopped() {
 #[test]
 fn release_state_and_drift() {
     let pending = |live: &mut LiveState| live.release.status = "pending-upgrade".into();
-    expect(&judge_with("steady", "prepared", pending, next_endpoints()), "release-status", Level::Stop);
+    expect(
+        &judge_with("steady", "prepared", pending, next_endpoints()),
+        "release-status",
+        Level::Stop,
+    );
     let scaled = |live: &mut LiveState| live.objects = manifests("scaled");
     let assessment = judge_with("steady", "steady", scaled, next_endpoints());
     expect(&assessment, "drift", Level::Caution);
@@ -337,13 +505,27 @@ fn what_could_not_be_read_is_never_reported_as_fine() {
         assert_eq!(offline.verdict, Verdict::Review, "{after}");
         expect(&offline, "live", Level::Unknown);
         for claim in ["Ready", "ノード", "Helm の記録どおり", "DNS"] {
-            assert!(offline.passed.iter().all(|check| !check.title.contains(claim)), "claims {claim}");
+            assert!(
+                offline
+                    .passed
+                    .iter()
+                    .all(|check| !check.title.contains(claim)),
+                "claims {claim}"
+            );
         }
     }
     let hidden = |live: &mut LiveState| {
         live.nodes = Fetched::Unavailable("forbidden".into());
         live.sessions = Fetched::Unavailable("forbidden".into());
     };
-    expect(&judge_with("steady", "prepared", hidden, next_endpoints()), "nodes", Level::Unknown);
-    expect(&judge_with("prepared", "cutover", hidden, next_endpoints()), "sessions", Level::Unknown);
+    expect(
+        &judge_with("steady", "prepared", hidden, next_endpoints()),
+        "nodes",
+        Level::Unknown,
+    );
+    expect(
+        &judge_with("prepared", "cutover", hidden, next_endpoints()),
+        "sessions",
+        Level::Unknown,
+    );
 }

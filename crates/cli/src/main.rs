@@ -129,20 +129,36 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Init => {
             let path = Path::new(config::FILE_NAME);
-            let mut file = std::fs::File::create_new(path)
-                .with_context(|| format!("{} を作れません（すでにある場合は消しません）", path.display()))?;
+            let mut file = std::fs::File::create_new(path).with_context(|| {
+                format!(
+                    "{} を作れません（すでにある場合は消しません）",
+                    path.display()
+                )
+            })?;
             file.write_all(config::TEMPLATE.as_bytes())?;
-            writeln!(out, "{} を作りました。context と values を書き換えて、cutover doctor で確かめてください。", path.display())?;
+            writeln!(
+                out,
+                "{} を作りました。context と values を書き換えて、cutover doctor で確かめてください。",
+                path.display()
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Doctor(place) => {
             let config = load()?;
-            doctor::run(&mut out, &Tools::discover(), config.environment(place.env.as_deref())?)
+            doctor::run(
+                &mut out,
+                &Tools::discover(),
+                config.environment(place.env.as_deref())?,
+            )
         }
         Command::Status(place) => {
             let config = load()?;
             let environment = config.environment(place.env.as_deref())?;
-            let live = Reader { tools: &Tools::discover(), environment }.live()?;
+            let live = Reader {
+                tools: &Tools::discover(),
+                environment,
+            }
+            .live()?;
             status::print(&mut out, environment.title(), &live)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -155,17 +171,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     let change = match (&check.plan, Change::from(environment)) {
                         (Some(plan), _) => Change::from_plan(environment, plan.as_deref())?,
                         (None, Change::Upgrade { chart, values, .. }) => Change::Upgrade {
-                            chart: check.chart.as_ref().map(std::path::absolute).transpose()?.unwrap_or(chart),
+                            chart: check
+                                .chart
+                                .as_ref()
+                                .map(std::path::absolute)
+                                .transpose()?
+                                .unwrap_or(chart),
                             values: if check.values.is_empty() {
                                 values
                             } else {
-                                check.values.iter().map(std::path::absolute).collect::<Result<_, _>>()?
+                                check
+                                    .values
+                                    .iter()
+                                    .map(std::path::absolute)
+                                    .collect::<Result<_, _>>()?
                             },
                             set: check.set.clone(),
                         },
                         (None, other) => other,
                     };
-                    Reader { tools: &Tools::discover(), environment }.review(&change)?
+                    Reader {
+                        tools: &Tools::discover(),
+                        environment,
+                    }
+                    .review(&change)?
                 }
             };
             let review = snapshot.review();
@@ -178,7 +207,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let config = load()?;
             terraform::run(&mut out, &Tools::discover(), &config, command)
         }
-        Command::Watch { place, review, save, timeout } => {
+        Command::Watch {
+            place,
+            review,
+            save,
+            timeout,
+        } => {
             let config = load()?;
             let environment = config.environment(place.env.as_deref())?;
             let review = review.as_deref().map(open).transpose()?;
@@ -192,8 +226,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     environment.title()
                 );
             }
-            let recorder = save.map(|path| Recorder::create(&path, review.as_ref())).transpose()?;
-            follow(&mut out, &Reader { tools: &Tools::discover(), environment }, review.as_ref(), recorder, timeout)
+            let recorder = save
+                .map(|path| Recorder::create(&path, review.as_ref()))
+                .transpose()?;
+            follow(
+                &mut out,
+                &Reader {
+                    tools: &Tools::discover(),
+                    environment,
+                },
+                review.as_ref(),
+                recorder,
+                timeout,
+            )
         }
     }
 }
@@ -217,12 +262,14 @@ fn config_path(given: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = given {
         return Ok(path.to_owned());
     }
-    Config::find(&std::env::current_dir()?)
-        .context("cutover.toml が見つかりません。cutover init で作るか、--config で指定してください")
+    Config::find(&std::env::current_dir()?).context(
+        "cutover.toml が見つかりません。cutover init で作るか、--config で指定してください",
+    )
 }
 
 fn open(path: &Path) -> Result<Snapshot> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("{} を開けません", path.display()))?;
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("{} を開けません", path.display()))?;
     Snapshot::parse(&text)
 }
 
@@ -261,7 +308,13 @@ fn follow(
         if steps != shown {
             writeln!(out, "\n進み具合")?;
             for step in &steps {
-                writeln!(out, "  {} {}（{}）", status::mark(step.state), step.title, step.detail)?;
+                writeln!(
+                    out,
+                    "  {} {}（{}）",
+                    status::mark(step.state),
+                    step.title,
+                    step.detail
+                )?;
             }
             shown = steps;
         }
@@ -270,7 +323,11 @@ fn follow(
             writeln!(
                 out,
                 "\n確認した変更が終わりました。{}",
-                if doubtful { "上の「!」と「?」を確かめてください。" } else { "" }
+                if doubtful {
+                    "上の「!」と「?」を確かめてください。"
+                } else {
+                    ""
+                }
             )?;
             return Ok(ExitCode::from(if doubtful { 3 } else { 0 }));
         }

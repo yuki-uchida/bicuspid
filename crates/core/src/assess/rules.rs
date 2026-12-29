@@ -70,9 +70,10 @@ impl Context<'_> {
     /// The groups clients are sent to when relays stop.
     fn targets(&self) -> Vec<&RelayGroup> {
         match self.phase {
-            Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => {
-                to.iter().filter_map(|name| self.after.groups.get(name)).collect()
-            }
+            Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => to
+                .iter()
+                .filter_map(|name| self.after.groups.get(name))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -200,7 +201,11 @@ fn rejected_update(context: &Context, report: &mut Report) {
         .iter()
         .filter(|change| change.effect == Effect::Rejected)
         .map(|change| {
-            format!("{}: {}", change.id, join(change.fields.iter().map(|field| field.path.as_str())))
+            format!(
+                "{}: {}",
+                change.id,
+                join(change.fields.iter().map(|field| field.path.as_str()))
+            )
         })
         .collect();
     if rejected.is_empty() {
@@ -247,10 +252,15 @@ fn shared_address(context: &Context, report: &mut Report) {
             topology
                 .shared
                 .as_ref()
-                .map_or("共有アドレスなし", |shared| target_name(shared.group.as_deref()))
+                .map_or("共有アドレスなし", |shared| target_name(
+                    shared.group.as_deref()
+                ))
         )
     };
-    let evidence = [format!("変更前 {}", target(context.before)), format!("変更後 {}", target(context.after))];
+    let evidence = [
+        format!("変更前 {}", target(context.before)),
+        format!("変更後 {}", target(context.after)),
+    ];
     match context.phase {
         Phase::SwitchOnly { from, .. } => report
             .add(
@@ -297,7 +307,7 @@ fn standby_gets_clients(context: &Context, report: &mut Report) {
         Phase::ExpandServing { groups } if context.before.shared.is_some() => report
             .add(
                 Level::Caution,
-                "新しいリレーが、確認前に本番の接続を受けます",
+                "新しいリレーが、確認前に新しい接続を受けます",
                 "共有アドレスがグループを絞っていないため、起動したリレーにすぐ新しいクライアントがつながります。待機側での動作確認ができません。",
                 "BG で更新するなら、relay.service.shared.group に今のグループ名（main など）を入れてから追加します。",
             )
@@ -313,7 +323,12 @@ fn standby_gets_clients(context: &Context, report: &mut Report) {
 fn target_ready(context: &Context, report: &mut Report) {
     for target in context.targets() {
         let name = &target.name;
-        let Some(old) = context.before.groups.get(name).filter(|group| group.replicas > 0) else {
+        let Some(old) = context
+            .before
+            .groups
+            .get(name)
+            .filter(|group| group.replicas > 0)
+        else {
             report
                 .add(
                     Level::Stop,
@@ -356,7 +371,10 @@ fn target_ready(context: &Context, report: &mut Report) {
                 )
                 .documented_in(README_UPDATE);
         } else {
-            report.pass(format!("切り替え先の {name} は {} 台とも Ready", old.replicas));
+            report.pass(format!(
+                "切り替え先の {name} は {} 台とも Ready",
+                old.replicas
+            ));
         }
     }
 }
@@ -372,7 +390,10 @@ fn template_changes(context: &Context, group: &RelayGroup) -> Vec<String> {
         .map(|field| {
             format!(
                 "{}: {} → {}",
-                field.path.trim_start_matches("spec.template.spec.").trim_start_matches("spec.template."),
+                field
+                    .path
+                    .trim_start_matches("spec.template.spec.")
+                    .trim_start_matches("spec.template."),
                 field.before.as_deref().unwrap_or("なし"),
                 field.after.as_deref().unwrap_or("なし")
             )
@@ -387,14 +408,19 @@ fn public_host(context: &Context, report: &mut Report) {
     if context.after.relays() < 2 {
         return;
     }
-    let level = if context.phase.moves_clients() { Level::Stop } else { Level::Caution };
+    let level = if context.phase.moves_clients() {
+        Level::Stop
+    } else {
+        Level::Caution
+    };
     let mut wrong = false;
     for group in &running {
         let problem = match group.public_host.as_deref() {
             None => Some("公開名が空です。リレーの既定値 localhost が使われます".to_owned()),
-            Some(host) if group.replicas > 1 && !host.contains("$(POD_INDEX)") => {
-                Some(format!("{} 台が同じ公開名 {host} を名乗ります", group.replicas))
-            }
+            Some(host) if group.replicas > 1 && !host.contains("$(POD_INDEX)") => Some(format!(
+                "{} 台が同じ公開名 {host} を名乗ります",
+                group.replicas
+            )),
             Some(_) => None,
         };
         if let Some(problem) = problem {
@@ -441,7 +467,9 @@ fn public_host(context: &Context, report: &mut Report) {
 /// Clients follow GOAWAY to the public names, so DNS and TLS must work there.
 /// Names that public DNS never knows.
 fn is_internal(host: &str) -> bool {
-    [".cluster.local", ".internal", ".local"].iter().any(|suffix| host.ends_with(suffix))
+    [".cluster.local", ".internal", ".local"]
+        .iter()
+        .any(|suffix| host.ends_with(suffix))
 }
 
 fn endpoint(context: &Context, report: &mut Report) {
@@ -456,9 +484,15 @@ fn endpoint(context: &Context, report: &mut Report) {
                 }
                 Some(Fetched::Unavailable(reason)) => wrong.push(format!("{host}: {reason}")),
                 Some(Fetched::Known(found)) => {
-                    let expected = context.live().map(|live| live.load_balancer_ips(&pod)).unwrap_or_default();
+                    let expected = context
+                        .live()
+                        .map(|live| live.load_balancer_ips(&pod))
+                        .unwrap_or_default();
                     let list = |ips: &[std::net::IpAddr]| {
-                        ips.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                        ips.iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     };
                     if expected.is_empty() {
                         unknown.push(format!("{host}: ロードバランサの IP がまだ分かりません"));
@@ -469,7 +503,9 @@ fn endpoint(context: &Context, report: &mut Report) {
                             list(&expected)
                         ));
                     }
-                    if !target.self_signed && let Some(reason) = found.tls.reason() {
+                    if !target.self_signed
+                        && let Some(reason) = found.tls.reason()
+                    {
                         wrong.push(format!("{host}: {reason}"));
                     }
                 }
@@ -589,9 +625,17 @@ fn relay_url(context: &Context, report: &mut Report) {
             continue;
         };
         checked = true;
-        let runs = context.after.groups.get(&group.name).map_or(0, |group| group.replicas);
+        let runs = context
+            .after
+            .groups
+            .get(&group.name)
+            .map_or(0, |group| group.replicas);
         if ordinal >= runs {
-            broken.insert(format!("{id} → {}（{} は変更後 {runs} 台）", host_of(&url), group.name));
+            broken.insert(format!(
+                "{id} → {}（{} は変更後 {runs} 台）",
+                host_of(&url),
+                group.name
+            ));
         }
     }
     if broken.is_empty() {
@@ -620,9 +664,15 @@ fn redis(context: &Context, report: &mut Report) {
         return;
     }
     let (title, how) = if context.after.redis {
-        ("Redis が加わり、本番のリレーが 1 回再起動します", "リレーが 2 台以上になるかグループができると、チャートは経路の登録先として Redis を足し、リレーに REDIS_URL を渡します。")
+        (
+            "Redis が加わり、現用のリレーが 1 回再起動します",
+            "リレーが 2 台以上になるかグループができると、チャートは経路の登録先として Redis を足し、リレーに REDIS_URL を渡します。",
+        )
     } else {
-        ("Redis がなくなり、本番のリレーが 1 回再起動します", "リレーが 1 台だけになると、チャートは Redis を外し、リレーから REDIS_URL を消します。")
+        (
+            "Redis がなくなり、現用のリレーが 1 回再起動します",
+            "リレーが 1 台だけになると、チャートは Redis を外し、リレーから REDIS_URL を消します。",
+        )
     };
     report
         .add(
@@ -647,18 +697,21 @@ fn production_restart(context: &Context, report: &mut Report) {
         report
             .add(
                 Level::Caution,
-                format!("本番のリレー {} が再起動します", old.name),
+                format!("現用のリレー {} が再起動します", old.name),
                 format!(
                     "{relays} 台が 1 台ずつ止まり、接続中のクライアントがそのたびに移ります。1 台につき最大約 {} 秒かかります。",
                     old.stop_secs()
                 ),
-                "イメージの更新なら、relay.groups に新しいグループを足す BG 手順にすると、本番に触れずに確認できます。",
+                "イメージの更新なら、relay.groups に新しいグループを足す BG 手順にすると、現用のリレーに触れずに確認できます。",
             )
             .because(template_changes(context, old))
             .documented_in(README_UPDATE);
     }
-    if !restarted && !served.is_empty() && !matches!(context.phase, Phase::Cutover { .. } | Phase::Outage { .. }) {
-        report.pass("本番のリレーは再起動しない");
+    if !restarted
+        && !served.is_empty()
+        && !matches!(context.phase, Phase::Cutover { .. } | Phase::Outage { .. })
+    {
+        report.pass("現用のリレーは再起動しない");
     }
 }
 
@@ -702,7 +755,11 @@ fn affinity(context: &Context, report: &mut Report) {
 fn nodes(context: &Context, report: &mut Report) {
     let mut needed: Vec<(&RelayGroup, u32)> = Vec::new();
     for group in context.after.running() {
-        let old = context.before.groups.get(&group.name).map_or(0, |old| old.replicas);
+        let old = context
+            .before
+            .groups
+            .get(&group.name)
+            .map_or(0, |old| old.replicas);
         if group.replicas > old {
             needed.push((group, group.replicas - old));
         }
@@ -739,7 +796,12 @@ fn nodes(context: &Context, report: &mut Report) {
         .collect();
     let mut short = Vec::new();
     // The group with the fewest choices picks first.
-    needed.sort_by_key(|(group, _)| nodes.iter().filter(|node| node.accepts(&group.node_selector)).count());
+    needed.sort_by_key(|(group, _)| {
+        nodes
+            .iter()
+            .filter(|node| node.accepts(&group.node_selector))
+            .count()
+    });
     for (group, count) in needed {
         let fitting: Vec<&str> = nodes
             .iter()
@@ -748,7 +810,11 @@ fn nodes(context: &Context, report: &mut Report) {
             .take(count as usize)
             .collect();
         if fitting.len() < count as usize {
-            short.push(format!("{}: 必要 {count} ノード、空き {}", group.name, fitting.len()));
+            short.push(format!(
+                "{}: 必要 {count} ノード、空き {}",
+                group.name,
+                fitting.len()
+            ));
         }
         for node in fitting {
             free.remove(node);
@@ -770,9 +836,15 @@ fn nodes(context: &Context, report: &mut Report) {
 }
 
 fn capacity(context: &Context, report: &mut Report) {
-    let Phase::Cutover { from, to } = context.phase else { return };
+    let Phase::Cutover { from, to } = context.phase else {
+        return;
+    };
     let count = |topology: &Topology, names: &[String]| -> u32 {
-        names.iter().filter_map(|name| topology.groups.get(name)).map(|group| group.replicas).sum()
+        names
+            .iter()
+            .filter_map(|name| topology.groups.get(name))
+            .map(|group| group.replicas)
+            .sum()
     };
     let (old, new) = (count(context.before, from), count(context.after, to));
     if new >= old {
@@ -786,7 +858,11 @@ fn capacity(context: &Context, report: &mut Report) {
             "1 台あたりのクライアントが増えます。",
             "この台数で足りることを、CPU と帯域の実績で確かめます。",
         )
-        .because([format!("{} {old} 台 → {} {new} 台", from.join("・"), to.join("・"))]);
+        .because([format!(
+            "{} {old} 台 → {} {new} 台",
+            from.join("・"),
+            to.join("・")
+        )]);
 }
 
 fn stop_time(context: &Context, report: &mut Report) {
@@ -846,14 +922,18 @@ fn image(context: &Context, report: &mut Report) {
     }
     if let Phase::Prepare { groups } = context.phase {
         for name in groups {
-            let Some(new) = context.after.groups.get(name) else { continue };
+            let Some(new) = context.after.groups.get(name) else {
+                continue;
+            };
             if let Some(old) = context.before.running().find(|old| old.image == new.image) {
                 report
                     .add(
                         Level::Caution,
                         format!("新しい {name} のイメージが、今の {} と同じです", old.name),
                         "切り替えてもリレーのバージョンは変わりません。",
-                        format!("更新が目的なら、relay.groups.{name}.image.tag を新しいタグにします。"),
+                        format!(
+                            "更新が目的なら、relay.groups.{name}.image.tag を新しいタグにします。"
+                        ),
                     )
                     .because([new.image.clone()])
                     .documented_in(README_UPDATE);
@@ -888,7 +968,11 @@ fn sessions(context: &Context, report: &mut Report) {
                     effect,
                     advice,
                 )
-                .because(counts.iter().map(|(group, count)| format!("{group}: {count} セッション")))
+                .because(
+                    counts
+                        .iter()
+                        .map(|(group, count)| format!("{group}: {count} セッション")),
+                )
                 .documented_in(README_UPDATE);
         }
         None => {
@@ -899,7 +983,8 @@ fn sessions(context: &Context, report: &mut Report) {
                     format!("影響を受けるクライアントの数を示せません。{effect}"),
                     advice,
                 )
-                .because([reason.unwrap_or_else(|| "一部のリレーが Redis に登録されていません".to_owned())])
+                .because([reason
+                    .unwrap_or_else(|| "一部のリレーが Redis に登録されていません".to_owned())])
                 .documented_in(README_UPDATE);
         }
     }
@@ -907,17 +992,61 @@ fn sessions(context: &Context, report: &mut Report) {
 
 /// What operators notice when a service other than the relays restarts.
 const SERVICES: &[(&str, Level, &str)] = &[
-    ("vts", Level::Caution, "認証が止まる間、リレーへの新しい接続は失敗します。接続中のセッションは続きます。"),
-    ("redis", Level::Caution, "リレー間の経路情報が消え、リレーが登録し直すまで約 5 秒、別のリレーの配信を新しく視聴できません。"),
-    ("ingest-gateway", Level::Caution, "取り込み中の RTMP・RTMPS・SRT の配信がすべて切れます。配信側の再接続が必要です。"),
-    ("bot-dispatcher", Level::Note, "再起動の間、ボットと録画を開始できません。動作中のボットは続きます。"),
-    ("recorder", Level::Note, "再生中の録画が切れることがあります。録画中の Job は続きます。"),
-    ("temporary-apps", Level::Note, "再起動の間、一時アプリのトークンを発行できません。"),
-    ("observability", Level::Note, "統計の表示が一時的に止まります。"),
-    ("otel-collector", Level::Note, "再起動の間のログとトレースが欠けることがあります。"),
-    ("clickhouse", Level::Note, "統計とログの保存と表示が一時的に止まります。"),
-    ("hyperdx", Level::Note, "ログの検索画面が一時的に止まります。"),
-    ("hyperdx-mongo", Level::Note, "ログの検索画面が一時的に止まります。"),
+    (
+        "vts",
+        Level::Caution,
+        "認証が止まる間、リレーへの新しい接続は失敗します。接続中のセッションは続きます。",
+    ),
+    (
+        "redis",
+        Level::Caution,
+        "リレー間の経路情報が消え、リレーが登録し直すまで約 5 秒、別のリレーの配信を新しく視聴できません。",
+    ),
+    (
+        "ingest-gateway",
+        Level::Caution,
+        "取り込み中の RTMP・RTMPS・SRT の配信がすべて切れます。配信側の再接続が必要です。",
+    ),
+    (
+        "bot-dispatcher",
+        Level::Note,
+        "再起動の間、ボットと録画を開始できません。動作中のボットは続きます。",
+    ),
+    (
+        "recorder",
+        Level::Note,
+        "再生中の録画が切れることがあります。録画中の Job は続きます。",
+    ),
+    (
+        "temporary-apps",
+        Level::Note,
+        "再起動の間、一時アプリのトークンを発行できません。",
+    ),
+    (
+        "observability",
+        Level::Note,
+        "統計の表示が一時的に止まります。",
+    ),
+    (
+        "otel-collector",
+        Level::Note,
+        "再起動の間のログとトレースが欠けることがあります。",
+    ),
+    (
+        "clickhouse",
+        Level::Note,
+        "統計とログの保存と表示が一時的に止まります。",
+    ),
+    (
+        "hyperdx",
+        Level::Note,
+        "ログの検索画面が一時的に止まります。",
+    ),
+    (
+        "hyperdx-mongo",
+        Level::Note,
+        "ログの検索画面が一時的に止まります。",
+    ),
     ("qdrant", Level::Note, "録画の検索が一時的に止まります。"),
 ];
 
@@ -936,15 +1065,28 @@ fn services(context: &Context, report: &mut Report) {
         if stops && component == "redis" {
             continue;
         }
-        let (level, impact) = known.map_or((Level::Caution, "影響は登録されていません。サービスの担当者に確認します。"), |(_, level, impact)| (*level, *impact));
-        let evidence = change.fields.iter().filter(|field| field.path.starts_with("spec.template")).map(|field| {
-            format!(
-                "{}: {} → {}",
-                field.path.trim_start_matches("spec.template.spec.").trim_start_matches("spec.template."),
-                field.before.as_deref().unwrap_or("なし"),
-                field.after.as_deref().unwrap_or("なし")
-            )
-        });
+        let (level, impact) = known.map_or(
+            (
+                Level::Caution,
+                "影響は登録されていません。サービスの担当者に確認します。",
+            ),
+            |(_, level, impact)| (*level, *impact),
+        );
+        let evidence = change
+            .fields
+            .iter()
+            .filter(|field| field.path.starts_with("spec.template"))
+            .map(|field| {
+                format!(
+                    "{}: {} → {}",
+                    field
+                        .path
+                        .trim_start_matches("spec.template.spec.")
+                        .trim_start_matches("spec.template."),
+                    field.before.as_deref().unwrap_or("なし"),
+                    field.after.as_deref().unwrap_or("なし")
+                )
+            });
         if stops {
             report
                 .add(
@@ -956,7 +1098,12 @@ fn services(context: &Context, report: &mut Report) {
                 .because([change.id.to_string()]);
         } else {
             report
-                .add(level, format!("{component} が再起動します"), impact, "影響を受ける人に知らせてから適用します。")
+                .add(
+                    level,
+                    format!("{component} が再起動します"),
+                    impact,
+                    "影響を受ける人に知らせてから適用します。",
+                )
                 .because(evidence);
         }
     }

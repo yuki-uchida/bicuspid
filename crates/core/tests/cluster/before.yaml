@@ -1,0 +1,592 @@
+---
+# Source: moq-wasm/templates/relay.yaml
+# Node upgrades and drains evict one relay at a time, so its clients can move to another.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: moqt-relay
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: relay
+
+---
+# Source: moq-wasm/templates/vts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: moqt-vts
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+
+---
+# Source: moq-wasm/templates/relay-tls.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: moqt-relay-inner-tls
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+type: kubernetes.io/tls
+data:
+  tls.crt: "UExBTlRFRC1TRUNSRVQ="
+  tls.key: "UExBTlRFRC1TRUNSRVQ="
+
+---
+# Source: moq-wasm/templates/redis.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-redis
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-0
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+  annotations:
+    cloud.google.com/l4-rbs: enabled
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    statefulset.kubernetes.io/pod-name: moqt-relay-0
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-1
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+  annotations:
+    cloud.google.com/l4-rbs: enabled
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    statefulset.kubernetes.io/pod-name: moqt-relay-1
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-next-0
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+  annotations:
+    cloud.google.com/l4-rbs: enabled
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    statefulset.kubernetes.io/pod-name: moqt-relay-next-0
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-next-1
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+  annotations:
+    cloud.google.com/l4-rbs: enabled
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    statefulset.kubernetes.io/pod-name: moqt-relay-next-1
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-headless
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  clusterIP: None
+  # Relays dial each other during startup, before they are ready.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+  ports:
+    - name: inner
+      port: 4434
+      protocol: UDP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+  annotations:
+    cloud.google.com/l4-rbs: enabled
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  # Keeps sessions on their relay when relays join. With the default, None, GKE's load balancer
+  # does not track UDP connections and can send a session's packets to a relay without the session.
+  sessionAffinity: ClientIP
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    moq-wasm.io/relay-group: main
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/vts.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-vts
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: vts
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+
+---
+# Source: moq-wasm/templates/redis.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moqt-redis
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:8.8.0@sha256:2838d5524559494f6f1cd66e97e76b200d64a633a8614200620755ed395daf32
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+
+---
+# Source: moq-wasm/templates/vts.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moqt-vts
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: vts
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: vts
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: vts
+    spec:
+      serviceAccountName: moqt-vts
+      containers:
+        - name: vts
+          image: cutover-e2e/vts:1111111
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: VTS_PORT
+              value: "8081"
+            - name: VTS_APPS_FILE
+              value: /etc/vts/apps.json
+            
+          ports:
+            - name: http
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          volumeMounts:
+            - name: apps
+              mountPath: /etc/vts
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+      volumes:
+        - name: apps
+          secret:
+            secretName: moq-wasm-auth
+            items:
+              - key: apps.json
+                path: apps.json
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: moqt-relay
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: relay
+spec:
+  serviceName: moqt-relay-headless
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: relay
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: relay
+        moq-wasm.io/relay-group: main
+      annotations:
+        # Moving the Pod to another node would disconnect every client of the relay.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      # Longer than RELAY_DRAIN_TIMEOUT_SECS (30 s) so that clients get GOAWAY and time to leave.
+      terminationGracePeriodSeconds: 45
+      # Required, because an autoscaler adds no node for a preference: one node would hold every relay.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: moqt
+                  app.kubernetes.io/name: relay
+      containers:
+        - name: relay
+          image: cutover-e2e/relay:1111111
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: RELAY_ID
+              value: $(POD_NAME)
+            - name: RELAY_ADVERTISE_HOST
+              value: $(POD_NAME).moqt-relay-headless.moqt.svc.cluster.local
+            - name: RELAY_PUBLIC_HOST
+              value: "moqt-relay-$(POD_INDEX).moqt.svc.cluster.local:443"
+            # Unprivileged ports, so the non-root image needs no capability.
+            - name: RELAY_PORT
+              value: "4433"
+            - name: RELAY_INNER_PORT
+              value: "4434"
+            - name: RELAY_CERT_DIR
+              value: /etc/relay/tls
+            - name: RELAY_INNER_CERT_DIR
+              value: /etc/relay/inner-tls
+            - name: RELAY_INNER_CA_FILE
+              value: /etc/relay/inner-tls/cert.pem
+            - name: REDIS_URL
+              value: "redis://moqt-redis:6379"
+            - name: AUTH_VTS_URL
+              value: http://moqt-vts:8081/verify
+            - name: AUTH_RELAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moq-wasm-auth
+                  key: relay-token
+            
+          ports:
+            - name: client-udp
+              containerPort: 4433
+              protocol: UDP
+            - name: client-tcp
+              containerPort: 4433
+              protocol: TCP
+            - name: inner
+              containerPort: 4434
+              protocol: UDP
+          readinessProbe:
+            tcpSocket:
+              port: client-tcp
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/relay/tls
+              readOnly: true
+            - name: inner-tls
+              mountPath: /etc/relay/inner-tls
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+      volumes:
+        - name: tls
+          secret:
+            secretName: moqt-relay-inner-tls
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+        - name: inner-tls
+          secret:
+            secretName: moqt-relay-inner-tls
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: moqt-relay-next
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: relay
+spec:
+  serviceName: moqt-relay-headless
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: relay
+      moq-wasm.io/relay-group: next
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: relay
+        moq-wasm.io/relay-group: next
+      annotations:
+        # Moving the Pod to another node would disconnect every client of the relay.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      # Longer than RELAY_DRAIN_TIMEOUT_SECS (30 s) so that clients get GOAWAY and time to leave.
+      terminationGracePeriodSeconds: 45
+      # Required, because an autoscaler adds no node for a preference: one node would hold every relay.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: moqt
+                  app.kubernetes.io/name: relay
+      containers:
+        - name: relay
+          image: cutover-e2e/relay:2222222
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: RELAY_ID
+              value: $(POD_NAME)
+            - name: RELAY_ADVERTISE_HOST
+              value: $(POD_NAME).moqt-relay-headless.moqt.svc.cluster.local
+            - name: RELAY_PUBLIC_HOST
+              value: "moqt-relay-next-$(POD_INDEX).moqt.svc.cluster.local:443"
+            # Unprivileged ports, so the non-root image needs no capability.
+            - name: RELAY_PORT
+              value: "4433"
+            - name: RELAY_INNER_PORT
+              value: "4434"
+            - name: RELAY_CERT_DIR
+              value: /etc/relay/tls
+            - name: RELAY_INNER_CERT_DIR
+              value: /etc/relay/inner-tls
+            - name: RELAY_INNER_CA_FILE
+              value: /etc/relay/inner-tls/cert.pem
+            - name: REDIS_URL
+              value: "redis://moqt-redis:6379"
+            - name: AUTH_VTS_URL
+              value: http://moqt-vts:8081/verify
+            - name: AUTH_RELAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moq-wasm-auth
+                  key: relay-token
+            
+          ports:
+            - name: client-udp
+              containerPort: 4433
+              protocol: UDP
+            - name: client-tcp
+              containerPort: 4433
+              protocol: TCP
+            - name: inner
+              containerPort: 4434
+              protocol: UDP
+          readinessProbe:
+            tcpSocket:
+              port: client-tcp
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/relay/tls
+              readOnly: true
+            - name: inner-tls
+              mountPath: /etc/relay/inner-tls
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+      volumes:
+        - name: tls
+          secret:
+            secretName: moqt-relay-inner-tls
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+        - name: inner-tls
+          secret:
+            secretName: moqt-relay-inner-tls
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+
+

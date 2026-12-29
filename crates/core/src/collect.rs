@@ -19,7 +19,7 @@ use crate::{
     phase::Phase,
     probe,
     relay::Topology,
-    review::{Review, Row, Tool},
+    review::{self, Review, Row, Tool},
     tf::release::{self, ReleaseInputs},
 };
 
@@ -112,7 +112,8 @@ impl Snapshot {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        let snapshot: Self = serde_json::from_str(text).context("スナップショットとして読めません")?;
+        let snapshot: Self =
+            serde_json::from_str(text).context("スナップショットとして読めません")?;
         if snapshot.schema != SNAPSHOT_SCHEMA {
             bail!("このスナップショットは別のバージョンの Cutover で作られています");
         }
@@ -128,7 +129,10 @@ impl Snapshot {
         };
         let mut words: Vec<String> = ["helm", "upgrade", &place.release].map(quote).into();
         words.push(quote(&chart.to_string_lossy()));
-        for (flag, value) in [("--kube-context", &place.context), ("--namespace", &place.namespace)] {
+        for (flag, value) in [
+            ("--kube-context", &place.context),
+            ("--namespace", &place.namespace),
+        ] {
             words.extend([flag.to_owned(), quote(value)]);
         }
         // Values of earlier revisions were not part of the review.
@@ -145,8 +149,12 @@ impl Snapshot {
     /// Why the review no longer describes what would be applied.
     pub fn outdated(&self, now: &LiveState) -> Option<String> {
         let then = self.live.known()?.release.revision;
-        (then != now.release.revision)
-            .then(|| format!("確認した後に revision が {then} から {} に進みました", now.release.revision))
+        (then != now.release.revision).then(|| {
+            format!(
+                "確認した後に revision が {then} から {} に進みました",
+                now.release.revision
+            )
+        })
     }
 
     pub fn review(&self) -> Review {
@@ -169,20 +177,26 @@ impl Snapshot {
             facts: vec![
                 ("環境", place.marked_title()),
                 ("クラスタ", format!("{}（{}）", place.context, place.server)),
-                ("リリース", format!("{} / namespace {}", place.release, place.namespace)),
+                (
+                    "リリース",
+                    format!("{} / namespace {}", place.release, place.namespace),
+                ),
                 (
                     "変更の方法",
                     match &self.change {
                         Change::Upgrade { .. } => "helm upgrade".to_owned(),
-                        Change::Terraform { plan, .. } => format!("terraform apply（{}）", plan.display()),
+                        Change::Terraform { plan, .. } => {
+                            format!("terraform apply（{}）", plan.display())
+                        }
                     },
                 ),
                 ("現在の revision", revision),
-                ("確認した時刻", self.taken_at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()),
+                ("確認した時刻", review::time(self.taken_at)),
             ],
             headline: assessment.phase.title(),
             summary: assessment.phase.summary().to_owned(),
             next: assessment.phase.next_step().to_owned(),
+            way_back: assessment.phase.way_back(),
             findings: assessment.findings,
             passed: assessment.passed,
             relays: assessment.relays,
@@ -195,13 +209,20 @@ impl Snapshot {
 
 impl Place {
     pub(crate) fn marked_title(&self) -> String {
-        format!("{}{}", self.title, if self.production { "（本番）" } else { "" })
+        format!(
+            "{}{}",
+            self.title,
+            if self.production { "（本番）" } else { "" }
+        )
     }
 }
 
 impl InputDigest {
     pub(crate) fn of(path: &Path) -> Result<Self> {
-        Ok(Self { path: path.to_owned(), sha256: digest(path)? })
+        Ok(Self {
+            path: path.to_owned(),
+            sha256: digest(path)?,
+        })
     }
 
     pub(crate) fn is_current(&self) -> bool {
@@ -245,7 +266,11 @@ fn digest(path: &Path) -> Result<String> {
     }
     let mut hash = Sha256::new();
     add(path, path, &mut hash).with_context(|| format!("{} を読めません", path.display()))?;
-    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 pub struct Reader<'a> {
@@ -268,9 +293,12 @@ impl Reader<'_> {
     /// The API server behind the context, refused when it is not the one the
     /// configuration pins.
     pub fn server(&self) -> Result<String> {
-        let server = self
-            .ask(&Query::Server)
-            .with_context(|| format!("kubeconfig に context {} がありません", self.environment.context))?;
+        let server = self.ask(&Query::Server).with_context(|| {
+            format!(
+                "kubeconfig に context {} がありません",
+                self.environment.context
+            )
+        })?;
         let server = server.trim().to_owned();
         if let Some(expected) = &self.environment.server
             && expected.trim_end_matches('/') != server.trim_end_matches('/')
@@ -294,7 +322,9 @@ impl Reader<'_> {
             let release = scope.spawn(|| self.release());
             let objects = scope.spawn(|| ManifestSet::parse_kubectl(&self.ask(&Query::Workloads)?));
             let nodes = scope.spawn(|| Node::parse_list(&self.ask(&Query::Nodes)?));
-            let pods = self.ask(&Query::Pods).and_then(|text| ManifestSet::parse_kubectl(&text));
+            let pods = self
+                .ask(&Query::Pods)
+                .and_then(|text| ManifestSet::parse_kubectl(&text));
             (join(release), join(objects), pods, join(nodes))
         });
         let pods = Pod::all(&pods?);
@@ -312,7 +342,9 @@ impl Reader<'_> {
     fn release(&self) -> Result<Release> {
         match self.ask(&Query::HelmStatus) {
             Ok(text) => Release::parse_status(&text),
-            Err(error) if format!("{error:#}").contains("release: not found") => Ok(Release::not_installed()),
+            Err(error) if format!("{error:#}").contains("release: not found") => {
+                Ok(Release::not_installed())
+            }
             Err(error) => Err(error),
         }
     }
@@ -338,16 +370,27 @@ impl Reader<'_> {
                 bail!("values がありません。設定に書くか -f で指定してください")
             }
             Change::Upgrade { chart, values, set } => Ok(Rendering {
-                inputs: std::iter::once(chart).chain(values).map(|path| InputDigest::of(path)).collect::<Result<_>>()?,
+                inputs: std::iter::once(chart)
+                    .chain(values)
+                    .map(|path| InputDigest::of(path))
+                    .collect::<Result<_>>()?,
                 chart: chart.clone(),
                 values: values.clone(),
-                set: set.iter().map(|assignment| ("--set", assignment.clone())).collect(),
+                set: set
+                    .iter()
+                    .map(|assignment| ("--set", assignment.clone()))
+                    .collect(),
                 _files: None,
             }),
             Change::Terraform { settings, plan } => {
                 let digest = InputDigest::of(plan)?;
                 let text = settings.read_plan(self.tools, plan)?;
-                let release = release::inputs(&text, &settings.dir, &self.environment.release, &self.environment.namespace)?;
+                let release = release::inputs(
+                    &text,
+                    &settings.dir,
+                    &self.environment.release,
+                    &self.environment.namespace,
+                )?;
                 Ok(Rendering {
                     inputs: vec![digest, InputDigest::of(&release.chart)?],
                     chart: release.chart.clone(),
@@ -377,17 +420,23 @@ impl Reader<'_> {
             let before = if live.release.revision == 0 {
                 Ok(ManifestSet::default())
             } else {
-                self.ask(&Query::HelmManifest).and_then(|text| ManifestSet::parse_yaml(&text))
+                self.ask(&Query::HelmManifest)
+                    .and_then(|text| ManifestSet::parse_yaml(&text))
             };
             (before, join(after))
         });
         let (before, after) = (before?, after?);
-        let (old, new) = (Topology::from_manifests(&before), Topology::from_manifests(&after));
+        let (old, new) = (
+            Topology::from_manifests(&before),
+            Topology::from_manifests(&after),
+        );
         // Only these relays exist already and are about to take clients.
         let hosts = match Phase::classify(&old, &new) {
-            Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => {
-                to.iter().filter_map(|name| new.groups.get(name)).flat_map(|group| group.public_hosts()).collect()
-            }
+            Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => to
+                .iter()
+                .filter_map(|name| new.groups.get(name))
+                .flat_map(|group| group.public_hosts())
+                .collect(),
             _ => Vec::new(),
         };
         Ok(Snapshot {
@@ -407,7 +456,10 @@ impl Reader<'_> {
                     chart,
                     values,
                     // `--set` can carry a secret.
-                    set: set.iter().map(|assignment| hide_assignment(assignment)).collect(),
+                    set: set
+                        .iter()
+                        .map(|assignment| hide_assignment(assignment))
+                        .collect(),
                 },
                 terraform @ Change::Terraform { .. } => terraform,
             },
@@ -428,7 +480,9 @@ fn hide_assignment(assignment: &str) -> String {
 }
 
 fn join<T>(thread: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
-    thread.join().unwrap_or_else(|_| Err(anyhow::anyhow!("読み取り中に異常終了しました")))
+    thread
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("読み取り中に異常終了しました")))
 }
 
 #[cfg(test)]
@@ -437,7 +491,13 @@ mod tests {
 
     #[test]
     fn quoting_survives_a_shell() {
-        for word in ["plain-1.2/x", "relay-$(POD_INDEX).example.com:443", "it's", "", "a b;rm"] {
+        for word in [
+            "plain-1.2/x",
+            "relay-$(POD_INDEX).example.com:443",
+            "it's",
+            "",
+            "a b;rm",
+        ] {
             let output = std::process::Command::new("/bin/sh")
                 .args(["-c", &format!("printf %s {}", quote(word))])
                 .output()
@@ -458,7 +518,10 @@ mod tests {
 
     #[test]
     fn a_secret_given_with_set_is_hidden() {
-        assert_eq!(hide_assignment("qdrant.apiKey=hunter2"), "qdrant.apiKey=‹非表示›");
+        assert_eq!(
+            hide_assignment("qdrant.apiKey=hunter2"),
+            "qdrant.apiKey=‹非表示›"
+        );
         assert_eq!(hide_assignment("relay.replicas=3"), "relay.replicas=3");
     }
 }

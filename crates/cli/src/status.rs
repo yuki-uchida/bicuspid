@@ -1,14 +1,16 @@
 use std::io::{Result, Write};
 
 use cutover_core::{
-    live::{Fetched, LiveState},
-    relay::{Topology, image_tag},
+    live::LiveState,
+    map::{self, Map, State},
     watch::StepState,
 };
 use jiff::{Timestamp, tz::TimeZone};
 
 pub fn clock(at: Timestamp) -> String {
-    at.to_zoned_datetime(TimeZone::system()).strftime("%H:%M:%S").to_string()
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%H:%M:%S")
+        .to_string()
 }
 
 pub fn mark(state: StepState) -> &'static str {
@@ -23,66 +25,69 @@ pub fn mark(state: StepState) -> &'static str {
 }
 
 pub fn print(out: &mut impl Write, title: &str, live: &LiveState) -> Result<()> {
-    let topology = Topology::from_manifests(&live.objects);
+    let map = Map::now(live);
     writeln!(out, "{title} の現在（{}）", clock(live.taken_at))?;
-    writeln!(out, "  Helm: revision {}（{}）", live.release.revision, live.release.status)?;
-    match &topology.shared {
-        Some(shared) => writeln!(
-            out,
-            "  共有アドレス {} → {}",
-            shared.service,
-            shared.group.as_deref().unwrap_or("全グループ")
-        )?,
+    writeln!(out, "  {}", map.summary())?;
+    writeln!(
+        out,
+        "  Helm: revision {}（{}）",
+        live.release.revision, live.release.status
+    )?;
+    match &map.shared {
+        Some(shared) => {
+            writeln!(
+                out,
+                "  共有アドレス {} → {}",
+                shared.service,
+                shared.target.as_deref().unwrap_or("全グループ")
+            )?;
+        }
         None => writeln!(out, "  共有アドレスなし（各リレーへ直接接続）")?,
     }
-    let serving = topology.serving();
-    for group in topology.groups.values() {
-        let role = match (group.replicas, serving.contains(group.name.as_str())) {
-            (0, _) => "停止中",
-            (_, true) => "本番",
-            (_, false) => "待機",
-        };
-        writeln!(out, "\n  {}（{role}） {} × {} 台", group.name, group.tag(), group.replicas)?;
-        for pod in live.relay_pods(&group.name) {
-            let state = match (pod.terminating, pod.ready, &pod.problem) {
-                (true, ..) => "停止中".to_owned(),
-                (_, true, _) => "Ready".to_owned(),
-                (_, _, Some(problem)) => problem.clone(),
-                _ => "起動中".to_owned(),
+    for group in &map.groups {
+        writeln!(
+            out,
+            "\n  {}（{}） {} × {} 台",
+            group.name,
+            group.role.label(),
+            group.tag,
+            group.relays.len()
+        )?;
+        for relay in &group.relays {
+            let state = match (&relay.problem, relay.state) {
+                (Some(problem), State::Problem) => problem,
+                (_, state) => state.label(),
             };
-            let sessions = live
-                .sessions_of(&pod.name)
-                .map_or_else(|| "セッション数不明".to_owned(), |count| format!("{count} セッション"));
+            let sessions = relay.sessions.map_or_else(
+                || "セッション数不明".to_owned(),
+                |count| format!("{count} セッション"),
+            );
+            let node = relay.node.as_deref().unwrap_or("ノード未定");
             writeln!(
                 out,
-                "    {}  {state}  {sessions}  {}  {}",
-                pod.name,
-                image_tag(&pod.image),
-                pod.node.as_deref().unwrap_or("ノード未定")
+                "    {}  {state}  {sessions}  {}  {node}",
+                relay.name, relay.tag
             )?;
         }
     }
-    let others: Vec<_> = live
-        .pods
-        .iter()
-        .filter(|pod| pod.component.as_deref() != Some("relay") && !pod.finished)
-        .collect();
-    if !others.is_empty() {
+    let services = map::services(live);
+    if !services.is_empty() {
         writeln!(out, "\n  ほかのサービス")?;
-        for pod in others {
+        for service in services {
+            let problem = service
+                .problem
+                .map_or_else(String::new, |problem| format!("  {problem}"));
             writeln!(
                 out,
-                "    {}  {}",
-                pod.name,
-                match (&pod.problem, pod.ready) {
-                    (Some(problem), _) => problem,
-                    (None, true) => "Ready",
-                    (None, false) => "起動中",
-                }
+                "    {}  {} / {} 台が Ready  {}{problem}",
+                service.name, service.ready, service.wanted, service.tag
             )?;
         }
     }
-    for reason in [live.nodes.reason(), Fetched::reason(&live.sessions)].into_iter().flatten() {
+    for reason in [live.nodes.reason(), live.sessions.reason()]
+        .into_iter()
+        .flatten()
+    {
         writeln!(out, "\n  読めなかったもの: {reason}")?;
     }
     Ok(())

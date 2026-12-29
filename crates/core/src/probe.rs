@@ -34,7 +34,9 @@ pub fn probe_all(hosts: Vec<String>) -> BTreeMap<String, Fetched<Endpoint>> {
         probes
             .into_iter()
             .map(|(host, probe)| {
-                let result = probe.join().unwrap_or_else(|_| Err(anyhow!("確認中に異常終了しました")));
+                let result = probe
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("確認中に異常終了しました")));
                 (host, Fetched::from_result(result))
             })
             .collect()
@@ -86,7 +88,10 @@ fn handshake(host: &str, sockets: &[SocketAddr]) -> Result<()> {
     let mut connection = ClientConnection::new(Arc::new(config), name)?;
     while connection.is_handshaking() {
         connection.complete_io(&mut stream).map_err(|error| {
-            match error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+            match error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            {
                 Some(rustls::Error::InvalidCertificate(reason)) => certificate_error(reason),
                 _ => anyhow!("TLS で接続できません: {error}"),
             }
@@ -123,7 +128,10 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || drop(listener.accept()));
         let endpoint = probe(&format!("127.0.0.1:{port}")).unwrap();
-        assert_eq!(endpoint.addresses, ["127.0.0.1".parse::<std::net::IpAddr>().unwrap()]);
+        assert_eq!(
+            endpoint.addresses,
+            ["127.0.0.1".parse::<std::net::IpAddr>().unwrap()]
+        );
         assert!(endpoint.tls.known().is_none());
     }
 }

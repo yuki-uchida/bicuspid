@@ -99,7 +99,13 @@ impl Report {
         }
     }
 
-    pub fn add(&mut self, level: Level, title: impl Into<String>, impact: impl Into<String>, action: impl Into<String>) -> &mut Finding {
+    pub fn add(
+        &mut self,
+        level: Level,
+        title: impl Into<String>,
+        impact: impl Into<String>,
+        action: impl Into<String>,
+    ) -> &mut Finding {
         let index = self.findings.len();
         self.findings.push(Finding {
             rule: "",
@@ -203,7 +209,10 @@ pub fn assess(input: &Input) -> Assessment {
         changes: &changes,
         phase: &phase,
     };
-    let Report { mut findings, passed } = rules::run(&context);
+    let Report {
+        mut findings,
+        passed,
+    } = rules::run(&context);
     findings.sort_by_key(|finding| finding.level);
     Assessment {
         verdict: review::verdict(&findings, !changes.is_empty()),
@@ -223,7 +232,8 @@ fn relay_fates(before: &Topology, after: &Topology) -> Vec<RelayFate> {
         .into_iter()
         .flat_map(|name| {
             let (old, new) = (before.groups.get(name), after.groups.get(name));
-            let count = |group: Option<&crate::relay::RelayGroup>| group.map_or(0, |group| group.replicas);
+            let count =
+                |group: Option<&crate::relay::RelayGroup>| group.map_or(0, |group| group.replicas);
             let same_template = match (old, new) {
                 (Some(old), Some(new)) => old.template == new.template,
                 _ => false,

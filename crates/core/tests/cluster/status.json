@@ -1,0 +1,17 @@
+{
+  "name": "moqt",
+  "namespace": "moqt",
+  "version": 9,
+  "info": {
+    "first_deployed": "2026-12-30T04:49:16.918438+09:00",
+    "last_deployed": "2026-12-30T05:38:16.112313+09:00",
+    "description": "Rollback to 7",
+    "status": "deployed",
+    "rollback_revision": 7
+  },
+  "config": {
+    "auth": {
+      "token": "PLANTED-SECRET"
+    }
+  }
+}

@@ -22,6 +22,7 @@ pub struct Review {
     pub headline: String,
     pub summary: String,
     pub next: String,
+    pub way_back: Option<&'static str>,
     pub findings: Vec<Finding>,
     pub passed: Vec<Passed>,
     pub relays: Vec<RelayFate>,
@@ -60,7 +61,10 @@ impl From<ObjectChange> for Row {
 
 impl Review {
     pub fn count(&self, level: Level) -> usize {
-        self.findings.iter().filter(|finding| finding.level == level).count()
+        self.findings
+            .iter()
+            .filter(|finding| finding.level == level)
+            .count()
     }
 
     /// The inputs that are no longer what was reviewed.
@@ -73,11 +77,24 @@ impl Review {
     }
 }
 
-/// `changed` is whether there is anything to apply.
+/// With the offset, because a report is read in other places than it is made.
+pub(crate) fn time(at: Timestamp) -> String {
+    at.to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M:%S %:z")
+        .to_string()
+}
+
+/// `changed` is whether there is anything to apply. If not, applying can still
+/// undo what somebody did by hand, but the other cautions are about what runs
+/// already.
 pub(crate) fn verdict(findings: &[Finding], changed: bool) -> Verdict {
-    match findings.iter().map(|finding| finding.level).min() {
+    let worst = findings
+        .iter()
+        .filter(|finding| changed || finding.level <= Level::Unknown || finding.rule == "drift")
+        .map(|finding| finding.level)
+        .min();
+    match worst {
         Some(Level::Stop) => Verdict::Stop,
-        // Drift matters even then: applying would undo it.
         None if !changed => Verdict::NoChange,
         Some(Level::Unknown | Level::Caution) => Verdict::Review,
         Some(Level::Note) | None => Verdict::Clear,

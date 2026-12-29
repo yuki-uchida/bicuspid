@@ -16,6 +16,8 @@ impl Effect {
             Self::DataDeleted => "データが消える",
             Self::Stopped => "止まる",
             Self::Restarted => "再起動",
+            Self::Closed => "入口がなくなる",
+            Self::Redirected => "接続先が変わる",
             Self::Scaled => "台数が変わる",
             Self::Started => "新しく動く",
             Self::Unexplained => "影響不明",
@@ -52,9 +54,20 @@ pub fn text(review: &Review) -> String {
     for (name, value) in &review.facts {
         let _ = writeln!(out, "  {name}: {value}");
     }
-    let _ = writeln!(out, "\n{}\n  {}\n  次: {}", review.headline, review.summary, review.next);
+    let _ = writeln!(
+        out,
+        "\n{}\n  {}\n  次: {}",
+        review.headline, review.summary, review.next
+    );
+    if let Some(way_back) = review.way_back {
+        let _ = writeln!(out, "  戻すとき: {way_back}");
+    }
     for level in Level::ALL {
-        for finding in review.findings.iter().filter(|finding| finding.level == level) {
+        for finding in review
+            .findings
+            .iter()
+            .filter(|finding| finding.level == level)
+        {
             let _ = writeln!(out, "\n[{}] {}", level.label(), finding.title);
             let _ = writeln!(out, "  影響: {}", finding.impact);
             let _ = writeln!(out, "  対応: {}", finding.action);
@@ -75,7 +88,13 @@ pub fn text(review: &Review) -> String {
     if !review.changes.is_empty() {
         let _ = writeln!(out, "\n変わるもの（{} 件）", review.changes.len());
         for change in &review.changes {
-            let _ = writeln!(out, "  {} {} … {}", change.action.label(), change.target, change.effect.label());
+            let _ = writeln!(
+                out,
+                "  {} {} … {}",
+                change.action.label(),
+                change.target,
+                change.effect.label()
+            );
         }
     }
     out
@@ -98,9 +117,21 @@ pub fn markdown(review: &Review, record: Option<&Record>) -> String {
     for (name, value) in &review.facts {
         let _ = writeln!(out, "- {name}: {}", cell(value));
     }
-    let _ = writeln!(out, "\n### {}\n\n{}  \n次: {}", cell(&review.headline), cell(&review.summary), cell(&review.next));
+    let _ = writeln!(
+        out,
+        "\n### {}\n\n{}  \n次: {}",
+        cell(&review.headline),
+        cell(&review.summary),
+        cell(&review.next)
+    );
+    if let Some(way_back) = review.way_back {
+        let _ = writeln!(out, "\n戻すとき: {way_back}");
+    }
     if !review.findings.is_empty() {
-        let _ = writeln!(out, "\n### 確認すること\n\n| 重さ | 内容 | 影響 | 対応 | 根拠 |\n| --- | --- | --- | --- | --- |");
+        let _ = writeln!(
+            out,
+            "\n### 確認すること\n\n| 重さ | 内容 | 影響 | 対応 | 根拠 |\n| --- | --- | --- | --- | --- |"
+        );
         for finding in &review.findings {
             let _ = writeln!(
                 out,
@@ -109,12 +140,20 @@ pub fn markdown(review: &Review, record: Option<&Record>) -> String {
                 cell(&finding.title),
                 cell(&finding.impact),
                 cell(&finding.action),
-                finding.evidence.iter().map(|text| cell(text)).collect::<Vec<_>>().join("<br>")
+                finding
+                    .evidence
+                    .iter()
+                    .map(|text| cell(text))
+                    .collect::<Vec<_>>()
+                    .join("<br>")
             );
         }
     }
     if !review.changes.is_empty() {
-        let _ = writeln!(out, "\n### 変わるもの\n\n| 操作 | 対象 | 影響 |\n| --- | --- | --- |");
+        let _ = writeln!(
+            out,
+            "\n### 変わるもの\n\n| 操作 | 対象 | 影響 |\n| --- | --- | --- |"
+        );
         for change in &review.changes {
             let _ = writeln!(
                 out,
@@ -126,7 +165,11 @@ pub fn markdown(review: &Review, record: Option<&Record>) -> String {
         }
     }
     if let Some(record) = record {
-        let _ = writeln!(out, "\n### 確認の記録\n\n- 確認した人: {}", cell(&record.reviewer));
+        let _ = writeln!(
+            out,
+            "\n### 確認の記録\n\n- 確認した人: {}",
+            cell(&record.reviewer)
+        );
         for item in &record.acknowledged {
             let _ = writeln!(out, "- [x] {}", cell(item));
         }
@@ -142,7 +185,12 @@ pub fn html(review: &Review, record: Option<&Record>) -> String {
         Verdict::Clear | Verdict::NoChange => "clear",
     };
     let mut body = String::new();
-    let _ = write!(body, "<h1>{}</h1><p class=\"verdict {tone}\">{}</p><dl>", escape(&review.title), review.verdict.label());
+    let _ = write!(
+        body,
+        "<h1>{}</h1><p class=\"verdict {tone}\">{}</p><dl>",
+        escape(&review.title),
+        review.verdict.label()
+    );
     for (name, value) in &review.facts {
         let _ = write!(body, "<dt>{name}</dt><dd>{}</dd>", escape(value));
     }
@@ -153,6 +201,9 @@ pub fn html(review: &Review, record: Option<&Record>) -> String {
         escape(&review.summary),
         escape(&review.next)
     );
+    if let Some(way_back) = review.way_back {
+        let _ = write!(body, "<p>戻すとき: {way_back}</p>");
+    }
     if !review.relays.is_empty() {
         body.push_str("<table><tr><th>リレー</th><th>グループ</th><th>どうなるか</th></tr>");
         for relay in &review.relays {
@@ -227,7 +278,11 @@ pub fn html(review: &Review, record: Option<&Record>) -> String {
         }
     }
     if let Some(record) = record {
-        let _ = write!(body, "<h2>確認の記録</h2><p>確認した人: {}</p><ul>", escape(&record.reviewer));
+        let _ = write!(
+            body,
+            "<h2>確認の記録</h2><p>確認した人: {}</p><ul>",
+            escape(&record.reviewer)
+        );
         for item in &record.acknowledged {
             let _ = write!(body, "<li>{}</li>", escape(item));
         }

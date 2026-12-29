@@ -1,0 +1,10 @@
+#!/bin/sh
+at=$(dirname "$0")/..
+case "$*" in
+  "version "*) echo v4.1.0 ;;
+  "status "*) cat "$at/status.json" ;;
+  "get manifest "*) cat "$at/before.yaml" ;;
+  # What the values file says in its first line.
+  "template "*) for values; do :; done; cat "$at/$(sed -n '1s/^# //p' "$values").yaml" ;;
+  *) echo "unexpected: helm $*" >&2; exit 64 ;;
+esac

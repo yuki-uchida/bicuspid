@@ -46,20 +46,33 @@ impl Acknowledged {
     }
 }
 
-/// The record, or why there is none yet. The command is only handed out here.
-pub fn approve(review: &Review, acknowledged: &Acknowledged, reviewer: &str) -> Result<Record, String> {
+/// What a person still has to do before `approve`, apart from the inputs, which
+/// take time to read.
+pub fn open_point(review: &Review, acknowledged: &Acknowledged, reviewer: &str) -> Option<String> {
     if review.verdict == Verdict::Stop {
-        return Err("「停止」の項目があるため適用できません".to_owned());
+        return Some("「停止」の項目があるため適用できません".to_owned());
     }
     if review.verdict == Verdict::NoChange {
-        return Err("適用する変更がありません".to_owned());
-    }
-    if reviewer.trim().is_empty() {
-        return Err("確認した人の名前を入れてください".to_owned());
+        return Some("適用する変更がありません".to_owned());
     }
     let missing = acknowledged.missing(review);
     if missing > 0 {
-        return Err(format!("確認していない項目が {missing} 件あります"));
+        return Some(format!("確認していない項目が {missing} 件あります"));
+    }
+    reviewer
+        .trim()
+        .is_empty()
+        .then(|| "確認した人の名前を入れてください".to_owned())
+}
+
+/// The record, or why there is none yet. The command is only handed out here.
+pub fn approve(
+    review: &Review,
+    acknowledged: &Acknowledged,
+    reviewer: &str,
+) -> Result<Record, String> {
+    if let Some(reason) = open_point(review, acknowledged, reviewer) {
+        return Err(reason);
     }
     if let Some(reason) = review.changed_inputs().into_iter().next() {
         return Err(format!("{reason}。確認し直してください"));

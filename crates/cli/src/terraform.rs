@@ -50,16 +50,30 @@ pub enum Command {
     },
 }
 
-pub fn run(out: &mut impl Write, tools: &Tools, config: &Config, command: Command) -> Result<ExitCode> {
+pub fn run(
+    out: &mut impl Write,
+    tools: &Tools,
+    config: &Config,
+    command: Command,
+) -> Result<ExitCode> {
     match command {
         Command::Status(place) => {
             let environment = config.environment(place.env.as_deref())?;
             let resources = environment.terraform()?.state(tools)?;
-            writeln!(out, "{} のインフラ（Terraform が最後に確認したもの）", environment.title())?;
+            writeln!(
+                out,
+                "{} のインフラ（Terraform が最後に確認したもの）",
+                environment.title()
+            )?;
             print(out, &resources)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Check { place, plan, format, save: to } => {
+        Command::Check {
+            place,
+            plan,
+            format,
+            save: to,
+        } => {
             let environment = config.environment(place.env.as_deref())?;
             let plan = plan.map(std::path::absolute).transpose()?;
             let snapshot = Reader { tools, environment }.review_plan(plan.as_deref())?;
@@ -68,7 +82,11 @@ pub fn run(out: &mut impl Write, tools: &Tools, config: &Config, command: Comman
             }
             show(out, &snapshot.review(), format)
         }
-        Command::Watch { place, log, timeout } => {
+        Command::Watch {
+            place,
+            log,
+            timeout,
+        } => {
             let environment = config.environment(place.env.as_deref())?;
             let log = match log {
                 Some(log) => log,
@@ -88,17 +106,31 @@ fn print(out: &mut impl Write, resources: &[Resource]) -> Result<()> {
         writeln!(out, "\n  リソースはありません")?;
     }
     for area in Area::ALL {
-        let mut here: Vec<&Resource> = resources.iter().filter(|resource| Area::of(&resource.kind) == area).collect();
+        let mut here: Vec<&Resource> = resources
+            .iter()
+            .filter(|resource| Area::of(&resource.kind) == area)
+            .collect();
         if here.is_empty() {
             continue;
         }
         here.sort_by_key(|resource| &resource.address);
         writeln!(out, "\n  {}", area.label())?;
         for resource in here {
-            let inside = tf::parent(resource, resources).map_or_else(String::new, |parent| format!("  （{} の中）", parent.address));
+            let inside = tf::parent(resource, resources).map_or_else(String::new, |parent| {
+                format!("  （{} の中）", parent.address)
+            });
             let facts = resource.facts();
-            let facts = if facts.is_empty() { String::new() } else { format!("  {}", facts.join("・")) };
-            writeln!(out, "    {}  {}{facts}{inside}", resource.name(), resource.kind)?;
+            let facts = if facts.is_empty() {
+                String::new()
+            } else {
+                format!("  {}", facts.join("・"))
+            };
+            writeln!(
+                out,
+                "    {}  {}{facts}{inside}",
+                resource.name(),
+                resource.kind
+            )?;
         }
     }
     Ok(())
@@ -113,7 +145,9 @@ fn follow(out: &mut impl Write, log: &Path, timeout: Option<u64>) -> Result<Exit
             Ok(text) => Progress::parse(&text),
             // Written once the apply starts.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Progress::default(),
-            Err(error) => return Err(error).with_context(|| format!("{} を読めません", log.display())),
+            Err(error) => {
+                return Err(error).with_context(|| format!("{} を読めません", log.display()));
+            }
         };
         // A new run in the same file starts from its beginning.
         if progress.events.len() < told {
@@ -128,7 +162,13 @@ fn follow(out: &mut impl Write, log: &Path, timeout: Option<u64>) -> Result<Exit
             Outcome::Failed => {
                 writeln!(out, "\n適用は途中で失敗しました。終わったものと残ったもの:")?;
                 for (_, step) in &progress.steps {
-                    writeln!(out, "  {} {}（{}）", status::mark(step.state), step.title, step.detail)?;
+                    writeln!(
+                        out,
+                        "  {} {}（{}）",
+                        status::mark(step.state),
+                        step.title,
+                        step.detail
+                    )?;
                 }
                 return Ok(ExitCode::from(2));
             }
@@ -136,7 +176,10 @@ fn follow(out: &mut impl Write, log: &Path, timeout: Option<u64>) -> Result<Exit
         }
         let now_silent = progress.is_silent(Timestamp::now());
         if now_silent && !silent {
-            writeln!(out, "ログが途切れています。適用が止まったのか続いているのかは分かりません。実行した端末を確かめてください。")?;
+            writeln!(
+                out,
+                "ログが途切れています。適用が止まったのか続いているのかは分かりません。実行した端末を確かめてください。"
+            )?;
         }
         silent = now_silent;
         if timeout.is_some_and(|limit| started.elapsed() >= Duration::from_secs(limit)) {

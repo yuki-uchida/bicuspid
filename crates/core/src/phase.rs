@@ -45,11 +45,17 @@ impl Phase {
         };
         let (ran, runs) = (running(before), running(after));
         if ran.is_empty() {
-            return if runs.is_empty() { Self::Untouched } else { Self::Install };
+            return if runs.is_empty() {
+                Self::Untouched
+            } else {
+                Self::Install
+            };
         }
         let (served, serves) = (before.serving(), after.serving());
         if !served.is_empty() && serves.is_empty() {
-            return Self::Outage { from: names(&served) };
+            return Self::Outage {
+                from: names(&served),
+            };
         }
         let started: BTreeSet<&str> = runs.difference(&ran).map(String::as_str).collect();
         let stopped: BTreeSet<&str> = ran.difference(&runs).map(String::as_str).collect();
@@ -64,7 +70,9 @@ impl Phase {
         }
         let stopped_serving: BTreeSet<&str> = stopped.intersection(&served).copied().collect();
         if !stopped_serving.is_empty() {
-            return Self::ShrinkServing { groups: names(&stopped_serving) };
+            return Self::ShrinkServing {
+                groups: names(&stopped_serving),
+            };
         }
         let kept = |changed: &dyn Fn(&str) -> bool, among: &BTreeSet<&str>| -> BTreeSet<String> {
             ran.intersection(&runs)
@@ -77,21 +85,29 @@ impl Phase {
             &serves,
         );
         if !restarted.is_empty() {
-            return Self::RestartServing { groups: restarted.into_iter().collect() };
+            return Self::RestartServing {
+                groups: restarted.into_iter().collect(),
+            };
         }
         let started_serving: BTreeSet<&str> = started.intersection(&serves).copied().collect();
         if !started_serving.is_empty() {
-            return Self::ExpandServing { groups: names(&started_serving) };
+            return Self::ExpandServing {
+                groups: names(&started_serving),
+            };
         }
         if !started.is_empty() {
-            return Self::Prepare { groups: names(&started) };
+            return Self::Prepare {
+                groups: names(&started),
+            };
         }
         let scaled = kept(
             &|name| before.groups[name].replicas != after.groups[name].replicas,
             &serves,
         );
         if !scaled.is_empty() {
-            return Self::Scale { groups: scaled.into_iter().collect() };
+            return Self::Scale {
+                groups: scaled.into_iter().collect(),
+            };
         }
         let standby: Vec<String> = before
             .groups
@@ -114,15 +130,17 @@ impl Phase {
         match self {
             Self::Install => "新規インストール".to_owned(),
             Self::Prepare { groups } => format!("手順 1/2  新しいリレー {} を用意", list(groups)),
-            Self::Cutover { from, to } => format!("手順 2/2  {} から {} へ切り替え", list(from), list(to)),
+            Self::Cutover { from, to } => {
+                format!("手順 2/2  {} から {} へ切り替え", list(from), list(to))
+            }
             Self::SwitchOnly { from, to } => {
                 format!("共有アドレスだけを {} から {} へ変更", list(from), list(to))
             }
             Self::Outage { from } => format!("{} が止まり、接続先がなくなる", list(from)),
-            Self::ExpandServing { groups } => format!("{} を本番に追加", list(groups)),
-            Self::ShrinkServing { groups } => format!("{} を本番から外す", list(groups)),
-            Self::RestartServing { groups } => format!("本番の {} を順に再起動", list(groups)),
-            Self::Scale { groups } => format!("本番の {} の台数を変更", list(groups)),
+            Self::ExpandServing { groups } => format!("{} を現用に追加", list(groups)),
+            Self::ShrinkServing { groups } => format!("{} を現用から外す", list(groups)),
+            Self::RestartServing { groups } => format!("現用の {} を順に再起動", list(groups)),
+            Self::Scale { groups } => format!("現用の {} の台数を変更", list(groups)),
             Self::Standby { groups } => format!("待機側の {} だけを変更", list(groups)),
             Self::Untouched => "リレーは変わらない".to_owned(),
         }
@@ -132,7 +150,7 @@ impl Phase {
     pub fn summary(&self) -> &'static str {
         match self {
             Self::Install => "まだクライアントはいません。",
-            Self::Prepare { .. } => "本番のリレーと接続中のクライアントには触れません。",
+            Self::Prepare { .. } => "現用のリレーと接続中のクライアントには触れません。",
             Self::Cutover { .. } => {
                 "旧リレーが GOAWAY を送り、接続中のクライアントを新リレーへ移します。"
             }
@@ -140,14 +158,14 @@ impl Phase {
                 "旧リレーが GOAWAY を送らないため、接続中のクライアントが取り残されます。"
             }
             Self::Outage { .. } => "新しいクライアントが接続できなくなります。",
-            Self::ExpandServing { .. } => "新しいリレーは起動するとすぐ本番の接続を受けます。",
-            Self::ShrinkServing { .. } => {
-                "止まるリレーのクライアントは、残るリレーへ移ります。"
-            }
+            Self::ExpandServing { .. } => "新しいリレーは起動するとすぐ接続を受けます。",
+            Self::ShrinkServing { .. } => "止まるリレーのクライアントは、残るリレーへ移ります。",
             Self::RestartServing { .. } => {
                 "1台ずつ止まり、そのたびに接続中のクライアントがほかのリレーへ移ります。"
             }
-            Self::Scale { .. } => "減らす場合、止まるリレーのクライアントはほかのリレーへ移ります。",
+            Self::Scale { .. } => {
+                "減らす場合、止まるリレーのクライアントはほかのリレーへ移ります。"
+            }
             Self::Standby { .. } => "共有アドレスのクライアントには影響しません。",
             Self::Untouched => "接続中のクライアントに影響する変更はありません。",
         }
@@ -162,12 +180,39 @@ impl Phase {
             Self::Cutover { .. } => {
                 "適用したら「ライブ」で、旧リレーのセッションが 0 になるまで見届けます。"
             }
-            Self::SwitchOnly { .. } | Self::Outage { .. } => "このまま適用せず、values を直します。",
+            Self::SwitchOnly { .. } | Self::Outage { .. } => {
+                "このまま適用せず、values を直します。"
+            }
             Self::ExpandServing { .. }
             | Self::ShrinkServing { .. }
             | Self::RestartServing { .. }
-            | Self::Scale { .. } => "適用したら「ライブ」で、セッションの移動と Ready を見届けます。",
+            | Self::Scale { .. } => {
+                "適用したら「ライブ」で、セッションの移動と Ready を見届けます。"
+            }
             Self::Standby { .. } | Self::Untouched => "適用したら「ライブ」で Ready を確認します。",
+        }
+    }
+
+    /// How to return once the change is applied. Nothing where it must not be
+    /// applied in the first place.
+    pub fn way_back(&self) -> Option<&'static str> {
+        match self {
+            Self::SwitchOnly { .. } | Self::Outage { .. } | Self::Untouched => None,
+            Self::Install => Some("DNS を向ける前なら、helm uninstall してやり直せます。"),
+            Self::Prepare { .. } | Self::Standby { .. } => {
+                Some("前の values を確認して適用すれば戻ります。現用のリレーには触れません。")
+            }
+            // `helm rollback` points the shared address at relays that have yet
+            // to start. On a real cluster it had no ready relay meanwhile.
+            Self::Cutover { .. } => Some(
+                "helm rollback は使いません。止めたリレーが起動し終わるまで、共有アドレスの先が空になります。前のイメージを手順 1/2 で起動し直してから、手順 2/2 で切り替えます。",
+            ),
+            Self::ExpandServing { .. }
+            | Self::ShrinkServing { .. }
+            | Self::RestartServing { .. }
+            | Self::Scale { .. } => Some(
+                "前の values を確認して適用すれば戻りますが、そのときもリレーが止まり、クライアントがもう一度移ります。",
+            ),
         }
     }
 

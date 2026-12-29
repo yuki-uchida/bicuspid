@@ -66,12 +66,10 @@ impl ManifestSet {
         let value: Value =
             serde_json::from_str(text).context("kubectl の出力を JSON として読めません")?;
         Ok(Self::from_values(match value {
-            Value::Object(mut map) if map.contains_key("items") => {
-                match map.remove("items") {
-                    Some(Value::Array(items)) => items,
-                    _ => Vec::new(),
-                }
-            }
+            Value::Object(mut map) if map.contains_key("items") => match map.remove("items") {
+                Some(Value::Array(items)) => items,
+                _ => Vec::new(),
+            },
             other => vec![other],
         }))
     }
@@ -143,7 +141,10 @@ fn mark(value: &str) -> String {
         .chain_update(salt)
         .chain_update(value.as_bytes())
         .finalize();
-    format!("‹{HIDDEN}:{:02x}{:02x}{:02x}›", digest[0], digest[1], digest[2])
+    format!(
+        "‹{HIDDEN}:{:02x}{:02x}{:02x}›",
+        digest[0], digest[1], digest[2]
+    )
 }
 
 fn regex(pattern: &str) -> Regex {
@@ -166,8 +167,9 @@ static JWT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"));
 static URL_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| regex(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@"));
-static PEM: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"));
+static PEM: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
+});
 
 pub(crate) fn is_sensitive_name(name: &str) -> bool {
     SENSITIVE_NAME.is_match(name) && !HARMLESS_NAME.is_match(name)
@@ -225,7 +227,9 @@ pub(crate) fn hide_in(value: &mut Value) {
                 let hide = (named_secret && key == "value") || is_sensitive_name(key);
                 match entry {
                     Value::String(text) if hide && !text.is_empty() => *text = mark(text),
-                    Value::Number(number) if hide => *entry = Value::String(mark(&number.to_string())),
+                    Value::Number(number) if hide => {
+                        *entry = Value::String(mark(&number.to_string()))
+                    }
                     _ => hide_in(entry),
                 }
             }
@@ -319,7 +323,9 @@ data:
         assert!(!shown.contains("aHVudGVyMg"), "{shown}");
         assert!(!shown.contains("eyJ"), "{shown}");
         // What is not a secret stays readable.
-        assert!(shown.contains("/tmp/x") && shown.contains("8080") && shown.contains("redis://user:"));
+        assert!(
+            shown.contains("/tmp/x") && shown.contains("8080") && shown.contains("redis://user:")
+        );
     }
 
     #[test]
@@ -346,10 +352,21 @@ data:
 
     #[test]
     fn names_that_only_refer_to_a_secret_stay_readable() {
-        for name in ["secretName", "authSecret", "AUTH_MAX_TOKEN_TTL_SECONDS", "envFromSecret", "asr-identity-token"] {
+        for name in [
+            "secretName",
+            "authSecret",
+            "AUTH_MAX_TOKEN_TTL_SECONDS",
+            "envFromSecret",
+            "asr-identity-token",
+        ] {
             assert!(!is_sensitive_name(name), "{name}");
         }
-        for name in ["AUTH_RELAY_TOKEN", "clickhousePassword", "auth-token", "QDRANT_API_KEY"] {
+        for name in [
+            "AUTH_RELAY_TOKEN",
+            "clickhousePassword",
+            "auth-token",
+            "QDRANT_API_KEY",
+        ] {
             assert!(is_sensitive_name(name), "{name}");
         }
     }

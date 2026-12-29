@@ -117,7 +117,10 @@ impl Topology {
     /// The running groups new clients reach. Without a shared address each
     /// relay is reached by its own name, so every running group serves.
     pub fn serving(&self) -> BTreeSet<&str> {
-        let target = self.shared.as_ref().and_then(|shared| shared.group.as_deref());
+        let target = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.group.as_deref());
         self.running()
             .map(|group| group.name.as_str())
             .filter(|name| target.is_none_or(|target| target == *name))
@@ -215,7 +218,8 @@ fn relay_group(stateful_set: &str, value: &Value) -> RelayGroup {
             .to_owned(),
         min_zones: pod["topologySpreadConstraints"][0]["minDomains"].as_u64(),
         disk_cache: env("RELAY_DISK_CACHE_DIR").is_some(),
-        self_signed: volume_secret("tls").is_some() && volume_secret("tls") == volume_secret("inner-tls"),
+        self_signed: volume_secret("tls").is_some()
+            && volume_secret("tls") == volume_secret("inner-tls"),
         template,
     }
 }
@@ -255,7 +259,10 @@ mod tests {
 
     #[test]
     fn hosts() {
-        assert_eq!(host_of("https://relay-0.example.com:443/path"), "relay-0.example.com");
+        assert_eq!(
+            host_of("https://relay-0.example.com:443/path"),
+            "relay-0.example.com"
+        );
         assert_eq!(host_of("relay.example.com"), "relay.example.com");
         assert_eq!(host_of("moqt://[::1]:4433"), "::1");
     }

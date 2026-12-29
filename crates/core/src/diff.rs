@@ -38,6 +38,10 @@ pub enum Effect {
     Stopped,
     /// The Pods are replaced.
     Restarted,
+    /// An address goes, and whoever uses it is cut off from it.
+    Closed,
+    /// An address leads to other Pods.
+    Redirected,
     /// Only the number of Pods changes.
     Scaled,
     /// New Pods start.
@@ -56,7 +60,11 @@ pub struct FieldChange {
 }
 
 pub fn diff(before: &ManifestSet, after: &ManifestSet) -> Vec<ObjectChange> {
-    let ids: BTreeSet<&ObjectId> = before.iter().chain(after.iter()).map(|(id, _)| id).collect();
+    let ids: BTreeSet<&ObjectId> = before
+        .iter()
+        .chain(after.iter())
+        .map(|(id, _)| id)
+        .collect();
     let mut changes: Vec<ObjectChange> = ids
         .into_iter()
         .filter_map(|id| {
@@ -71,15 +79,27 @@ pub fn diff(before: &ManifestSet, after: &ManifestSet) -> Vec<ObjectChange> {
     changes
 }
 
-fn object_change(id: &ObjectId, before: Option<&Value>, after: Option<&Value>) -> Option<ObjectChange> {
+fn object_change(
+    id: &ObjectId,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> Option<ObjectChange> {
     let workload = matches!(id.kind.as_str(), "Deployment" | "StatefulSet" | "DaemonSet");
     let (action, effect, fields) = match (before, after) {
         (None, Some(_)) => (
             Action::Create,
-            if workload { Effect::Started } else { Effect::Settings },
+            if workload {
+                Effect::Started
+            } else {
+                Effect::Settings
+            },
             Vec::new(),
         ),
-        (Some(before), None) => (Action::Delete, delete_effect(id, before, workload), Vec::new()),
+        (Some(before), None) => (
+            Action::Delete,
+            delete_effect(id, before, workload),
+            Vec::new(),
+        ),
         (Some(before), Some(after)) => {
             let mut fields = Vec::new();
             compare("", before, after, &mut fields);
@@ -113,6 +133,8 @@ fn delete_effect(id: &ObjectId, before: &Value, workload: bool) -> Effect {
         Effect::DataDeleted
     } else if workload {
         Effect::Stopped
+    } else if is_address(&id.kind) {
+        Effect::Closed
     } else {
         Effect::Settings
     }
@@ -128,6 +150,15 @@ fn update_effect(
     if fields.iter().any(|field| is_immutable(kind, &field.path)) {
         return Effect::Rejected;
     }
+    if is_address(kind)
+        && fields.iter().any(|field| {
+            ["spec.selector", "spec.rules", "spec.defaultBackend"]
+                .iter()
+                .any(|prefix| field.path.starts_with(prefix))
+        })
+    {
+        return Effect::Redirected;
+    }
     if !workload {
         return Effect::Settings;
     }
@@ -138,13 +169,21 @@ fn update_effect(
     if replicas(before) == 0 && replicas(after) > 0 {
         return Effect::Started;
     }
-    if fields.iter().any(|field| field.path.starts_with("spec.template")) && replicas(after) > 0 {
+    if fields
+        .iter()
+        .any(|field| field.path.starts_with("spec.template"))
+        && replicas(after) > 0
+    {
         return Effect::Restarted;
     }
     if replicas(before) != replicas(after) {
         return Effect::Scaled;
     }
     Effect::Settings
+}
+
+fn is_address(kind: &str) -> bool {
+    matches!(kind, "Service" | "Ingress")
 }
 
 /// Fields the API server never lets an update change.
@@ -154,9 +193,14 @@ fn is_immutable(kind: &str, path: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
     };
     match kind {
-        "StatefulSet" => ["spec.selector", "spec.serviceName", "spec.podManagementPolicy", "spec.volumeClaimTemplates"]
-            .iter()
-            .any(|prefix| under(prefix)),
+        "StatefulSet" => [
+            "spec.selector",
+            "spec.serviceName",
+            "spec.podManagementPolicy",
+            "spec.volumeClaimTemplates",
+        ]
+        .iter()
+        .any(|prefix| under(prefix)),
         "Deployment" | "DaemonSet" => under("spec.selector"),
         "PersistentVolumeClaim" => ["spec.accessModes", "spec.storageClassName", "spec.selector"]
             .iter()
@@ -176,7 +220,11 @@ pub(crate) fn compare(path: &str, before: &Value, after: &Value, out: &mut Vec<F
         (Value::Object(old), Value::Object(new)) => {
             let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
             for key in keys {
-                let path = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
                 pair(&path, old.get(key), new.get(key), out);
             }
         }
@@ -189,7 +237,12 @@ pub(crate) fn compare(path: &str, before: &Value, after: &Value, out: &mut Vec<F
                             .find(|(candidate, _)| *candidate == name)
                             .map(|(_, value)| (*value).clone())
                     };
-                    pair(&format!("{path}[{name}]"), find(&old).as_ref(), find(&new).as_ref(), out);
+                    pair(
+                        &format!("{path}[{name}]"),
+                        find(&old).as_ref(),
+                        find(&new).as_ref(),
+                        out,
+                    );
                 }
             } else if old.len() == new.len() {
                 for (index, (old, new)) in old.iter().zip(new).enumerate() {
@@ -233,10 +286,12 @@ fn show(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         // `{name: X, value: Z}` reads as Z, because the path already says X.
-        Value::Object(map) if map.len() == 2 && map.contains_key("name") => match map.get("value") {
-            Some(Value::String(text)) => text.clone(),
-            _ => value.to_string(),
-        },
+        Value::Object(map) if map.len() == 2 && map.contains_key("name") => {
+            match map.get("value") {
+                Some(Value::String(text)) => text.clone(),
+                _ => value.to_string(),
+            }
+        }
         other => other.to_string(),
     }
 }
@@ -278,26 +333,55 @@ mod tests {
         let one = deployment(1, "a:1", "");
         assert_eq!(effect(&one, &deployment(3, "a:1", "")), Effect::Scaled);
         assert_eq!(effect(&one, &deployment(0, "a:2", "")), Effect::Stopped);
-        assert_eq!(effect(&deployment(0, "a:1", ""), &deployment(1, "a:2", "")), Effect::Started);
-        assert_eq!(effect(&deployment(0, "a:1", ""), &deployment(0, "a:2", "")), Effect::Settings);
+        assert_eq!(
+            effect(&deployment(0, "a:1", ""), &deployment(1, "a:2", "")),
+            Effect::Started
+        );
+        assert_eq!(
+            effect(&deployment(0, "a:1", ""), &deployment(0, "a:2", "")),
+            Effect::Settings
+        );
         assert_eq!(effect(&one, &ManifestSet::default()), Effect::Stopped);
         let claim = set("kind: PersistentVolumeClaim\nmetadata: {name: p}\n");
         assert_eq!(effect(&claim, &ManifestSet::default()), Effect::DataDeleted);
-        let kept = set("kind: PersistentVolumeClaim\nmetadata: {name: p, annotations: {helm.sh/resource-policy: keep}}\n");
+        let kept = set(
+            "kind: PersistentVolumeClaim\nmetadata: {name: p, annotations: {helm.sh/resource-policy: keep}}\n",
+        );
         assert_eq!(effect(&kept, &ManifestSet::default()), Effect::Settings);
+        let service = |spec: &str| {
+            set(&format!(
+                "kind: Service\nmetadata: {{name: s}}\nspec: {{{spec}}}\n"
+            ))
+        };
+        assert_eq!(
+            effect(
+                &service("selector: {g: main}"),
+                &service("selector: {g: next}")
+            ),
+            Effect::Redirected
+        );
+        assert_eq!(effect(&service("a: 1"), &service("a: 2")), Effect::Settings);
+        assert_eq!(
+            effect(&service("a: 1"), &ManifestSet::default()),
+            Effect::Closed
+        );
     }
 
     #[test]
     fn a_changed_selector_is_rejected() {
         let before = deployment(1, "a:1", "");
-        let after = set(&serde_json::to_string(&before.get("Deployment", "d")).unwrap().replace("\"b\"", "\"c\""));
+        let after = set(&serde_json::to_string(&before.get("Deployment", "d"))
+            .unwrap()
+            .replace("\"b\"", "\"c\""));
         assert_eq!(diff(&before, &after)[0].effect, Effect::Rejected);
     }
 
     #[test]
     fn the_chart_label_alone_is_no_change() {
         let chart = |version: &str| {
-            set(&format!("kind: Service\nmetadata: {{name: s, labels: {{helm.sh/chart: moq-wasm-{version}}}}}\n"))
+            set(&format!(
+                "kind: Service\nmetadata: {{name: s, labels: {{helm.sh/chart: moq-wasm-{version}}}}}\n"
+            ))
         };
         assert!(diff(&chart("0.1.0"), &chart("0.2.0")).is_empty());
     }

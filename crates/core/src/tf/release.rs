@@ -21,7 +21,8 @@ pub(crate) struct ReleaseInputs {
 
 /// `text` is `terraform show -json` of the plan that ran in `dir`.
 pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Result<ReleaseInputs> {
-    let plan: Value = serde_json::from_str(text).context("terraform show の出力を JSON として読めません")?;
+    let plan: Value =
+        serde_json::from_str(text).context("terraform show の出力を JSON として読めません")?;
     let change = plan["resource_changes"]
         .as_array()
         .into_iter()
@@ -29,15 +30,34 @@ pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Res
         .find(|change| {
             let release = |side: &str| {
                 let values = &change["change"][side];
-                values["name"] == name && values["namespace"].as_str().unwrap_or("default") == namespace
+                values["name"] == name
+                    && values["namespace"].as_str().unwrap_or("default") == namespace
             };
             change["type"] == "helm_release" && (release("after") || release("before"))
         })
-        .with_context(|| format!("この plan に Helm リリース {name}（namespace {namespace}）の変更はありません"))?;
-    let (after, unknown) = (&change["change"]["after"], &change["change"]["after_unknown"]);
-    ensure!(after.is_object(), "この plan は Helm リリース {name} を削除します");
-    for field in ["values", "set", "set_list", "set_sensitive", "chart", "version"] {
-        ensure!(!has_true(&unknown[field]), "{field} が適用後に決まるため、チャートを展開できません");
+        .with_context(|| {
+            format!("この plan に Helm リリース {name}（namespace {namespace}）の変更はありません")
+        })?;
+    let (after, unknown) = (
+        &change["change"]["after"],
+        &change["change"]["after_unknown"],
+    );
+    ensure!(
+        after.is_object(),
+        "この plan は Helm リリース {name} を削除します"
+    );
+    for field in [
+        "values",
+        "set",
+        "set_list",
+        "set_sensitive",
+        "chart",
+        "version",
+    ] {
+        ensure!(
+            !has_true(&unknown[field]),
+            "{field} が適用後に決まるため、チャートを展開できません"
+        );
     }
     for (field, why) in [
         ("reuse_values", "前の revision の values に重ねる設定"),
@@ -45,12 +65,25 @@ pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Res
         ("set_wo", "plan に値が残らない設定"),
     ] {
         let value = &after[field];
-        let used = value == true || value.as_object().is_some_and(|map| !map.is_empty()) || value.as_array().is_some_and(|list| !list.is_empty());
-        ensure!(!used, "helm_release の {field}（{why}）には対応していません");
+        let used = value == true
+            || value.as_object().is_some_and(|map| !map.is_empty())
+            || value.as_array().is_some_and(|list| !list.is_empty());
+        ensure!(
+            !used,
+            "helm_release の {field}（{why}）には対応していません"
+        );
     }
-    let chart = after["chart"].as_str().context("helm_release に chart がありません")?;
-    if after["repository"].as_str().is_some_and(|text| !text.is_empty()) || chart.contains("://") {
-        bail!("リポジトリにあるチャート {chart} には対応していません。同じ版を手元に取得し、設定の chart と values で cutover check を実行してください");
+    let chart = after["chart"]
+        .as_str()
+        .context("helm_release に chart がありません")?;
+    if after["repository"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty())
+        || chart.contains("://")
+    {
+        bail!(
+            "リポジトリにあるチャート {chart} には対応していません。同じ版を手元に取得し、設定の chart と values で cutover check を実行してください"
+        );
     }
 
     let files = tempfile::Builder::new()
@@ -66,13 +99,24 @@ pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Res
     let list = |field: &str| after[field].as_array().cloned().unwrap_or_default();
     let mut values = Vec::new();
     for (index, text) in list("values").iter().enumerate() {
-        values.push(write(format!("values-{index}.yaml"), text.as_str().context("values が文字列ではありません")?)?);
+        values.push(write(
+            format!("values-{index}.yaml"),
+            text.as_str().context("values が文字列ではありません")?,
+        )?);
     }
     let mut set = Vec::new();
     // `set_list` before `set`, the order the provider applies them in.
     for entry in list("set_list") {
-        let items: Vec<&str> = entry["value"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        set.push(("--set", format!("{}={{{}}}", text_of(&entry, "name")?, items.join(","))));
+        let items: Vec<&str> = entry["value"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        set.push((
+            "--set",
+            format!("{}={{{}}}", text_of(&entry, "name")?, items.join(",")),
+        ));
     }
     for entry in list("set") {
         let flag = match entry["type"].as_str() {
@@ -80,12 +124,18 @@ pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Res
             Some("literal") => "--set-literal",
             _ => "--set",
         };
-        set.push((flag, format!("{}={}", text_of(&entry, "name")?, text_of(&entry, "value")?)));
+        set.push((
+            flag,
+            format!("{}={}", text_of(&entry, "name")?, text_of(&entry, "value")?),
+        ));
     }
     for (index, entry) in list("set_sensitive").iter().enumerate() {
         // Through a file, because everyone on the machine can list arguments.
         let path = write(format!("secret-{index}"), text_of(entry, "value")?)?;
-        set.push(("--set-file", format!("{}={}", text_of(entry, "name")?, path.display())));
+        set.push((
+            "--set-file",
+            format!("{}={}", text_of(entry, "name")?, path.display()),
+        ));
     }
     Ok(ReleaseInputs {
         chart: dir.join(chart),
@@ -96,7 +146,9 @@ pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Res
 }
 
 fn text_of<'a>(entry: &'a Value, field: &str) -> Result<&'a str> {
-    entry[field].as_str().with_context(|| format!("helm_release の set に {field} がありません"))
+    entry[field]
+        .as_str()
+        .with_context(|| format!("helm_release の set に {field} がありません"))
 }
 
 fn has_true(value: &Value) -> bool {
@@ -134,7 +186,10 @@ mod tests {
         assert_eq!(inputs.set[2].0, "--set-file");
         assert!(!inputs.set[2].1.contains("hunter2"));
         let folder = inputs.values[0].parent().unwrap().to_owned();
-        assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(
+            std::fs::metadata(&folder).unwrap().permissions().mode() & 0o077,
+            0
+        );
         drop(inputs);
         assert!(!folder.exists());
     }
@@ -145,13 +200,28 @@ mod tests {
         let refuse = |edit: fn(&mut Value), unknown: Value, reason: &str| {
             let mut after = base();
             edit(&mut after);
-            let error = inputs(&plan(after, unknown), Path::new("/infra"), "moqt", "moqt").err().unwrap().to_string();
+            let error = inputs(&plan(after, unknown), Path::new("/infra"), "moqt", "moqt")
+                .err()
+                .unwrap()
+                .to_string();
             assert!(error.contains(reason), "{error}");
         };
         refuse(|_| {}, json!({"values": [true]}), "適用後に決まる");
-        refuse(|after| after["reuse_values"] = true.into(), json!({}), "reuse_values");
-        refuse(|after| after["repository"] = "https://example.com".into(), json!({}), "リポジトリにあるチャート");
+        refuse(
+            |after| after["reuse_values"] = true.into(),
+            json!({}),
+            "reuse_values",
+        );
+        refuse(
+            |after| after["repository"] = "https://example.com".into(),
+            json!({}),
+            "リポジトリにあるチャート",
+        );
         refuse(|after| *after = Value::Null, json!({}), "変更はありません");
-        refuse(|after| after["namespace"] = "elsewhere".into(), json!({}), "変更はありません");
+        refuse(
+            |after| after["namespace"] = "elsewhere".into(),
+            json!({}),
+            "変更はありません",
+        );
     }
 }
