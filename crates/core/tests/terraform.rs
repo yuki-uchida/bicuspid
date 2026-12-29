@@ -294,7 +294,7 @@ fn node_pool_updates() {
     assert_only(
         &update("/node_config/0/labels", json!({}), json!({"a": "b"})),
         "node-pool",
-        Level::Note,
+        Level::Caution,
         "ノードのラベル",
     );
     assert_only(
@@ -385,6 +385,40 @@ fn a_vm_that_may_stop_is_a_caution() {
         Level::Caution,
         "起動し直します",
     );
+    let metadata = |keys: &str| json!({"name": "bastion", "metadata": {"ssh-keys": keys}});
+    assert_only(
+        &review(&made_up(
+            "google_compute_instance",
+            &["update"],
+            metadata("a:ssh-ed25519 A"),
+            metadata("b:ssh-ed25519 B"),
+        )),
+        "instance",
+        Level::Caution,
+        "メタデータ",
+    );
+}
+
+/// Nothing moves when it is applied, and the relays move some night later.
+#[test]
+fn what_starts_automatic_upgrades_is_a_note() {
+    let upgrades = |on: bool| json!({"name": "relay-pool", "management": [{"auto_upgrade": on}]});
+    let window = |start: &str| json!({"name": "moq", "maintenance_policy": [{"daily_maintenance_window": [{"start_time": start}]}]});
+    for (kind, before, after) in [
+        (
+            "google_container_node_pool",
+            upgrades(false),
+            upgrades(true),
+        ),
+        ("google_container_cluster", window("18:00"), window("03:00")),
+    ] {
+        assert_only(
+            &review(&made_up(kind, &["update"], before, after)),
+            "node-pool",
+            Level::Note,
+            "自動で更新する条件",
+        );
+    }
 }
 
 #[test]

@@ -173,6 +173,9 @@ fn update_effect(
     {
         return Effect::Redirected;
     }
+    if fields.iter().any(|field| under(&field.path, SOURCE_RANGES)) {
+        return Effect::Filtered;
+    }
     let quiet = if fields.iter().all(|field| is_explained(kind, &field.path)) {
         Effect::Settings
     } else {
@@ -200,6 +203,9 @@ fn update_effect(
     }
     quiet
 }
+
+/// Who a load balancer lets in; everyone when it is not there.
+pub(crate) const SOURCE_RANGES: &str = "spec.loadBalancerSourceRanges";
 
 /// What decides how GKE builds the load balancer of a Service.
 pub(crate) const LOAD_BALANCER_KINDS: &[&str] = &[
@@ -251,7 +257,7 @@ pub(crate) fn is_explained(kind: &str, path: &str) -> bool {
         "Service" => &[
             "metadata.labels",
             "spec.loadBalancerIP",
-            "spec.loadBalancerSourceRanges",
+            SOURCE_RANGES,
             "spec.ports",
             "spec.selector",
             "spec.sessionAffinity",

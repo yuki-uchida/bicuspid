@@ -7,11 +7,13 @@ use serde_json::Value;
 
 use super::{Input, Level, Report};
 use crate::{
-    diff::{Action, Effect, FieldChange, LOAD_BALANCER_KINDS, ObjectChange, is_explained},
+    diff::{
+        Action, Effect, FieldChange, LOAD_BALANCER_KINDS, ObjectChange, SOURCE_RANGES, is_explained,
+    },
     live::{Fetched, LiveState, Node, Resources},
     object::{ManifestSet, ObjectId},
     phase::Phase,
-    relay::{RelayGroup, Topology, host_of, image_tag},
+    relay::{RelayGroup, Topology, host_of, image_tag, node_selector, requests},
 };
 
 const README_UPDATE: &str = "moq-wasm chart README「Updating the relays without downtime」";
@@ -50,6 +52,7 @@ const RULES: &[(&str, Rule)] = &[
     ("affinity", affinity),
     ("nodes", nodes),
     ("new-demands", new_demands),
+    ("placement", placement),
     ("capacity", capacity),
     ("stop-time", stop_time),
     ("image", image),
@@ -406,10 +409,30 @@ fn addresses(context: &Context, report: &mut Report) {
                 )
                 .because([format!("{} を削除", change.id)]);
         }
-        let spec: Vec<String> = change
+        let (ranges, rest): (Vec<&FieldChange>, Vec<&FieldChange>) = change
             .fields
             .iter()
-            .filter(|field| field.path.starts_with("spec."))
+            .partition(|field| field.path.starts_with(SOURCE_RANGES));
+        if !ranges.is_empty() {
+            report
+                .add(
+                    Level::Caution,
+                    format!("{name} に接続できる相手が変わります"),
+                    "範囲をなくすと、インターネットのどこからでも届きます。範囲から外れた相手は、つながらなくなります。",
+                    "いま使っている相手が範囲に入っていることと、公開してよい入口であることを確かめます。",
+                )
+                .because(
+                    ranges
+                        .into_iter()
+                        .map(|field| evidence(&change.id.to_string(), field)),
+                );
+        }
+        let spec: Vec<String> = rest
+            .into_iter()
+            .filter(|field| {
+                field.path.starts_with("spec.")
+                    || LOAD_BALANCER_KINDS.contains(&field.path.as_str())
+            })
             .map(|field| evidence(&change.id.to_string(), field))
             .collect();
         if !spec.is_empty() {
@@ -482,7 +505,25 @@ fn standby_gets_clients(context: &Context, report: &mut Report) {
                 "relay.service.shared.group: 空（全グループ）".to_owned(),
             ])
             .documented_in(README_UPDATE),
-        _ => {}
+        _ => {
+            let narrowed = |topology: &Topology| {
+                let shared = topology.shared.as_ref()?;
+                Some(shared.group.clone())
+            };
+            if let (Some(Some(group)), Some(None)) =
+                (narrowed(context.before), narrowed(context.after))
+            {
+                report
+                    .add(
+                        Level::Caution,
+                        "共有アドレスが、すべてのグループへ接続を渡すようになります",
+                        "いまの接続先は変わりません。次に足すグループのリレーは、確認する前に新しいクライアントを受けます。",
+                        "BG で更新し続けるなら、relay.service.shared.group を空にしません。",
+                    )
+                    .because([format!("relay.service.shared.group: {group} → 空（全グループ）")])
+                    .documented_in(README_UPDATE);
+            }
+        }
     }
 }
 
@@ -1009,17 +1050,25 @@ fn places(group: &RelayGroup, nodes: &[&Node]) -> usize {
 
 /// What a node must have to take a relay of this group.
 fn conditions(group: &RelayGroup) -> String {
-    let mut conditions: Vec<String> = group
-        .node_selector
+    let zones = group
+        .min_zones
+        .map(|zones| format!("{zones} ゾーン以上に分散"));
+    list_conditions(&group.node_selector, &group.requests, zones)
+}
+
+fn list_conditions(
+    labels: &BTreeMap<String, String>,
+    requests: &Resources,
+    more: Option<String>,
+) -> String {
+    let mut conditions: Vec<String> = labels
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
-    if group.requests != Resources::default() {
-        conditions.push(group.requests.to_string());
+    if *requests != Resources::default() {
+        conditions.push(requests.to_string());
     }
-    if let Some(zones) = group.min_zones {
-        conditions.push(format!("{zones} ゾーン以上に分散"));
-    }
+    conditions.extend(more);
     if conditions.is_empty() {
         "条件なし".to_owned()
     } else {
@@ -1222,6 +1271,52 @@ fn new_demands(context: &Context, report: &mut Report) {
         )
         .because(demands)
         .documented_in(README_RELAYS);
+}
+
+/// Whether some node takes the Pods of the other services, when what they ask
+/// for changes. `nodes` says it for the relays.
+fn placement(context: &Context, report: &mut Report) {
+    let Some(live) = context.live() else { return };
+    let mut lost = Vec::new();
+    for change in context.changes {
+        if change.component.as_deref() == Some("relay")
+            || !matches!(change.effect, Effect::Started | Effect::Restarted)
+        {
+            continue;
+        }
+        let asks = |objects: &ManifestSet| {
+            let object = objects.get(&change.id.kind, &change.id.name)?;
+            let pod = &object["spec"]["template"]["spec"];
+            Some((node_selector(pod), requests(pod)))
+        };
+        let asked = asks(context.input.after);
+        if asked == asks(context.input.before) {
+            continue;
+        }
+        let Some((labels, requests)) = asked else {
+            continue;
+        };
+        let taken = matches!(&live.nodes, Fetched::Known(nodes) if nodes.iter().any(|node| node.takes(&labels, &requests)));
+        if !taken {
+            let conditions = list_conditions(&labels, &requests, None);
+            lost.push(format!("{}（条件: {conditions}）", change.id));
+        }
+    }
+    if lost.is_empty() {
+        return;
+    }
+    if let Fetched::Unavailable(reason) = &live.nodes {
+        lost.push(reason.clone());
+    }
+    report
+        .add(
+            Level::Unknown,
+            "置けるノードが見あたらないサービスがあります",
+            "合うノードがないと、新しい Pod は Pending のまま起動しません。1 台で動くサービスは、その間止まります。",
+            "nodeSelector とリソースの要求を、kubectl get nodes --show-labels と見比べます。GKE がノードを自動で作る場合は、作れる条件かを確かめます。",
+        )
+        .because(lost)
+        .documented_in(KUBERNETES);
 }
 
 fn capacity(context: &Context, report: &mut Report) {

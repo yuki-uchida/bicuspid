@@ -322,13 +322,17 @@ impl Node {
 
     /// Whether a relay of `group` can run here once the node is free.
     pub fn accepts(&self, group: &RelayGroup) -> bool {
+        self.takes(&group.node_selector, &group.requests)
+    }
+
+    /// Whether a Pod that asks for this can run here once the node is free.
+    pub(crate) fn takes(&self, labels: &BTreeMap<String, String>, requests: &Resources) -> bool {
         self.ready
             && self.schedulable
             && self
                 .allocatable
-                .is_none_or(|allocatable| allocatable.holds(&group.requests))
-            && group
-                .node_selector
+                .is_none_or(|allocatable| allocatable.holds(requests))
+            && labels
                 .iter()
                 .all(|(key, value)| self.labels.get(key) == Some(value))
     }

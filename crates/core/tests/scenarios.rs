@@ -322,6 +322,13 @@ fn a_new_group_behind_an_open_shared_address_takes_clients() {
         }
     );
     expect(&assessment, "standby-gets-clients", Level::Caution);
+    // Opening the address moves nobody, and spoils the next update.
+    expect(
+        &judge("steady", "steady-open"),
+        "standby-gets-clients",
+        Level::Caution,
+    );
+    expect_none(&judge("steady-open", "steady"), "standby-gets-clients");
 }
 
 #[test]
@@ -760,6 +767,62 @@ fn a_chart_that_drops_the_affinity_or_a_selector_is_stopped() {
     );
     assert_ne!(steady, elsewhere);
     expect(&judge_edited(&elsewhere), "addresses", Level::Stop);
+}
+
+#[test]
+fn the_services_need_a_node_too() {
+    let mut after: Vec<serde_json::Value> =
+        serde_json::from_value(json!(manifests("steady"))).unwrap();
+    let recorder = after
+        .iter_mut()
+        .find(|object| {
+            object["metadata"]["name"] == "moqt-recorder" && object["kind"] == "Deployment"
+        })
+        .unwrap();
+    recorder["spec"]["template"]["spec"]["nodeSelector"] = json!({"disk": "fast"});
+    let assessment = judge_edited(&json!(after).to_string());
+    expect(&assessment, "placement", Level::Unknown);
+    // A new image asks for the same node as before.
+    expect_none(&judge("steady", "ingest-image"), "placement");
+}
+
+/// Everything about the way in, for a Service that no relay stands behind.
+#[test]
+fn the_way_in_to_the_other_services_is_looked_at() {
+    let with = |ranges: serde_json::Value, annotation: &str| {
+        let mut objects: Vec<serde_json::Value> =
+            serde_json::from_value(json!(manifests("steady"))).unwrap();
+        objects.push(json!({
+            "kind": "Service",
+            "metadata": {"name": "moqt-otel-collector", "annotations": {"cloud.google.com/l4-rbs": annotation}},
+            "spec": {"type": "LoadBalancer", "loadBalancerSourceRanges": ranges},
+        }));
+        serde_json::from_value::<ManifestSet>(json!(objects)).unwrap()
+    };
+    let titles = |after: &ManifestSet| -> Vec<String> {
+        let assessment = assess(&Input {
+            before: &with(json!(["203.0.113.0/24"]), "enabled"),
+            after,
+            live: &Fetched::Known(healthy("steady", 3)),
+            endpoints: &BTreeMap::new(),
+            secrets: &secrets(),
+            plan_is_latest: None,
+        });
+        assessment
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "addresses")
+            .map(|finding| finding.title.clone())
+            .collect()
+    };
+    assert_eq!(
+        titles(&with(json!([]), "enabled")),
+        ["moqt-otel-collector に接続できる相手が変わります"]
+    );
+    assert_eq!(
+        titles(&with(json!(["203.0.113.0/24"]), "")),
+        ["moqt-otel-collector のつなぎ先が変わります"]
+    );
 }
 
 #[test]

@@ -727,7 +727,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
     say(
         report,
         case.fields(KIND, &["node_config.labels"], Effect::Settings),
-        Level::Note,
+        Level::Caution,
         "ノードのラベルが変わります",
         "ノードは入れ替わりません。nodeSelector が合わなくなった Pod は、次に起動するときに置き場所がなくなります。",
         "リレーの nodeSelector と合っていることを確かめます。",
@@ -746,6 +746,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
     let mut recreated = Vec::new();
     let mut relays = false;
     let (mut resized, mut too_few, mut unread_empty) = (Vec::new(), Vec::new(), Vec::new());
+    let mut automatic = Vec::new();
     for item in case.of(KIND) {
         let lines = item.claim_fields(RECREATES, Effect::Restarted);
         if !lines.is_empty() {
@@ -781,11 +782,25 @@ fn node_pool(case: &mut Case, report: &mut Report) {
             }
             .extend(sizes);
         }
-        item.claim_fields(
+        automatic.extend(item.claim_fields(
             &["upgrade_settings", "management", "node_drain_config"],
             Effect::Settings,
-        );
+        ));
     }
+    automatic.extend(case.fields(
+        &["google_container_cluster"],
+        &["maintenance_policy"],
+        Effect::Settings,
+    ));
+    say(
+        report,
+        automatic,
+        Level::Note,
+        "GKE がノードを自動で更新する条件が変わります",
+        "適用しただけでは、動いているものは変わりません。自動更新が始まると、ノードが入れ替わり、リレーは GOAWAY を送って移ります。",
+        "自動更新がリレーの切り替えや利用の多い時間に重ならないことを、メンテナンスの時間帯で確かめます。",
+        CLUSTER_UPGRADES,
+    );
     say(
         report,
         recreated,
@@ -1037,11 +1052,16 @@ fn instance(case: &mut Case, report: &mut Report) {
         "止まってよい時間に行います。",
         PROVIDER,
     );
-    case.fields(
-        KIND,
-        &["metadata", "allow_stopping_for_update"],
-        Effect::Settings,
+    say(
+        report,
+        case.fields(KIND, &["metadata"], Effect::Settings),
+        Level::Caution,
+        "VM のメタデータが変わります",
+        "ssh-keys は VM に入れる人をすぐに変えます。startup-script とコンテナの宣言は、次の起動から効きます。",
+        "入れる人が意図したとおりか、次の起動で動くものが正しいかを確かめます。",
+        PROVIDER,
     );
+    case.fields(KIND, &["allow_stopping_for_update"], Effect::Settings);
 }
 
 fn cloud_run(case: &mut Case, report: &mut Report) {
@@ -1698,11 +1718,7 @@ fn harmless(case: &mut Case, report: &mut Report) {
         item.claim_fields(FIELDS, Effect::Settings);
         if item.change.kind == "google_container_cluster" {
             item.claim_fields(
-                &[
-                    "maintenance_policy",
-                    "notification_config",
-                    "cost_management_config",
-                ],
+                &["notification_config", "cost_management_config"],
                 Effect::Settings,
             );
         }

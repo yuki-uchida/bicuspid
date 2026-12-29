@@ -216,12 +216,7 @@ fn relay_group(stateful_set: &str, value: &Value) -> RelayGroup {
         public_host: env("RELAY_PUBLIC_HOST")
             .filter(|host| !host.is_empty())
             .map(str::to_owned),
-        node_selector: pod["nodeSelector"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-            .collect(),
+        node_selector: node_selector(pod),
         drain_secs: env("RELAY_DRAIN_TIMEOUT_SECS")
             .and_then(|secs| secs.parse().ok())
             .unwrap_or(DEFAULT_DRAIN_SECS),
@@ -240,9 +235,18 @@ fn relay_group(stateful_set: &str, value: &Value) -> RelayGroup {
     }
 }
 
+pub(crate) fn node_selector(pod: &Value) -> BTreeMap<String, String> {
+    pod["nodeSelector"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        .collect()
+}
+
 /// What the scheduler looks for on a node. A container that only has a limit
 /// asks for as much.
-fn requests(pod: &Value) -> Resources {
+pub(crate) fn requests(pod: &Value) -> Resources {
     let mut sum = Resources::default();
     for container in pod["containers"].as_array().into_iter().flatten() {
         let resources = &container["resources"];
