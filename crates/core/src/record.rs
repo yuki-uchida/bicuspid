@@ -55,6 +55,9 @@ pub fn open_point(review: &Review, acknowledged: &Acknowledged, reviewer: &str) 
     if review.verdict == Verdict::NoChange {
         return Some("適用する変更がありません".to_owned());
     }
+    if let Err(reason) = review.command {
+        return Some(reason.to_owned());
+    }
     let missing = acknowledged.missing(review);
     if missing > 0 {
         return Some(format!("確認していない項目が {missing} 件あります"));
@@ -77,6 +80,7 @@ pub fn approve(
     if let Some(reason) = review.changed_inputs().into_iter().next() {
         return Err(format!("{reason}。確認し直してください"));
     }
+    let command = review.command.clone()?;
     Ok(Record {
         reviewer: reviewer.trim().to_owned(),
         reviewed_at: Timestamp::now(),
@@ -88,6 +92,6 @@ pub fn approve(
             .filter(|finding| finding.level.needs_ack())
             .map(|finding| finding.title.clone())
             .collect(),
-        command: review.command.clone(),
+        command,
     })
 }

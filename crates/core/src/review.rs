@@ -28,9 +28,10 @@ pub struct Review {
     pub relays: Vec<RelayFate>,
     pub changes: Vec<Row>,
     pub inputs: Vec<InputDigest>,
-    /// Not shown on its own: `record::approve` hands it out.
+    /// Not shown on its own: `record::approve` hands it out. Or why this review
+    /// cannot lead to one.
     #[serde(skip)]
-    pub(crate) command: String,
+    pub(crate) command: Result<String, &'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

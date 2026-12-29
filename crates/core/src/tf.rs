@@ -681,10 +681,20 @@ impl Snapshot {
     }
 }
 
+fn is_json(plan: &Path) -> bool {
+    plan.extension()
+        .is_some_and(|extension| extension == "json")
+}
+
 impl Terraform {
     /// Applies the reviewed plan file, never a new plan.
-    pub(crate) fn apply_command(&self, plan: &Path) -> String {
+    pub(crate) fn apply_command(&self, plan: &Path) -> Result<String, &'static str> {
         use crate::collect::quote;
+        if is_json(plan) {
+            return Err(
+                "JSON にした plan は適用できません。terraform plan -out のファイルを選んで確認し直してください",
+            );
+        }
         let mut command = format!(
             "terraform {} apply",
             quote(&format!("-chdir={}", self.dir.display()))
@@ -696,7 +706,7 @@ impl Terraform {
         if let Some(log) = &self.log {
             command = format!("{command} | tee {}", quote(&log.to_string_lossy()));
         }
-        command
+        Ok(command)
     }
 
     pub fn state(&self, tools: &Tools) -> Result<Vec<Resource>> {
@@ -713,10 +723,7 @@ impl Terraform {
             "plan のファイル {} がありません",
             path.display()
         );
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "json")
-        {
+        if is_json(path) {
             return Ok(std::fs::read_to_string(path)?);
         }
         tools.terraform(&Query::TerraformShow {
@@ -814,5 +821,27 @@ mod tests {
                 .to_string()
                 .contains("melt")
         );
+    }
+
+    #[test]
+    fn only_a_plan_file_can_be_applied() {
+        let command = |plan: &str, log: Option<PathBuf>| {
+            let dir = "/infra".into();
+            Terraform {
+                dir,
+                plan: None,
+                log,
+            }
+            .apply_command(Path::new(plan))
+        };
+        assert_eq!(
+            command("/infra/tfplan", Some("/infra/apply.jsonl".into())).unwrap(),
+            "terraform -chdir=/infra apply -json /infra/tfplan | tee /infra/apply.jsonl"
+        );
+        assert_eq!(
+            command("/infra/tfplan", None).unwrap(),
+            "terraform -chdir=/infra apply /infra/tfplan"
+        );
+        assert!(command("/infra/tfplan.json", None).is_err());
     }
 }

@@ -41,11 +41,13 @@ fn live() -> LiveState {
 }
 
 fn review_with(plan: &Value, live: Fetched<LiveState>) -> Review {
-    let plan = Plan::parse(&plan.to_string()).unwrap();
-    let taken_at = plan.planned_at.unwrap() + jiff::SignedDuration::from_mins(5);
+    snapshot(Plan::parse(&plan.to_string()).unwrap(), live).review()
+}
+
+fn snapshot(plan: Plan, live: Fetched<LiveState>) -> Snapshot {
     Snapshot {
         schema: 1,
-        taken_at,
+        taken_at: plan.planned_at.unwrap() + jiff::SignedDuration::from_mins(5),
         environment: "test".into(),
         title: "検証".into(),
         production: false,
@@ -61,7 +63,6 @@ fn review_with(plan: &Value, live: Fetched<LiveState>) -> Review {
         plan,
         live,
     }
-    .review()
 }
 
 fn review(plan: &Value) -> Review {
@@ -581,24 +582,8 @@ fn an_old_plan_is_not_trusted() {
     let plan =
         Plan::parse(&only("google_cloud_run_v2_service.console", |_| {}).to_string()).unwrap();
     let planned_at = plan.planned_at.unwrap();
-    let mut snapshot = Snapshot {
-        schema: 1,
-        taken_at: planned_at + jiff::SignedDuration::from_hours(30),
-        environment: "test".into(),
-        title: "検証".into(),
-        production: false,
-        settings: Terraform {
-            dir: "/infra".into(),
-            plan: None,
-            log: None,
-        },
-        digest: InputDigest {
-            path: "/infra/tfplan".into(),
-            sha256: String::new(),
-        },
-        plan,
-        live: Fetched::Known(live()),
-    };
+    let mut snapshot = snapshot(plan, Fetched::Known(live()));
+    snapshot.taken_at = planned_at + jiff::SignedDuration::from_hours(30);
     assert_says(&snapshot.review(), "plan-age", Level::Caution, "30 時間前");
     // A saved review gives the same verdict when it is opened again.
     let saved = serde_json::to_string(&snapshot).unwrap();

@@ -121,13 +121,24 @@ impl Snapshot {
     }
 
     /// The command that applies exactly what was reviewed.
-    fn command(&self) -> String {
+    fn command(&self) -> Result<String, &'static str> {
         let place = &self.place;
         let (chart, values, set) = match &self.change {
             Change::Upgrade { chart, values, set } => (chart, values, set),
             Change::Terraform { settings, plan } => return settings.apply_command(plan),
         };
-        let mut words: Vec<String> = ["helm", "upgrade", &place.release].map(quote).into();
+        if set
+            .iter()
+            .any(|assignment| assignment.contains(HIDDEN_VALUE))
+        {
+            return Err("--set の秘密は残していないため、この確認からは適用できません");
+        }
+        let installed = self
+            .live
+            .known()
+            .is_none_or(|live| live.release.revision > 0);
+        let verb = if installed { "upgrade" } else { "install" };
+        let mut words: Vec<String> = ["helm", verb, &place.release].map(quote).into();
         words.push(quote(&chart.to_string_lossy()));
         for (flag, value) in [
             ("--kube-context", &place.context),
@@ -135,15 +146,17 @@ impl Snapshot {
         ] {
             words.extend([flag.to_owned(), quote(value)]);
         }
-        // Values of earlier revisions were not part of the review.
-        words.push("--reset-values".to_owned());
+        if installed {
+            // Values of earlier revisions were not part of the review.
+            words.push("--reset-values".to_owned());
+        }
         for file in values {
             words.extend(["--values".to_owned(), quote(&file.to_string_lossy())]);
         }
         for assignment in set {
             words.extend(["--set".to_owned(), quote(assignment)]);
         }
-        words.join(" ")
+        Ok(words.join(" "))
     }
 
     /// Why the review no longer describes what would be applied.
@@ -472,9 +485,13 @@ impl Reader<'_> {
     }
 }
 
+const HIDDEN_VALUE: &str = "‹非表示";
+
 fn hide_assignment(assignment: &str) -> String {
     match assignment.split_once('=') {
-        Some((name, _)) if crate::object::is_sensitive_name(name) => format!("{name}=‹非表示›"),
+        Some((name, _)) if crate::object::is_sensitive_name(name) => {
+            format!("{name}={HIDDEN_VALUE}›")
+        }
         _ => crate::object::hide_text(assignment),
     }
 }
