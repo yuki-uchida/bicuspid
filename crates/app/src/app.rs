@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use cutover_core::{
-    collect::Reader,
+    collect::{Reader, changed_input},
     config::{self, Config, Environment},
     exec::Tools,
     recording::Recorder,
@@ -391,10 +391,15 @@ impl Workspace {
     }
 
     fn read(&mut self, id: u64, cx: &mut Context<Self>) {
+        // The operator may still run a command that no longer fits its files.
+        let inputs = self
+            .space(id)
+            .and_then(|space| Some(space.reviewed.ready()?.review.inputs.clone()))
+            .unwrap_or_default();
         let asked = self.ask(
             id,
             cx,
-            |tools, environment| {
+            move |tools, environment| {
                 let log = environment
                     .terraform
                     .as_ref()
@@ -405,13 +410,14 @@ impl Workspace {
                 (
                     Reader { tools, environment }.live(),
                     progress.unwrap_or_default(),
+                    changed_input(&inputs),
                 )
             },
-            move |this, (answer, progress), _| {
+            move |this, (answer, progress, changed), _| {
                 let Some(space) = this.space(id) else { return };
                 let failed = progress.outcome == Outcome::Failed
                     && space.progress.outcome == Outcome::Running;
-                let news = space.take(answer);
+                let news = space.take(answer, changed);
                 space.progress = progress;
                 let title = space.title.clone();
                 let failed = failed.then_some("Terraform の適用が途中で失敗しました");

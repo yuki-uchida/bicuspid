@@ -482,3 +482,60 @@ fn a_watch_nobody_ends_does_not_fill_the_disk() {
     assert_eq!(at[index + 1], trouble + SignedDuration::from_secs(2));
     assert_eq!(*at.last().unwrap(), last);
 }
+
+/// The relays went while Cutover was closed. All clients moved in time, and
+/// nobody saw it.
+#[test]
+fn what_happened_in_a_gap_is_not_guessed() {
+    let recording = Recording::parse(MOVED).unwrap();
+    let last = recording.states.len() - 1;
+    let seen = recording
+        .states
+        .iter()
+        .rposition(|state| state.relay_pods("next").count() == 2)
+        .unwrap();
+    let mut watch = Watch::new(recording.states[0].clone(), recording.review.as_ref());
+    for state in &recording.states[1..=seen] {
+        watch.push(state.clone());
+    }
+    let since = watch.last.taken_at;
+    watch.lose(Gap {
+        since,
+        reason: "Cutover が動いていませんでした".into(),
+    });
+    let mut state = recording.states[last].clone();
+    state.taken_at = since + SignedDuration::from_secs(90);
+    let events = watch.push(state).to_vec();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.text.contains("見ていない間に停止")),
+        "{events:?}"
+    );
+    assert!(!events.iter().any(|event| event.text.contains("直前に")));
+    assert_eq!(
+        step(&watch, "next のクライアントが移動").state,
+        StepState::Unknown
+    );
+    assert_eq!(step(&watch, "main に接続").state, StepState::Done);
+    // It ended some time in between.
+    assert_eq!(watch.finished_at, Some(watch.last.taken_at));
+    assert_eq!(watch.finished_since, Some(since));
+}
+
+/// The relays that run are Ready, but they are not those of the review.
+#[test]
+fn the_relays_of_another_change_are_not_counted_for_this_one() {
+    let recording = Recording::parse(MOVED).unwrap();
+    let mut watch = Watch::new(recording.states[0].clone(), recording.review.as_ref());
+    let revision = watch.last.release.revision;
+    watch.push(later(&watch, 2, |state| {
+        applied(state, revision + 1, "x");
+        for pod in &mut state.pods {
+            pod.image = "relay:other".into();
+        }
+    }));
+    let ready = step(&watch, "main が全台 Ready");
+    assert_eq!(ready.state, StepState::Unknown);
+    assert!(ready.detail.contains("比べられません"), "{}", ready.detail);
+}

@@ -281,7 +281,7 @@ impl InputDigest {
         })
     }
 
-    pub(crate) fn is_current(&self) -> bool {
+    fn is_current(&self) -> bool {
         digest(&self.path).is_ok_and(|now| now == self.sha256)
     }
 }
@@ -299,67 +299,116 @@ pub(crate) fn quote(word: &str) -> String {
     }
 }
 
+/// A file, or a folder with everything in it, in the order and the spelling of
+/// `find -L … ! -name .DS_Store | LC_ALL=C sort`.
+fn tree(path: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = vec![path.to_owned()];
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?.path();
+            // Finder writes it whenever somebody looks into a folder.
+            if entry.file_name() != Some(".DS_Store".as_ref()) {
+                found.extend(tree(&entry)?);
+            }
+        }
+    }
+    found.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    Ok(found)
+}
+
 /// The digest of a file, or of every file below a directory with its path.
 fn digest(path: &Path) -> Result<String> {
-    fn add(path: &Path, base: &Path, hash: &mut Sha256) -> Result<()> {
-        if path.is_dir() {
-            let mut entries = std::fs::read_dir(path)?
-                .map(|entry| Ok(entry?.path()))
-                .collect::<Result<Vec<_>>>()?;
-            entries.sort();
-            for entry in entries {
-                add(&entry, base, hash)?;
-            }
-        } else {
-            let content = std::fs::read(path)?;
-            let name = path.strip_prefix(base).unwrap_or(path).to_string_lossy();
-            hash.update((name.len() as u64).to_be_bytes());
-            hash.update(name.as_bytes());
-            hash.update((content.len() as u64).to_be_bytes());
-            hash.update(content);
-        }
-        Ok(())
-    }
     let mut hash = Sha256::new();
-    add(path, path, &mut hash).with_context(|| format!("{} を読めません", path.display()))?;
+    let mut add = |file: &Path| -> Result<()> {
+        let content = std::fs::read(file)?;
+        let name = file.strip_prefix(path).unwrap_or(file).to_string_lossy();
+        hash.update((name.len() as u64).to_be_bytes());
+        hash.update(name.as_bytes());
+        hash.update((content.len() as u64).to_be_bytes());
+        hash.update(content);
+        Ok(())
+    };
+    tree(path)
+        .and_then(|found| {
+            let mut files = found.iter().filter(|path| !path.is_dir());
+            files.try_for_each(|file| add(file))
+        })
+        .with_context(|| format!("{} を読めません", path.display()))?;
     Ok(hex(&hash.finalize()))
 }
 
+/// Which of the inputs is no longer what was reviewed.
+pub fn changed_input(inputs: &[InputDigest]) -> Option<String> {
+    let changed = inputs.iter().find(|input| !input.is_current())?;
+    Some(format!(
+        "確認した後に {} が変わりました",
+        changed.path.display()
+    ))
+}
+
+/// The folders among the inputs, without a slash at the end.
+fn folders(inputs: &[InputDigest]) -> impl Iterator<Item = PathBuf> {
+    let folders = inputs.iter().filter(|input| input.path.is_dir());
+    folders.map(|input| input.path.components().collect())
+}
+
 /// Every file of the inputs as `shasum -c` wants it, so that the command itself
-/// refuses to apply what nobody reviewed.
-/// ponytail: does not notice a file that is added to the chart later; the watch
-/// does, because it compares what Helm applied.
+/// refuses to apply what nobody reviewed. The line of `-` is about the names in
+/// the folders, which `guarded` hands in.
 pub fn checksums(inputs: &[InputDigest]) -> Result<String> {
-    fn add(path: &Path, text: &mut String) -> Result<()> {
-        if path.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                add(&entry?.path(), text)?;
-            }
-            return Ok(());
-        }
-        let hash = hex(&Sha256::digest(std::fs::read(path)?));
-        let path = path.to_str().filter(|path| !path.contains(['\n', '\\']));
-        let path = path.context("ファイル名に使えない文字があります")?;
-        text.push_str(&format!("{hash}  {path}\n"));
-        Ok(())
-    }
     let mut text = String::new();
-    for input in inputs {
-        add(&input.path, &mut text)
+    let mut add = |path: &str, content: &[u8]| {
+        text.push_str(&format!("{}  {path}\n", hex(&Sha256::digest(content))));
+    };
+    let name = |path: &Path| {
+        path.to_str()
+            .filter(|path| !path.contains(['\n', '\\']))
+            .map(str::to_owned)
+            .context("ファイル名に使えない文字があります")
+    };
+    for input in inputs.iter().filter(|input| !input.path.is_dir()) {
+        let content = std::fs::read(&input.path)
             .with_context(|| format!("{} を読めません", input.path.display()))?;
+        add(&name(&input.path)?, &content);
+    }
+    let mut names = Vec::new();
+    for folder in folders(inputs) {
+        let found = tree(&folder).with_context(|| format!("{} を読めません", folder.display()))?;
+        for path in found {
+            let name = name(&path)?;
+            if !path.is_dir() {
+                add(&name, &std::fs::read(&path)?);
+            }
+            names.push(name + "\n");
+        }
+    }
+    if !names.is_empty() {
+        names.sort();
+        add("-", names.concat().as_bytes());
     }
     Ok(text)
 }
 
-/// `command`, behind a check of the files in `sums`.
-pub fn guarded(command: &str, sums: &Path) -> String {
+/// `command`, behind a check of the inputs against `sums`.
+pub fn guarded(command: &str, sums: &Path, inputs: &[InputDigest]) -> String {
     let check = if cfg!(target_os = "macos") {
         "shasum -a 256"
     } else {
         "sha256sum"
     };
+    let folders: Vec<_> = folders(inputs)
+        .map(|folder| quote(&folder.to_string_lossy()))
+        .collect();
+    let names = if folders.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "find -L {} ! -name .DS_Store | LC_ALL=C sort | ",
+            folders.join(" ")
+        )
+    };
     format!(
-        "{check} --quiet -c {} && {command}",
+        "{names}{check} --quiet -c {} && {command}",
         quote(&sums.to_string_lossy())
     )
 }

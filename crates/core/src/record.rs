@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::{
     assess::{Finding, Verdict},
-    collect::InputDigest,
+    collect::{InputDigest, changed_input},
     review::Review,
 };
 
@@ -77,7 +77,7 @@ pub fn approve(
     if let Some(reason) = open_point(review, acknowledged, reviewer) {
         return Err(reason);
     }
-    if let Some(reason) = review.changed_inputs().into_iter().next() {
+    if let Some(reason) = changed_input(&review.inputs) {
         return Err(format!("{reason}。確認し直してください"));
     }
     let command = review.command.clone()?;

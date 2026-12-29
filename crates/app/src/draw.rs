@@ -181,7 +181,7 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
     let coming = matches!(relay.state, State::Missing | State::Planned(Fate::Starts));
     let count = match (relay.sessions, relay.state) {
         (_, State::Missing | State::Planned(Fate::Starts)) => None,
-        (Some(count), State::Planned(Fate::Drains | Fate::Restarts)) => {
+        (Some(count @ 1..), State::Planned(Fate::Drains | Fate::Restarts)) => {
             Some(format!("{count} セッションが移動"))
         }
         (Some(count), _) => Some(format!("{count} セッション")),

@@ -176,6 +176,14 @@ fn click(window: WindowHandle<Root>, id: impl Into<ElementId>, cx: &mut TestAppC
     .unwrap();
 }
 
+fn shows(window: WindowHandle<Root>, id: &'static str, cx: &mut TestAppContext) -> bool {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
 async fn appears(window: WindowHandle<Root>, id: impl Into<ElementId>, cx: &mut TestAppContext) {
     let id = id.into();
     cx.wait_for(window.into(), SOON, move |window, _| {
@@ -353,9 +361,24 @@ async fn an_unfinished_watch_is_not_dropped_unasked(cx: &mut TestAppContext) {
             .as_ref()
             .unwrap()
             .command;
-        assert!(command.starts_with("shasum ") || command.starts_with("sha256sum "));
+        assert!(command.starts_with("find -L ") && command.contains(" --quiet -c "));
         space.follow.as_ref().unwrap().folder.clone()
     });
+
+    // The command stops being good when a file changes, and is good again after.
+    let stale = |text: &str, cx: &mut TestAppContext| {
+        std::fs::write(desk.path("next.yaml"), text).unwrap();
+        click(window, "refresh", cx);
+        cx.run_until_parked();
+        with_space(&workspace, cx, |space| {
+            space.reviewed.ready().unwrap().stale.clone()
+        })
+    };
+    let told = stale("# after\nmore: true\n", cx).unwrap();
+    assert!(told.contains("next.yaml が変わりました"), "{told}");
+    assert!(!shows(window, "go-live", cx));
+    assert_eq!(stale("# after\n", cx), None);
+    assert!(shows(window, "go-live", cx));
 
     // A second review, before anything was applied. A folder is named by the second.
     std::thread::sleep(Duration::from_millis(1100));
@@ -367,6 +390,8 @@ async fn an_unfinished_watch_is_not_dropped_unasked(cx: &mut TestAppContext) {
     with_space(&workspace, cx, |space| {
         let reviewed = space.reviewed.ready().unwrap();
         assert!(reviewed.record.is_none() && reviewed.replaces);
+        // The page of the first change still speaks of the first one.
+        assert!(space.watched.is_some());
         assert_eq!(space.follow.as_ref().unwrap().folder, first);
     });
     click(window, "approve", cx);

@@ -67,15 +67,6 @@ impl Review {
             .filter(|finding| finding.level == level)
             .count()
     }
-
-    /// The inputs that are no longer what was reviewed.
-    pub fn changed_inputs(&self) -> Vec<String> {
-        self.inputs
-            .iter()
-            .filter(|input| !input.is_current())
-            .map(|input| format!("確認した後に {} が変わりました", input.path.display()))
-            .collect()
-    }
 }
 
 /// What to do now. `usual` is for a change that may be applied.

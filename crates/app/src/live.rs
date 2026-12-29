@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cutover_core::{
     map::Map,
-    phase::Phase,
     review::Tool,
     tf::progress::{Outcome, Progress},
     watch::{Event, Sample, Step, StepState, Watch},
@@ -34,9 +33,8 @@ impl Workspace {
         };
         let steps = watch.steps();
         let way_back = space
-            .reviewed
-            .ready()
-            .and_then(|reviewed| reviewed.review.way_back)
+            .watched
+            .and_then(|watched| watched.way_back)
             .map(|way_back| muted(format!("戻すとき: {way_back}"), cx));
         let progress = space.progress();
         let mut events: Vec<&Event> = watch
@@ -51,9 +49,8 @@ impl Workspace {
                 .and_then(|environment| environment.terraform.as_ref()?.log.as_ref())
                 .is_some()
             && space
-                .reviewed
-                .ready()
-                .is_some_and(|reviewed| reviewed.review.tool == Tool::Terraform);
+                .watched
+                .is_some_and(|watched| watched.tool == Tool::Terraform);
         events.sort_by_key(|event| event.at);
         v_flex()
             .w_full()
@@ -215,34 +212,35 @@ pub fn unfinished(id: u64, cx: &mut Context<Workspace>) -> Div {
 fn finished(space: &Space, at: Timestamp, watch: &Watch, steps: &[Step], cx: &App) -> Div {
     let still = watch.is_finished();
     let fine = still && steps.iter().all(|step| step.state == StepState::Done);
-    let at = clock(at);
+    let at = match watch.finished_since {
+        Some(since) => format!("{}〜{} の間", clock(since), clock(at)),
+        None => format!("{} ", clock(at)),
+    };
     let (icon, color, title) = if fine {
         (
             IconName::CircleCheck,
             cx.theme().success,
-            format!("確認した変更が、{at} に、確認したとおりに終わりました"),
+            format!("確認した変更が、{at}に、確認したとおりに終わりました"),
         )
     } else if still {
         (
             IconName::TriangleAlert,
             cx.theme().warning,
-            format!("変更は {at} に終わりましたが、下の「進み具合」に確かめることが残っています"),
+            format!("変更は {at}に終わりましたが、下の「進み具合」に確かめることが残っています"),
         )
     } else {
         (
             IconName::CircleX,
             cx.theme().danger,
             format!(
-                "変更は {at} に終わりましたが、その後でリレーの状態が変わりました。「進み具合」と「できごと」を確かめてください"
+                "変更は {at}に終わりましたが、その後でリレーの状態が変わりました。「進み具合」と「できごと」を確かめてください"
             ),
         )
     };
-    let phase = space
-        .reviewed
-        .ready()
-        .and_then(|reviewed| Some(reviewed.saved.release()?.assess().phase));
-    // Only the first half of a cutover leads to something else.
-    let next = phase.filter(|phase| fine && matches!(phase, Phase::Prepare { .. }));
+    let next = space
+        .watched
+        .and_then(|watched| watched.next)
+        .filter(|_| fine);
     h_flex()
         .w_full()
         .items_start()
@@ -264,7 +262,7 @@ fn finished(space: &Space, at: Timestamp, watch: &Watch, steps: &[Step], cx: &Ap
                         cx,
                     )
                 }))
-                .children(next.map(|phase| muted(format!("次: {}", phase.next_step()), cx))),
+                .children(next.map(|next| muted(format!("次: {next}"), cx))),
         )
 }
 

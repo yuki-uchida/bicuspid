@@ -261,7 +261,7 @@ impl Workspace {
             .children(reviewed.stale.clone().map(|stale| {
                 Alert::error(
                     "stale",
-                    "下の内容はもう今のクラスタに合いません。確認し直してください。",
+                    "下の内容は、いま適用されるものと合いません。確認し直してください。",
                 )
                 .title(stale)
             }))
@@ -579,6 +579,12 @@ impl Workspace {
                     )
                 });
         };
+        if let Some(stale) = &reviewed.stale {
+            return card(cx).child(heading("適用する")).child(muted(
+                format!("{stale}。渡したコマンドは実行せず、確認し直してください。"),
+                cx,
+            ));
+        }
         card(cx)
             .border_color(theme.primary)
             .child(heading("このコマンドを、いつもの端末で実行してください"))

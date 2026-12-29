@@ -44,6 +44,8 @@ enum Left {
     NeverRan,
     /// The sessions it still had.
     Sessions(u64),
+    /// It went while nobody looked, so its last count says nothing.
+    Unseen,
     Unknown,
 }
 
@@ -199,6 +201,11 @@ fn pods(
                     None,
                     format!("{name} が停止（直前に {left} セッションが残っていた）"),
                 ),
+                Some(Left::Unseen) => add(
+                    EventKind::Progress,
+                    None,
+                    format!("{name} が、見ていない間に停止（セッションが移れたかは不明）"),
+                ),
                 Some(Left::Unknown) => add(
                     EventKind::Problem,
                     None,
@@ -307,6 +314,8 @@ pub struct Watch {
     /// When nothing of the reviewed change was left to wait for. What the
     /// cluster does after that is no longer the change.
     pub finished_at: Option<Timestamp>,
+    /// The last look before that, when nobody looked for a while in between.
+    pub finished_since: Option<Timestamp>,
     /// When the relays were no longer as the change left them, for the first
     /// time.
     pub disturbed_at: Option<Timestamp>,
@@ -348,6 +357,7 @@ impl Watch {
                 .map(|pod| pod.uid.clone())
                 .collect(),
             finished_at: None,
+            finished_since: None,
             disturbed_at: None,
             strangers: BTreeSet::new(),
             served: BTreeSet::new(),
@@ -366,6 +376,7 @@ impl Watch {
         self.applied = false;
         self.arrived = false;
         self.finished_at = None;
+        self.finished_since = None;
         self.disturbed_at = None;
         self.plan = review.map(|review| Plan {
             before: Topology::from_manifests(&review.before),
@@ -420,7 +431,7 @@ impl Watch {
 
     /// Whether Helm applied exactly what was reviewed. `None` when it applied
     /// nothing since, or an older recording does not tell.
-    fn is_as_reviewed(&self) -> Option<bool> {
+    pub fn is_as_reviewed(&self) -> Option<bool> {
         let plan = self.plan.as_ref()?;
         let release = &self.last.release;
         let content = release.content.as_ref()?;
@@ -507,6 +518,11 @@ impl Watch {
                 .entry(pod.uid.clone())
                 .or_insert(self.last.taken_at);
         }
+        let gap = self
+            .gap
+            .take()
+            .map(|gap| (now.taken_at.duration_since(gap.since).as_secs(), gap))
+            .filter(|(secs, _)| *secs >= LONG_GAP_SECS);
         let mut left = BTreeMap::new();
         // A finished Pod can stay around for a moment.
         let runs = |state: &LiveState, uid: &str| {
@@ -534,6 +550,7 @@ impl Watch {
                 // The count of an earlier Pod with its name may still be there.
                 _ if self.never_ready.remove(&gone.uid) => Left::NeverRan,
                 _ if early => Left::Sessions(0),
+                _ if gap.is_some() => Left::Unseen,
                 Some(count) => Left::Sessions(count),
                 None => Left::Unknown,
             };
@@ -541,24 +558,21 @@ impl Watch {
             *total = match fate {
                 Left::NeverRan => *total,
                 Left::Sessions(count) => total.map(|total| total + count),
-                Left::Unknown => None,
+                Left::Unseen | Left::Unknown => None,
             };
             left.insert(gone.name.clone(), fate);
         }
         let known = self.events.len();
-        if let Some(gap) = self.gap.take() {
-            let secs = now.taken_at.duration_since(gap.since).as_secs();
-            if secs >= LONG_GAP_SECS {
-                self.gaps.push((gap.since, now.taken_at));
-                self.events.push(Event {
-                    at: gap.since,
-                    kind: EventKind::Problem,
-                    text: format!(
-                        "ここから {secs} 秒間は見ていません（{}）",
-                        in_short(gap.reason.lines().next().unwrap_or_default())
-                    ),
-                });
-            }
+        if let Some((secs, gap)) = &gap {
+            self.gaps.push((gap.since, now.taken_at));
+            self.events.push(Event {
+                at: gap.since,
+                kind: EventKind::Problem,
+                text: format!(
+                    "ここから {secs} 秒間は見ていません（{}）",
+                    in_short(gap.reason.lines().next().unwrap_or_default())
+                ),
+            });
         }
         self.events.extend(events(&self.last, &now, &left));
         if self.samples.len() == MAX_SAMPLES {
@@ -569,7 +583,11 @@ impl Watch {
         self.note_stranger();
         self.note_counts();
         self.note_baseline();
+        let was_finished = self.finished_at.is_some();
         self.note_end();
+        if !was_finished && self.finished_at.is_some() {
+            self.finished_since = gap.map(|(_, gap)| gap.since);
+        }
         &self.events[known..]
     }
 
@@ -632,6 +650,15 @@ impl Watch {
                 .filter(|pod| !pod.terminating)
                 .find_map(|pod| Some(format!("{}: {}", pod.name, in_short(pod.problem.as_ref()?))));
             let done = ready >= group.replicas as usize;
+            // The relays there now are those of another change.
+            if self.is_as_reviewed() == Some(false) && !applied && !done {
+                add(
+                    format!("{} が全台 Ready", group.name),
+                    StepState::Unknown,
+                    "いまのリレーは、確認した変更のものではないので比べられません".to_owned(),
+                );
+                continue;
+            }
             add(
                 format!("{} が全台 Ready", group.name),
                 match (done, &problem) {
@@ -672,7 +699,8 @@ impl Watch {
                     ),
                     _ => (
                         StepState::Unknown,
-                        "停止しましたが、移れたかどうかは分かりません".to_owned(),
+                        "停止しましたが、移れたかどうかは分かりません。接続先のセッション数で確かめます"
+                            .to_owned(),
                     ),
                 }
             };

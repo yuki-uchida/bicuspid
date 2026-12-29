@@ -12,9 +12,10 @@ use cutover_core::{
     doctor::Check,
     live::LiveState,
     map::Map,
+    phase::Phase,
     record::{Acknowledged, Record},
     recording::{self, Recorder, Recording},
-    review::Review,
+    review::{Review, Tool},
     tf::{
         self, Resource,
         progress::{Outcome, Progress},
@@ -105,10 +106,37 @@ pub struct Space {
     pub progress: Progress,
     pub checks: Load<Vec<Check>>,
     pub follow: Option<Follow>,
+    /// The change `watch` is about, whatever is reviewed next.
+    pub watched: Option<Watched>,
     /// The folder of a change whose watch ended with Cutover.
     pub unfinished: Option<PathBuf>,
     /// Terraform logs from before that are about something else.
     opened_at: Timestamp,
+}
+
+/// What the review said about how the change goes on.
+#[derive(Clone, Copy)]
+pub struct Watched {
+    pub tool: Tool,
+    pub way_back: Option<&'static str>,
+    /// Only the first half of a cutover leads to something else.
+    pub next: Option<&'static str>,
+}
+
+impl Watched {
+    fn of(reviewed: &Reviewed) -> Self {
+        let phase = reviewed
+            .saved
+            .release()
+            .map(|snapshot| snapshot.assess().phase);
+        Self {
+            tool: reviewed.review.tool,
+            way_back: reviewed.review.way_back,
+            next: phase
+                .filter(|phase| matches!(phase, Phase::Prepare { .. }))
+                .map(|phase| phase.next_step()),
+        }
+    }
 }
 
 /// A change that is being applied and recorded.
@@ -242,6 +270,7 @@ impl Space {
             progress: Progress::default(),
             checks: Load::Idle,
             follow: None,
+            watched: None,
             unfinished: None,
             opened_at: Timestamp::now(),
         }
@@ -288,7 +317,7 @@ impl Space {
                 space.production = snapshot.production;
                 space.detail = snapshot.title.clone();
                 space.infra = Load::Ready(snapshot.plan.resources.clone());
-                space.reviewed = Load::Ready(Reviewed::new(Saved::Plan(snapshot)));
+                space.show(Reviewed::new(Saved::Plan(snapshot)));
                 return Ok(space);
             }
         };
@@ -313,11 +342,17 @@ impl Space {
                 marks: Vec::new(),
             })),
         );
-        space.reviewed = review.map_or(Load::Idle, |review| {
-            Load::Ready(Reviewed::new(Saved::Release(review)))
-        });
+        if let Some(review) = review {
+            space.show(Reviewed::new(Saved::Release(review)));
+        }
         space.seek(0);
         space
+    }
+
+    /// A review from a file, which is also what the watch is about.
+    fn show(&mut self, reviewed: Box<Reviewed>) {
+        self.watched = Some(Watched::of(&reviewed));
+        self.reviewed = Load::Ready(reviewed);
     }
 
     pub fn environment(&self) -> Option<&Environment> {
@@ -357,7 +392,12 @@ impl Space {
     }
 
     /// Takes the answer of the cluster, and tells what nobody should miss.
-    pub fn take(&mut self, answer: Result<LiveState>) -> Option<&'static str> {
+    /// `changed` is about the inputs of the review on 変更.
+    pub fn take(
+        &mut self,
+        answer: Result<LiveState>,
+        changed: Option<String>,
+    ) -> Option<&'static str> {
         self.reading = None;
         self.read_at = Some(Instant::now());
         let state = match answer {
@@ -389,13 +429,30 @@ impl Space {
         {
             self.lose(gap);
         }
-        if let Load::Ready(reviewed) = &mut self.reviewed
-            && let Some(snapshot) = reviewed.saved.release()
-            // Once it is handed out, a new revision is the change itself.
-            && reviewed.record.is_none()
-        {
-            reviewed.stale = snapshot.outdated(&state);
-        }
+        let news = self.look(state);
+        self.note_stale(changed);
+        news
+    }
+
+    fn note_stale(&mut self, changed: Option<String>) {
+        let (Load::Ready(reviewed), Some(watch)) = (&mut self.reviewed, &self.watch) else {
+            return;
+        };
+        let outdated = reviewed
+            .saved
+            .release()
+            .and_then(|snapshot| snapshot.outdated(&watch.last));
+        reviewed.stale = match (&reviewed.record, outdated) {
+            (None, outdated) => outdated.or(changed),
+            // Once it is handed out, a new revision is the change itself,
+            // unless somebody else was faster.
+            (Some(_), Some(_)) => (watch.is_as_reviewed() == Some(false))
+                .then(|| "確認した変更と違うものが適用されました".to_owned()),
+            (Some(_), None) => changed,
+        };
+    }
+
+    fn look(&mut self, state: LiveState) -> Option<&'static str> {
         match &mut self.watch {
             Some(watch) => {
                 let (ended, was) = (watch.finished_at, watch.is_finished());
@@ -461,7 +518,7 @@ impl Space {
         } = resumed;
         self.watch = Some(watch);
         self.follow = Some(follow);
-        self.reviewed = Load::Ready(Reviewed::new(saved));
+        self.show(Reviewed::new(saved));
         self.unfinished = None;
         self.lost = None;
         self.read_at = None;
@@ -574,6 +631,7 @@ impl Space {
                     watch.expect(reviewed.saved.release());
                     follow.write(|recorder| recorder.add(&watch.last, true));
                 }
+                self.watched = Some(Watched::of(reviewed));
                 reviewed.refused = None;
                 reviewed.record = Some(record);
                 self.stop_following("次の変更を見守り始めたので、ここで終わっています");
@@ -685,7 +743,7 @@ impl Follow {
         settings::create_private_folder(&folder)?;
         let file = folder.join("確認した入力.sha256");
         settings::write_private(&file, sums)?;
-        record.command = collect::guarded(&record.command, &file);
+        record.command = collect::guarded(&record.command, &file, &record.inputs);
         settings::write_private(
             &folder.join("確認の記録.md"),
             &cutover_core::report::markdown(&reviewed.review, Some(record)),

@@ -23,6 +23,10 @@ impl Desk {
         let dir = tempfile::Builder::new().prefix("a desk").tempdir().unwrap();
         std::fs::create_dir(dir.path().join("chart")).unwrap();
         std::fs::write(dir.path().join("chart/Chart.yaml"), "name: x").unwrap();
+        // These two sort differently as text and as paths.
+        std::fs::create_dir(dir.path().join("chart/a")).unwrap();
+        std::fs::write(dir.path().join("chart/a/b.yaml"), "a: 1").unwrap();
+        std::fs::write(dir.path().join("chart/a.yaml"), "a: 1").unwrap();
         std::fs::write(dir.path().join("values.yaml"), "a: 1").unwrap();
         Self(dir)
     }
@@ -120,15 +124,24 @@ fn the_command_refuses_a_file_that_changed_since() {
     std::fs::write(&sums, checksums(&inputs).unwrap()).unwrap();
     let run = || {
         let output = std::process::Command::new("/bin/sh")
-            .args(["-c", &guarded("echo applied", &sums)])
+            .args(["-c", &guarded("echo applied", &sums, &inputs)])
             .output()
             .unwrap();
         String::from_utf8(output.stdout).unwrap()
     };
     assert_eq!(run(), "applied\n");
+    // Somebody only looked at the chart.
+    std::fs::write(desk.path("chart/.DS_Store"), "x").unwrap();
+    assert_eq!(run(), "applied\n");
     std::fs::write(desk.path("values.yaml"), "a: 2").unwrap();
     let said = run();
     assert!(said.contains("values.yaml: FAILED") && !said.contains("applied"));
+    std::fs::write(desk.path("values.yaml"), "a: 1").unwrap();
+    assert_eq!(run(), "applied\n");
+    // A pull can add a file and change none.
+    std::fs::write(desk.path("chart/new.yaml"), "a: 1").unwrap();
+    let said = run();
+    assert!(said.contains("FAILED") && !said.contains("applied"));
 }
 
 /// The plan would also apply what this review does not show.
