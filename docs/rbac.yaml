@@ -1,0 +1,68 @@
+# Cutover を使う人に渡す、読み取りだけの権限。
+# namespace と subjects を自分たちのものに書き換えて、クラスタの管理者が適用します。
+# 適用（helm upgrade）に必要な権限は含みません。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cutover-viewer
+  namespace: moqt
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, persistentvolumeclaims]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [statefulsets, deployments]
+    verbs: [get, list]
+  # Helm はリリースの記録を Secret に置きます。Kubernetes には「この Secret だけ list」が
+  # ないため、namespace の Secret をすべて読める権限になります。
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list]
+---
+# sessions = "redis-exec" を使う場合だけ。Pod の中でコマンドを実行できる強い権限です。
+# 渡せないときは外してください。セッション数が「未確認」になるほかは、そのまま使えます。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cutover-sessions
+  namespace: moqt
+rules:
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+---
+# ノードの空きを確かめます。外すと「未確認」になります。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cutover-nodes
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cutover-viewer
+  namespace: moqt
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-viewer}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: relay-operators@example.com}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cutover-sessions
+  namespace: moqt
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-sessions}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: relay-operators@example.com}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cutover-nodes
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cutover-nodes}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: relay-operators@example.com}

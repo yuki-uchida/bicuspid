@@ -143,17 +143,22 @@ impl Query<'_> {
                 &"json",
                 &API_TIMEOUT,
             ]),
-            Self::CanI { verb, resource } => add(&[
-                &"auth",
-                &"can-i",
-                verb,
-                resource,
-                &"--context",
-                &target.context,
-                &"--namespace",
-                &target.namespace,
-                &API_TIMEOUT,
-            ]),
+            Self::CanI { verb, resource } => {
+                // `pods/exec` alone would mean a Pod with the name exec.
+                let (resource, subresource) = resource.split_once('/').unwrap_or((resource, ""));
+                add(&[
+                    &"auth",
+                    &"can-i",
+                    verb,
+                    &resource,
+                    &format!("--subresource={subresource}"),
+                    &"--context",
+                    &target.context,
+                    &"--namespace",
+                    &target.namespace,
+                    &API_TIMEOUT,
+                ]);
+            }
             Self::RelayRegistry { pod } => add(&[
                 &"exec",
                 pod,
