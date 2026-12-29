@@ -1,1 +1,1 @@
-relay: {groups: {next: {replicas: 3, image: {tag: 2222222222222222222222222222222222222222}, publicHost: relay-$(POD_INDEX).example.com:443}}}
+relay: {groups: {next: {replicas: 3, image: {tag: "2222222222222222222222222222222222222222"}, publicHost: relay-$(POD_INDEX).example.com:443}}}

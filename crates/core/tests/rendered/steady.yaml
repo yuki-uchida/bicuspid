@@ -98,7 +98,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: moq-wasm-0.1.0
 data:
-  types.json: "{\"recorder\":{\"args\":[\"bot\",\"--recorder-url\",\"http://moqt-recorder:8097\",\"--relay\",\"https://relay.example.com\",\"--store\",\"gs://bucket/recordings\",\"--output-dir\",\"/tmp/recordings\"],\"grace_seconds\":300,\"launcher\":{\"job\":{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-recorder-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"recorder\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"recorder\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1.1111111111111112e+39\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"2Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-bot-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}},\"kind\":\"kubernetes\"},\"max_running\":4,\"max_seconds\":7200,\"options\":{\"composite\":[true,false],\"format\":[\"mp4\",\"moq\"],\"layout\":[\"combined\",\"per-track\"],\"transcribe\":[\"cohere-transcribe-2\"],\"transcribe_language\":[\"ja\",\"en\"]}},\"voice-agent\":{\"args\":[\"--relay-url\",\"https://relay.example.com\"],\"grace_seconds\":30,\"launcher\":{\"job\":{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-voice-agent-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"voice-agent\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":4500,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"voice-agent\"}},\"spec\":{\"activeDeadlineSeconds\":4500,\"containers\":[{\"image\":\"ghcr.io/example/voice-agent:1.0\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\"}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-bot-voice-agent\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}},\"kind\":\"kubernetes\"},\"max_running\":4,\"max_seconds\":3600}}"
+  types.json: "{\"recorder\":{\"args\":[\"bot\",\"--recorder-url\",\"http://moqt-recorder:8097\",\"--relay\",\"https://relay.example.com\",\"--store\",\"gs://bucket/recordings\",\"--output-dir\",\"/tmp/recordings\"],\"grace_seconds\":300,\"launcher\":{\"job\":{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-recorder-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"recorder\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"recorder\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"2Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-bot-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}},\"kind\":\"kubernetes\"},\"max_running\":4,\"max_seconds\":7200,\"options\":{\"composite\":[true,false],\"format\":[\"mp4\",\"moq\"],\"layout\":[\"combined\",\"per-track\"],\"transcribe\":[\"cohere-transcribe-2\"],\"transcribe_language\":[\"ja\",\"en\"]}},\"voice-agent\":{\"args\":[\"--relay-url\",\"https://relay.example.com\"],\"grace_seconds\":30,\"launcher\":{\"job\":{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-voice-agent-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"voice-agent\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":4500,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"voice-agent\"}},\"spec\":{\"activeDeadlineSeconds\":4500,\"containers\":[{\"image\":\"ghcr.io/example/voice-agent:1.0\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\"}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-bot-voice-agent\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}},\"kind\":\"kubernetes\"},\"max_running\":4,\"max_seconds\":3600}}"
 
 ---
 # Source: moq-wasm/templates/recorder.yaml
@@ -111,8 +111,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: moq-wasm-0.1.0
 data:
-  composite-job.json: "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-composite-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"composite\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":22500,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"composite\"}},\"spec\":{\"activeDeadlineSeconds\":22500,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1.1111111111111112e+39\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"4\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"8Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}}"
-  transcribe-job.json: "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-transcribe-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"transcribe\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"transcribe\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1.1111111111111112e+39\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"1Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}}"
+  composite-job.json: "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-composite-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"composite\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":22500,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"composite\"}},\"spec\":{\"activeDeadlineSeconds\":22500,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"4\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"8Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}}"
+  transcribe-job.json: "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-transcribe-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"transcribe\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"transcribe\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"1Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}}"
 
 ---
 # Source: moq-wasm/templates/bot-dispatcher.yaml
@@ -483,7 +483,7 @@ spec:
         app.kubernetes.io/name: bot-dispatcher
       annotations:
         # The bot types are read once at startup.
-        checksum/types: 59e2c8546beed16d315f0c118f406b940d41c7a8172aa320b97a259fe63d0ecb
+        checksum/types: e5a0bafc6acdc455d60e16f86c0c30cd1cfbf25025724d3678c8575876e9d45e
     spec:
       serviceAccountName: moqt-bot-dispatcher
       # The image runs as uid 65532, which must be able to write the volume.
@@ -491,7 +491,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: bot-dispatcher
-          image: ghcr.io/nttcom/moq-wasm/bot-dispatcher:1.1111111111111112e+39
+          image: ghcr.io/nttcom/moq-wasm/bot-dispatcher:1111111111111111111111111111111111111111
           imagePullPolicy: IfNotPresent
           env:
             - name: PORT
@@ -567,7 +567,7 @@ spec:
       serviceAccountName: moqt-ingest-gateway
       containers:
         - name: ingest-gateway
-          image: ghcr.io/nttcom/moq-wasm/ingest-gateway:1.1111111111111112e+39
+          image: ghcr.io/nttcom/moq-wasm/ingest-gateway:1111111111111111111111111111111111111111
           imagePullPolicy: IfNotPresent
           args:
             - listen
@@ -645,7 +645,7 @@ spec:
         app.kubernetes.io/name: recorder
       annotations:
         # The Job manifests are read once at startup.
-        checksum/jobs: 5f6889b4015b411f4d868a1d5cd8302e172b29a7707d2b0c6dbafd7400a5f07a
+        checksum/jobs: db80bce7fdbef674db9d6a65ee74f2d2fb13c27c7f9f9ab4ddd9c64de4f49bad
     spec:
       serviceAccountName: moqt-recorder
       # A finish under way starts up to three Jobs, 10 s each at most, before
@@ -653,7 +653,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: recorder
-          image: ghcr.io/nttcom/moq-wasm/recorder:1.1111111111111112e+39
+          image: ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111
           imagePullPolicy: IfNotPresent
           args:
             - serve
@@ -765,7 +765,7 @@ spec:
       serviceAccountName: moqt-vts
       containers:
         - name: vts
-          image: ghcr.io/nttcom/moq-wasm/vts:1.1111111111111112e+39
+          image: ghcr.io/nttcom/moq-wasm/vts:1111111111111111111111111111111111111111
           imagePullPolicy: IfNotPresent
           env:
             - name: VTS_PORT
@@ -838,7 +838,7 @@ spec:
                   app.kubernetes.io/name: relay
       containers:
         - name: relay
-          image: ghcr.io/nttcom/moq-wasm/relay:1.1111111111111112e+39
+          image: ghcr.io/nttcom/moq-wasm/relay:1111111111111111111111111111111111111111
           imagePullPolicy: IfNotPresent
           env:
             - name: POD_NAME

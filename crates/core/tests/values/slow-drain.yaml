@@ -1,1 +1,1 @@
-relay: {env: {RELAY_DRAIN_TIMEOUT_SECS: 60}, groups: {next: {replicas: 3, image: {tag: 2222222222222222222222222222222222222222}, publicHost: relay-next-$(POD_INDEX).example.com:443}}}
+relay: {env: {RELAY_DRAIN_TIMEOUT_SECS: 60}, groups: {next: {replicas: 3, image: {tag: "2222222222222222222222222222222222222222"}, publicHost: relay-next-$(POD_INDEX).example.com:443}}}

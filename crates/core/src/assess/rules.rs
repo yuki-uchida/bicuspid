@@ -11,7 +11,7 @@ use crate::{
     live::{Fetched, LiveState},
     object::ObjectId,
     phase::Phase,
-    relay::{RelayGroup, Topology, host_of},
+    relay::{RelayGroup, Topology, host_of, image_tag},
 };
 
 const README_UPDATE: &str = "moq-wasm chart README「Updating the relays without downtime」";
@@ -50,6 +50,7 @@ const RULES: &[(&str, Rule)] = &[
     ("capacity", capacity),
     ("stop-time", stop_time),
     ("image", image),
+    ("image-name", image_name),
     ("sessions", sessions),
     ("services", services),
 ];
@@ -940,6 +941,48 @@ fn image(context: &Context, report: &mut Report) {
             }
         }
     }
+}
+
+fn image_name(context: &Context, report: &mut Report) {
+    let allowed = |image: &str| {
+        !image.is_empty()
+            && image
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._:/@-".contains(c))
+            && image_tag(image).starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut wrong = Vec::new();
+    for (id, object) in context.input.after.iter() {
+        let pod = [
+            "/spec/template/spec",
+            "/spec/jobTemplate/spec/template/spec",
+        ]
+        .iter()
+        .find_map(|path| object.pointer(path));
+        let Some(pod) = pod else { continue };
+        for container in ["initContainers", "containers"]
+            .iter()
+            .filter_map(|list| pod[list].as_array())
+            .flatten()
+        {
+            let image = container["image"].as_str().unwrap_or_default();
+            if !allowed(image) {
+                wrong.push(format!("{id}: {image}"));
+            }
+        }
+    }
+    if wrong.is_empty() {
+        return;
+    }
+    report
+        .add(
+            Level::Stop,
+            "イメージの名前が正しくありません",
+            "Pod は InvalidImageName になり、起動しません。",
+            "values の tag を引用符で囲みます（例: tag: \"1234567\"）。数字だけのタグや 12e4567 のようなタグは、囲まないと数値として読まれ、別の文字に変わります。",
+        )
+        .because(wrong)
+        .documented_in(KUBERNETES);
 }
 
 fn sessions(context: &Context, report: &mut Report) {

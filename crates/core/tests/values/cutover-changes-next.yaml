@@ -1,1 +1,1 @@
-relay: {replicas: 0, service: {shared: {group: next}}, groups: {next: {replicas: 3, image: {tag: 3333333333333333333333333333333333333333}, publicHost: relay-next-$(POD_INDEX).example.com:443}}}
+relay: {replicas: 0, service: {shared: {group: next}}, groups: {next: {replicas: 3, image: {tag: "3333333333333333333333333333333333333333"}, publicHost: relay-next-$(POD_INDEX).example.com:443}}}

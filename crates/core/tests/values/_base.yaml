@@ -1,5 +1,5 @@
 # A production-like release: three relays behind a shared address, all services on.
-image: {tag: 1111111111111111111111111111111111111111}
+image: {tag: "1111111111111111111111111111111111111111"}
 relayUrl: https://relay.example.com
 relay:
   replicas: 3

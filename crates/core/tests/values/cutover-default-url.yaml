@@ -1,1 +1,1 @@
-{relayUrl: "", relay: {replicas: 0, service: {shared: {group: next}}, groups: {next: {replicas: 3, image: {tag: 2222222222222222222222222222222222222222}, publicHost: relay-next-$(POD_INDEX).example.com:443}}}}
+{relayUrl: "", relay: {replicas: 0, service: {shared: {group: next}}, groups: {next: {replicas: 3, image: {tag: "2222222222222222222222222222222222222222"}, publicHost: relay-next-$(POD_INDEX).example.com:443}}}}

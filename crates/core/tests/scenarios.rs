@@ -450,6 +450,11 @@ fn smaller_findings() {
         Level::Caution,
     );
     expect(
+        &judge("steady", "prepared-numeric-tag"),
+        "image-name",
+        Level::Stop,
+    );
+    expect(
         &judge("steady", "self-signed"),
         "certificate",
         Level::Caution,
