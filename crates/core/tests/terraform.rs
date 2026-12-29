@@ -664,6 +664,8 @@ fn a_new_rule_or_route_may_cut_what_runs() {
 #[test]
 fn a_new_kind_of_resource_is_not_harmless_by_itself() {
     for kind in [
+        // It can run a DELETE.
+        "google_bigquery_job",
         "google_org_policy_policy",
         "google_compute_project_metadata",
         "google_secret_manager_secret_version",

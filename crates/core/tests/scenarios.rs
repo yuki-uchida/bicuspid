@@ -492,13 +492,7 @@ fn an_update_the_api_server_refuses_is_stopped() {
         "\"serviceName\":\"moqt-relays\"",
     );
     assert_ne!(text, renamed);
-    let assessment = assess(&Input {
-        before: &manifests("steady"),
-        after: &serde_json::from_str(&renamed).unwrap(),
-        live: &Fetched::Known(healthy("steady", 3)),
-        endpoints: &BTreeMap::new(),
-        secrets: &secrets(),
-    });
+    let assessment = judge_edited(&renamed);
     expect(&assessment, "rejected-update", Level::Stop);
 }
 
@@ -595,6 +589,30 @@ fn the_addresses_clients_use_do_not_move() {
     );
 }
 
+/// `steady` against manifests the chart of today does not make.
+fn judge_edited(after: &str) -> Assessment {
+    assess(&Input {
+        before: &manifests("steady"),
+        after: &serde_json::from_str(after).unwrap(),
+        live: &Fetched::Known(healthy("steady", 3)),
+        endpoints: &BTreeMap::new(),
+        secrets: &secrets(),
+    })
+}
+
+#[test]
+fn a_chart_that_drops_the_affinity_or_a_selector_is_stopped() {
+    let steady = json!(manifests("steady")).to_string();
+    let without = steady.replace("\"ClientIP\"", "\"None\"");
+    expect(&judge_edited(&without), "affinity", Level::Stop);
+    let elsewhere = steady.replace(
+        "\"statefulset.kubernetes.io/pod-name\":\"moqt-relay-0\"",
+        "\"statefulset.kubernetes.io/pod-name\":\"moqt-relay-9\"",
+    );
+    assert_ne!(steady, elsewhere);
+    expect(&judge_edited(&elsewhere), "addresses", Level::Stop);
+}
+
 #[test]
 fn what_no_rule_looks_at_is_unknown() {
     let assessment = judge("steady", "no-l4-annotation");
@@ -604,13 +622,7 @@ fn what_no_rule_looks_at_is_unknown() {
     let mut after: Vec<serde_json::Value> =
         serde_json::from_value(json!(manifests("steady"))).unwrap();
     after.push(json!({"kind": "NetworkPolicy", "metadata": {"name": "deny"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}));
-    let assessment = assess(&Input {
-        before: &manifests("steady"),
-        after: &serde_json::from_value(json!(after)).unwrap(),
-        live: &Fetched::Known(healthy("steady", 3)),
-        endpoints: &BTreeMap::new(),
-        secrets: &secrets(),
-    });
+    let assessment = judge_edited(&json!(after).to_string());
     expect(&assessment, "unexplained", Level::Unknown);
 }
 

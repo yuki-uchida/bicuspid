@@ -345,10 +345,14 @@ fn addresses(context: &Context, report: &mut Report) {
                     // Writing down the address it already has moves nothing.
                     let kept = field.path == "spec.loadBalancerIP"
                         && field.after.as_ref().is_some_and(|ip| known.contains(ip));
-                    !kept
-                        && ["spec.loadBalancerIP", "spec.ports", "spec.type"]
-                            .iter()
-                            .any(|prefix| field.path.starts_with(prefix))
+                    // `affinity`, and the rules about the phase, say what these do.
+                    let elsewhere = shared == Some(name)
+                        && (field.path == "spec.sessionAffinity"
+                            || field.path == "spec.selector.moq-wasm.io/relay-group");
+                    field.path.starts_with("spec.")
+                        && is_explained("Service", &field.path)
+                        && !kept
+                        && !elsewhere
                 })
                 .map(|field| evidence(&change.id.to_string(), field))
                 .collect();
@@ -863,7 +867,20 @@ fn affinity(context: &Context, report: &mut Report) {
         .live()
         .and_then(|live| live.objects.get("Service", &before.service))
         .map(|service| service["spec"]["sessionAffinity"] == "ClientIP");
-    if live.unwrap_or(before.client_ip_affinity) || !after.client_ip_affinity {
+    let now = live.unwrap_or(before.client_ip_affinity);
+    if now && !after.client_ip_affinity {
+        report
+            .add(
+                Level::Stop,
+                "共有アドレスの sessionAffinity がなくなります",
+                "GKE のロードバランサーは UDP の接続を追わなくなり、つながっているセッションのパケットが、そのセッションを持たないリレーへ流れます。",
+                "sessionAffinity: ClientIP を付けるバージョンのチャートを使います。",
+            )
+            .because(["sessionAffinity: ClientIP → None".to_owned()])
+            .documented_in("moq-wasm chart の templates/relay.yaml");
+        return;
+    }
+    if now || !after.client_ip_affinity {
         return;
     }
     let evidence = ["sessionAffinity: None → ClientIP".to_owned()];

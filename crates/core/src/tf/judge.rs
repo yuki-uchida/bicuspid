@@ -1466,13 +1466,13 @@ const RUNS: &[&str] = &[
 /// up as the latest.
 fn is_apart(kind: &str) -> bool {
     kind.ends_with("_iam_member")
-        || kind.starts_with("google_bigquery_")
         || kind.starts_with("google_monitoring_")
-        || kind.starts_with("google_logging_")
         || DATA.contains(&kind) && kind != "google_secret_manager_secret_version"
         || matches!(
             kind,
-            "google_compute_address"
+            "google_bigquery_dataset_access"
+                | "google_bigquery_routine"
+                | "google_compute_address"
                 | "google_compute_backend_service"
                 | "google_compute_firewall"
                 | "google_compute_forwarding_rule"
@@ -1486,6 +1486,8 @@ fn is_apart(kind: &str) -> bool {
                 | "google_compute_subnetwork"
                 | "google_dns_managed_zone"
                 | "google_dns_record_set"
+                | "google_logging_metric"
+                | "google_logging_project_sink"
                 | "google_project_service"
                 | "google_service_account"
                 | "google_sql_user"
