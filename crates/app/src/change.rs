@@ -1,0 +1,610 @@
+//! 変更: what Helm or Terraform is about to do, and whether it may.
+
+use cutover_core::{
+    assess::{Finding, Level},
+    diff::{Action, Effect},
+    record::open_point,
+    review::{Review, Row},
+};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    alert::Alert,
+    button::*,
+    checkbox::Checkbox,
+    clipboard::Clipboard,
+    h_flex,
+    input::Input,
+    spinner::Spinner,
+    tab::{Tab, TabBar},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::{
+    app::{Page, Workspace},
+    draw::{
+        card, chip, clock, heading, level_color, level_icon, mono, muted, relay_map, show_path,
+        verdict_look,
+    },
+    space::{Kind, Load, Reviewed, Space},
+};
+
+impl Workspace {
+    pub fn change_page(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .w_full()
+            .gap_4()
+            .children(space.environment().map(|_| self.draft(space, cx)))
+            .child(match &space.reviewed {
+                Load::Idle if space.playback().is_some() => {
+                    muted("この記録には変更の確認が入っていません。", cx).into_any_element()
+                }
+                Load::Idle => muted(
+                    "確認を始めると、クラスタの現在とこの変更を比べ、何が起きるか・止めるべきかを示します。クラスタには何も書き込みません。",
+                    cx,
+                )
+                .into_any_element(),
+                Load::Busy => h_flex()
+                    .gap_2()
+                    .child(Spinner::new().small())
+                    .child(muted("現在の状態を読み、変更後と比べています", cx))
+                    .into_any_element(),
+                Load::Failed(reason) => {
+                    Alert::error("review-failed", reason.clone()).title("確認できませんでした。何も分かっていないので、適用しないでください").into_any_element()
+                }
+                Load::Ready(reviewed) => self.result(space, reviewed, cx),
+            })
+            .into_any_element()
+    }
+
+    fn draft(&self, space: &Space, cx: &mut Context<Self>) -> Div {
+        let id = space.id;
+        let draft = &space.draft;
+        let environment = space.environment();
+        let terraform = environment.and_then(|environment| environment.terraform.as_ref());
+        let file = |path: &std::path::Path| mono(show_path(path), cx).min_w_0();
+        let inputs = match draft.kind {
+            Kind::Upgrade => v_flex()
+                .gap_1()
+                .children(environment.map(|environment| {
+                    h_flex()
+                        .gap_2()
+                        .child(muted("チャート", cx).w(px(64.)).flex_shrink_0())
+                        .child(file(&environment.chart))
+                }))
+                .children(draft.values.iter().enumerate().map(|(index, path)| {
+                    h_flex()
+                        .gap_2()
+                        .child(muted("values", cx).w(px(64.)).flex_shrink_0())
+                        .child(file(path))
+                        .child(
+                            Button::new(("drop-values", index))
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .tooltip("外す")
+                                .accessibility_label("この values を外す")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.edit(id, cx, |draft| {
+                                        draft.values.remove(index);
+                                    });
+                                })),
+                        )
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("add-values")
+                                .xsmall()
+                                .icon(IconName::Plus)
+                                .label("values を追加")
+                                .tooltip("後に追加したものが優先されます")
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.pick_values(id, cx)),
+                                ),
+                        )
+                        .when(
+                            environment
+                                .is_some_and(|environment| environment.values != draft.values),
+                            |row| {
+                                row.child(
+                                    Button::new("reset-values")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Undo2)
+                                        .label("設定に戻す")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.reset_draft(id, cx)
+                                        })),
+                                )
+                            },
+                        ),
+                ),
+            Kind::Release | Kind::Plan => h_flex()
+                .gap_2()
+                .child(muted("plan", cx).w(px(64.)).flex_shrink_0())
+                .child(
+                    match draft
+                        .plan
+                        .as_ref()
+                        .or_else(|| terraform.and_then(|terraform| terraform.plan.as_ref()))
+                    {
+                        Some(plan) => file(plan),
+                        None => muted("terraform plan -out で作ったファイルを選んでください", cx),
+                    },
+                )
+                .child(
+                    Button::new("pick-plan")
+                        .xsmall()
+                        .icon(IconName::Folder)
+                        .label("選ぶ")
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_plan(id, cx))),
+                ),
+        };
+        card(cx)
+            .children(terraform.map(|_| {
+                TabBar::new("kind")
+                    .segmented()
+                    .children(Kind::ALL.map(|kind| Tab::new().label(kind.label())))
+                    .selected_index(
+                        Kind::ALL
+                            .iter()
+                            .position(|kind| *kind == draft.kind)
+                            .unwrap_or(0),
+                    )
+                    .on_click(cx.listener(move |this, index: &usize, _, cx| {
+                        let kind = Kind::ALL[*index];
+                        this.edit(id, cx, |draft| draft.kind = kind);
+                    }))
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_end()
+                    .justify_between()
+                    .gap_4()
+                    .child(inputs.min_w_0())
+                    .child(
+                        Button::new("review")
+                            .primary()
+                            .label(if space.reviewed.ready().is_some() {
+                                "確認し直す"
+                            } else {
+                                "変更を確認する"
+                            })
+                            .loading(space.reviewed.is_busy() || self.tools.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| this.review(id, cx))),
+                    ),
+            )
+    }
+
+    fn result(&self, space: &Space, reviewed: &Reviewed, cx: &mut Context<Self>) -> AnyElement {
+        let review = &reviewed.review;
+        let (icon, color) = verdict_look(review.verdict, cx);
+        let id = space.id;
+        let banner = h_flex()
+            .w_full()
+            .items_start()
+            .gap_4()
+            .p_4()
+            .rounded_lg()
+            .bg(color.opacity(0.12))
+            .child(Icon::new(icon).large().text_color(color))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_semibold()
+                            .child(review.verdict.label()),
+                    )
+                    .child(div().font_medium().child(review.headline.clone()))
+                    .child(div().text_sm().child(review.summary.clone()))
+                    .child(muted(review.next.clone(), cx))
+                    .children(
+                        review
+                            .way_back
+                            .map(|way_back| muted(format!("戻すとき: {way_back}"), cx)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_shrink_0()
+                    .items_end()
+                    .gap_1()
+                    .children(
+                        Level::ALL
+                            .into_iter()
+                            .filter(|level| review.count(*level) > 0)
+                            .map(|level| {
+                                chip(
+                                    format!("{} {} 件", level.label(), review.count(level)),
+                                    level_color(level, cx),
+                                )
+                            }),
+                    )
+                    .child(muted(format!("{} に確認", clock(review.taken_at)), cx)),
+            );
+        let maps = reviewed.maps.as_ref().map(|(now, planned)| {
+            let side = |title: &'static str, body: AnyElement| {
+                card(cx)
+                    .flex_1()
+                    .min_w(px(420.))
+                    .child(heading(title))
+                    .child(body)
+            };
+            h_flex()
+                .w_full()
+                .items_start()
+                .flex_wrap()
+                .gap_4()
+                .child(side(
+                    "いま",
+                    match now {
+                        Some(now) => relay_map(now, None, cx).into_any_element(),
+                        None => muted("現在の状態を読めていません", cx).into_any_element(),
+                    },
+                ))
+                .child(side(
+                    "適用すると",
+                    relay_map(planned, now.as_ref(), cx).into_any_element(),
+                ))
+        });
+        v_flex()
+            .w_full()
+            .gap_4()
+            .children(reviewed.stale.clone().map(|stale| {
+                Alert::error(
+                    "stale",
+                    "下の内容はもう今のクラスタに合いません。確認し直してください。",
+                )
+                .title(stale)
+            }))
+            .child(banner)
+            .children(maps)
+            .when(!review.findings.is_empty(), |page| {
+                page.child(heading(format!(
+                    "知っておくこと（{} 件）",
+                    review.findings.len()
+                )))
+                .children(
+                    review
+                        .findings
+                        .iter()
+                        .enumerate()
+                        .map(|(index, finding)| self.finding(id, index, finding, reviewed, cx)),
+                )
+            })
+            .child(self.passed(review, cx))
+            .child(self.changes(review, cx))
+            .child(self.gate(space, reviewed, cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("save-report")
+                            .small()
+                            .icon(IconName::FileText)
+                            .label("レポートを保存")
+                            .tooltip("名前を .html にすると HTML、それ以外は Markdown")
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_report(id, cx))),
+                    )
+                    .child(
+                        Button::new("save-review")
+                            .small()
+                            .icon(IconName::File)
+                            .label("確認ファイルを保存")
+                            .tooltip("ほかの人がクラスタにつながずに同じ画面を開けます")
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_review(id, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn finding(
+        &self,
+        space: u64,
+        index: usize,
+        finding: &Finding,
+        reviewed: &Reviewed,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let color = level_color(finding.level, cx);
+        let accepted = reviewed.acknowledged.contains(finding);
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(if finding.level == Level::Stop {
+                color
+            } else {
+                theme.border
+            })
+            .child(
+                Icon::new(level_icon(finding.level))
+                    .text_color(color)
+                    .mt_0p5(),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(chip(finding.level.label(), color))
+                            .child(div().font_medium().child(finding.title.clone())),
+                    )
+                    .child(div().text_sm().child(finding.impact.clone()))
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .text_sm()
+                            .child(muted("対応", cx).flex_shrink_0())
+                            .child(div().min_w_0().child(finding.action.clone())),
+                    )
+                    .when(!finding.evidence.is_empty(), |body| {
+                        body.child(v_flex().pt_1().gap_0p5().children(
+                            finding.evidence.iter().map(|line| {
+                                mono(line.clone(), cx).text_color(theme.muted_foreground)
+                            }),
+                        ))
+                    })
+                    .children(
+                        finding
+                            .source
+                            .map(|source| muted(format!("出典 {source}"), cx).text_xs()),
+                    ),
+            )
+            .when(finding.level.needs_ack(), |row| {
+                row.child(
+                    Checkbox::new(("accept", index))
+                        .label("理解しました")
+                        .disabled(reviewed.record.is_some())
+                        .checked(accepted)
+                        .on_change(
+                            cx.listener(move |this, _: &bool, _, cx| this.accept(space, index, cx)),
+                        ),
+                )
+            })
+    }
+
+    fn passed(&self, review: &Review, cx: &mut Context<Self>) -> Div {
+        let open = self.passed_open;
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                h_flex().child(
+                    Button::new("passed")
+                        .small()
+                        .ghost()
+                        .icon(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .label(format!("問題がなかった確認（{} 件）", review.passed.len()))
+                        .aria_expanded(open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.passed_open = !this.passed_open;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(open, |list| {
+                list.children(review.passed.iter().map(|check| {
+                    h_flex()
+                        .pl_4()
+                        .gap_2()
+                        .text_sm()
+                        .child(
+                            Icon::new(IconName::Check)
+                                .small()
+                                .text_color(cx.theme().success),
+                        )
+                        .child(check.title.clone())
+                }))
+            })
+    }
+
+    fn changes(&self, review: &Review, cx: &mut Context<Self>) -> Div {
+        card(cx)
+            .child(heading(format!(
+                "変わるもの（{} 件）",
+                review.changes.len()
+            )))
+            .when(review.changes.is_empty(), |card| {
+                card.child(muted("差分はありません", cx))
+            })
+            .child(
+                v_flex().w_full().children(
+                    review
+                        .changes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| self.change_row(index, row, cx)),
+                ),
+            )
+    }
+
+    fn change_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let open = self.open_rows.contains(&index);
+        let color = match row.action {
+            Action::Create => theme.success,
+            Action::Update => theme.info,
+            Action::Delete | Action::Replace => theme.danger,
+        };
+        v_flex()
+            .w_full()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .py_1p5()
+                    .text_sm()
+                    .child(
+                        Button::new(("row", index))
+                            .xsmall()
+                            .ghost()
+                            .icon(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .accessibility_label(format!("{} の差分", row.target))
+                            .aria_expanded(open)
+                            .disabled(row.fields.is_empty())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.open_rows.remove(&index) {
+                                    this.open_rows.insert(index);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(chip(row.action.label(), color).w(px(84.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(row.target.clone()),
+                    )
+                    .child(match row.effect {
+                        Effect::Unexplained => {
+                            chip(row.effect.label(), theme.magenta).into_any_element()
+                        }
+                        effect => muted(effect.label(), cx).flex_shrink_0().into_any_element(),
+                    }),
+            )
+            .when(open, |all| {
+                all.child(
+                    v_flex()
+                        .w_full()
+                        .pl_10()
+                        .pb_3()
+                        .gap_2()
+                        .children(row.fields.iter().map(|field| {
+                            let value =
+                                |mark: &'static str, value: &Option<String>, color: Hsla| {
+                                    value.as_ref().map(|value| {
+                                        h_flex()
+                                            .items_start()
+                                            .gap_2()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(color.opacity(0.1))
+                                            .child(mono(mark, cx))
+                                            .child(mono(value.clone(), cx).min_w_0())
+                                    })
+                                };
+                            v_flex()
+                                .w_full()
+                                .gap_0p5()
+                                .child(
+                                    mono(field.path.clone(), cx).text_color(theme.muted_foreground),
+                                )
+                                .children(value("−", &field.before, theme.danger))
+                                .children(value("+", &field.after, theme.success))
+                        })),
+                )
+            })
+    }
+
+    /// The command stays out of sight until a person has accepted every point.
+    fn gate(&self, space: &Space, reviewed: &Reviewed, cx: &mut Context<Self>) -> Div {
+        let id = space.id;
+        let theme = cx.theme();
+        if space.playback().is_some() {
+            return card(cx).child(muted(
+                "保存した確認を見ています。適用するコマンドは、環境を選んで確認し直すと出せます。",
+                cx,
+            ));
+        }
+        let Some(record) = &reviewed.record else {
+            let open = reviewed.stale.clone().or_else(|| {
+                open_point(
+                    &reviewed.review,
+                    &reviewed.acknowledged,
+                    &self.reviewer.read(cx).value(),
+                )
+            });
+            return card(cx)
+                .child(heading("適用する"))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            div().w(px(240.)).child(
+                                Input::new(&self.reviewer)
+                                    .id("reviewer")
+                                    .aria_label("確認した人"),
+                            ),
+                        )
+                        .child(
+                            Button::new("approve")
+                                .primary()
+                                .label("記録して、適用コマンドを出す")
+                                .disabled(open.is_some())
+                                .on_click(cx.listener(move |this, _, _, cx| this.approve(id, cx))),
+                        )
+                        .children(open.map(|reason| muted(reason, cx))),
+                )
+                .children(
+                    reviewed
+                        .refused
+                        .clone()
+                        .map(|reason| Alert::error("refused", reason)),
+                );
+        };
+        card(cx)
+            .border_color(theme.primary)
+            .child(heading("このコマンドを、いつもの端末で実行してください"))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_3()
+                    .p_3()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .child(mono(record.command.clone(), cx).flex_1().min_w_0())
+                    .child(Clipboard::new("copy-command").value(record.command.clone()).accessibility_label("コマンドをコピー")),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_4()
+                    .child(muted(
+                        format!(
+                            "Cutover は適用しません。{} が {} に確認し、{} 件を理解したと記録しました。",
+                            record.reviewer,
+                            clock(record.reviewed_at),
+                            record.acknowledged.len()
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        Button::new("go-live")
+                            .icon(IconName::Eye)
+                            .label("ライブで見守る")
+                            .on_click(cx.listener(|this, _, _, cx| this.turn_to(Page::Live, cx))),
+                    ),
+            )
+    }
+}
