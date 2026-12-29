@@ -189,7 +189,10 @@ impl Phase {
             | Self::Scale { .. } => {
                 "適用したら「ライブ」で、セッションの移動と Ready を見届けます。"
             }
-            Self::Standby { .. } | Self::Untouched => "適用したら「ライブ」で Ready を確認します。",
+            Self::Standby { .. } => {
+                "適用したら「ライブ」で、待機側のリレーが確認したとおりになったことを見ます。"
+            }
+            Self::Untouched => "適用したら「ライブ」で Ready を確認します。",
         }
     }
 

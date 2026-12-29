@@ -45,6 +45,8 @@ pub enum Role {
     /// New clients arrive here.
     Serving,
     Standby,
+    /// Would be on standby, but no relay of it is Ready.
+    Down,
     Stopped,
 }
 
@@ -53,6 +55,7 @@ impl Role {
         match self {
             Self::Serving => "現用",
             Self::Standby => "待機",
+            Self::Down => "起動前",
             Self::Stopped => "停止",
         }
     }
@@ -146,7 +149,7 @@ impl Map {
                         tag: image_tag(&pod.image).to_owned(),
                         node: pod.node.clone(),
                         addresses: live.own_addresses(&pod.name),
-                        sessions: live.sessions_of(&pod.name),
+                        sessions: live.sessions_of(pod),
                         problem: pod.problem.clone(),
                     })
                     .collect();
@@ -165,9 +168,13 @@ impl Map {
                 }
                 // Not by name alone: relay-10 comes after relay-9.
                 relays.sort_by(|a, b| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
+                let is_up = relays.iter().any(|relay| relay.state == State::Ready);
                 Group {
                     name: group.name.clone(),
-                    role: role(group, &serving),
+                    role: match role(group, &serving) {
+                        Role::Standby if !is_up => Role::Down,
+                        role => role,
+                    },
                     tag: group.tag().to_owned(),
                     sessions: live.group_sessions(&group.name),
                     relays,
@@ -217,7 +224,7 @@ impl Map {
                                 .filter(|_| fate.fate == Fate::Keeps || stops)
                                 .and_then(|pod| pod.node.clone()),
                             addresses: None,
-                            sessions: live.and_then(|live| live.sessions_of(&fate.pod)),
+                            sessions: live.zip(pod).and_then(|(live, pod)| live.sessions_of(pod)),
                             problem: None,
                         }
                     })
@@ -273,13 +280,28 @@ impl Map {
                 .collect()
         };
         let (serving, standby) = (names(Role::Serving), names(Role::Standby));
+        let is_up = self
+            .groups
+            .iter()
+            .filter(|group| group.role == Role::Serving)
+            .flat_map(|group| &group.relays)
+            .any(|relay| relay.state == State::Ready);
         let mut text = if serving.is_empty() {
             "新しい接続を受けるリレーがありません。".to_owned()
-        } else {
+        } else if is_up {
             format!("新しい接続は {} が受けています。", serving.join("・"))
+        } else {
+            format!(
+                "新しい接続は {} に向かいますが、受けられるリレーがありません。",
+                serving.join("・")
+            )
         };
         if !standby.is_empty() {
             text += &format!("{} は待機中です。", standby.join("・"));
+        }
+        let down = names(Role::Down);
+        if !down.is_empty() {
+            text += &format!("{} は、まだ起動していません。", down.join("・"));
         }
         let leaving = self
             .groups

@@ -40,6 +40,9 @@ fn healthy(name: &str, spare: usize) -> LiveState {
                 problem: None,
                 uid: pod.clone(),
                 finished: false,
+                created_at: None,
+                ready_at: None,
+                stopping_at: None,
             });
             sessions.insert(
                 pod.clone(),
@@ -95,6 +98,7 @@ fn healthy(name: &str, spare: usize) -> LiveState {
             status: "deployed".into(),
             updated: None,
             description: None,
+            content: None,
         },
         objects: serde_json::from_value(json!(list)).unwrap(),
         pods,

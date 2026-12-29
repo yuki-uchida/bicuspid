@@ -13,10 +13,13 @@ use cutover_core::{
     live::LiveState,
     map::Map,
     record::{Acknowledged, Record},
-    recording::{Recorder, Recording},
+    recording::{self, Recorder, Recording},
     review::Review,
-    tf::{self, Resource, progress::Progress},
-    watch::Watch,
+    tf::{
+        self, Resource,
+        progress::{Outcome, Progress},
+    },
+    watch::{Gap, Watch},
 };
 use jiff::Timestamp;
 
@@ -58,12 +61,29 @@ pub enum Source {
 
 /// A recording, or a saved review, which is a recording of one moment.
 pub struct Playback {
-    pub states: Vec<LiveState>,
+    pub recording: Recording,
     /// The state on screen.
     pub at: usize,
     pub playing: bool,
-    pub is_cut_short: bool,
-    review: Option<collect::Snapshot>,
+    /// The watch at every `STRIDE`th state seen so far, so that a step back
+    /// does not start all over.
+    marks: Vec<Watch>,
+}
+
+const STRIDE: usize = 50;
+
+impl Playback {
+    pub fn length(&self) -> usize {
+        self.recording.states.len()
+    }
+
+    /// Moves `watch` on to the state `at`, which follows the one it is at.
+    fn show(&mut self, watch: &mut Watch, at: usize) {
+        self.recording.show(watch, at);
+        if at == self.marks.len() * STRIDE {
+            self.marks.push(watch.clone());
+        }
+    }
 }
 
 pub struct Space {
@@ -85,6 +105,10 @@ pub struct Space {
     pub progress: Progress,
     pub checks: Load<Vec<Check>>,
     pub follow: Option<Follow>,
+    /// The folder of a change whose watch ended with Cutover.
+    pub unfinished: Option<PathBuf>,
+    /// Terraform logs from before that are about something else.
+    opened_at: Timestamp,
 }
 
 /// A change that is being applied and recorded.
@@ -167,6 +191,8 @@ pub struct Reviewed {
     pub refused: Option<String>,
     /// Why this no longer describes what would be applied.
     pub stale: Option<String>,
+    /// The operator knows that this ends the watch of another change.
+    pub replaces: bool,
 }
 
 impl Reviewed {
@@ -181,6 +207,7 @@ impl Reviewed {
             record: None,
             refused: None,
             stale: None,
+            replaces: false,
         })
     }
 }
@@ -215,6 +242,8 @@ impl Space {
             progress: Progress::default(),
             checks: Load::Idle,
             follow: None,
+            unfinished: None,
+            opened_at: Timestamp::now(),
         }
     }
 
@@ -236,7 +265,8 @@ impl Space {
             anyhow::Ok(Recording {
                 review: Some(snapshot),
                 states,
-                is_cut_short: false,
+                gaps: Default::default(),
+                ended: Some(String::new()),
             })
         });
         let recording = match recording {
@@ -251,7 +281,8 @@ impl Space {
                     Recording {
                         review: None,
                         states,
-                        is_cut_short: false,
+                        gaps: Default::default(),
+                        ended: Some(String::new()),
                     },
                 );
                 space.production = snapshot.production;
@@ -265,7 +296,7 @@ impl Space {
     }
 
     fn replay(id: u64, title: String, recording: Recording) -> Self {
-        let review = recording.review;
+        let review = recording.review.clone();
         let mut space = Self::new(
             id,
             title,
@@ -276,11 +307,10 @@ impl Space {
                 .as_ref()
                 .is_some_and(|review| review.place.production),
             Source::File(Box::new(Playback {
-                states: recording.states,
+                recording,
                 at: 0,
                 playing: false,
-                is_cut_short: recording.is_cut_short,
-                review: review.clone(),
+                marks: Vec::new(),
             })),
         );
         space.reviewed = review.map_or(Load::Idle, |review| {
@@ -324,7 +354,20 @@ impl Space {
         let state = match answer {
             Ok(state) => state,
             Err(error) => {
-                self.lost = Some(format!("{error:#}"));
+                let reason = format!("{error:#}");
+                if self.lost.is_none()
+                    && let Some(watch) = &mut self.watch
+                {
+                    let gap = Gap {
+                        since: watch.last.taken_at,
+                        reason: reason.clone(),
+                    };
+                    if let Some(follow) = &mut self.follow {
+                        follow.write(|recorder| recorder.lose(&gap));
+                    }
+                    watch.lose(gap);
+                }
+                self.lost = Some(reason);
                 return None;
             }
         };
@@ -341,7 +384,7 @@ impl Space {
                 let (ended, was) = (watch.finished_at, watch.is_finished());
                 let eventful = !watch.push(state).is_empty();
                 if let Some(follow) = &mut self.follow {
-                    follow.add(&watch.last, eventful);
+                    follow.write(|recorder| recorder.add(&watch.last, eventful));
                 }
                 match (ended, watch.finished_at) {
                     (None, Some(_)) => {
@@ -354,21 +397,67 @@ impl Space {
                 }
             }
             None => {
-                self.watch = Some(Watch::new(state, None));
+                // The cluster could not be read before the change was approved.
+                let review = self
+                    .follow
+                    .as_mut()
+                    .and(self.reviewed.ready())
+                    .and_then(|reviewed| reviewed.saved.release());
+                let watch = Watch::new(state, review);
+                if let Some(follow) = &mut self.follow {
+                    follow.write(|recorder| recorder.add(&watch.last, true));
+                }
+                self.watch = Some(watch);
                 None
             }
         }
     }
 
-    /// What Terraform reports. While a change is followed, the log of an
-    /// earlier apply says nothing about it.
+    /// Whether the change that is being watched still has something to come.
+    fn is_under_way(&self) -> bool {
+        let is_finished = match &self.watch {
+            Some(watch) if watch.has_review() => watch.is_finished(),
+            _ => self
+                .progress()
+                .is_some_and(|progress| progress.outcome == Outcome::Done),
+        };
+        self.follow.is_some() && !is_finished
+    }
+
+    pub fn stop_following(&mut self, reason: &str) {
+        if let Some(Follow {
+            tape: Tape::Running(recorder),
+            ..
+        }) = self.follow.take()
+        {
+            // What was seen is on the disk already.
+            recorder.finish(reason).ok();
+        }
+    }
+
+    /// Goes on with the watch that ended with Cutover.
+    pub fn resume(&mut self, resumed: Resumed) {
+        let Resumed {
+            follow,
+            watch,
+            saved,
+        } = resumed;
+        self.watch = Some(watch);
+        self.follow = Some(follow);
+        self.reviewed = Load::Ready(Reviewed::new(saved));
+        self.unfinished = None;
+        self.lost = None;
+        self.read_at = None;
+    }
+
+    /// What Terraform reports. The log of an apply from before the change, or
+    /// from before Cutover was opened, says nothing about now.
     pub fn progress(&self) -> Option<&Progress> {
-        let since = self.follow.as_ref().map(|follow| follow.since);
-        Some(&self.progress).filter(|progress| {
-            progress
-                .last_at
-                .is_some_and(|at| since.is_none_or(|since| at >= since))
-        })
+        let since = self
+            .follow
+            .as_ref()
+            .map_or(self.opened_at, |follow| follow.since);
+        Some(&self.progress).filter(|progress| progress.last_at.is_some_and(|at| at >= since))
     }
 
     /// Shows the state `at` of a recording, with everything before it.
@@ -376,13 +465,21 @@ impl Space {
         let Source::File(playback) = &mut self.source else {
             return;
         };
-        let mut states = playback.states.iter().take(at + 1).cloned();
-        let Some(first) = states.next() else { return };
-        let mut watch = Watch::new(first, playback.review.as_ref());
-        for state in states {
-            watch.push(state);
+        let recording = &playback.recording;
+        let Some(first) = recording.states.first() else {
+            return;
+        };
+        if playback.marks.is_empty() {
+            let watch = Watch::new(first.clone(), recording.review.as_ref());
+            playback.marks.push(watch);
         }
-        playback.at = at.min(playback.states.len() - 1);
+        let at = at.min(playback.length() - 1);
+        let mark = (at / STRIDE).min(playback.marks.len() - 1);
+        let mut watch = playback.marks[mark].clone();
+        for at in mark * STRIDE + 1..=at {
+            playback.show(&mut watch, at);
+        }
+        playback.at = at;
         self.watch = Some(watch);
     }
 
@@ -397,7 +494,7 @@ impl Space {
             return;
         };
         playback.playing = !playback.playing;
-        if playback.playing && playback.at + 1 == playback.states.len() {
+        if playback.playing && playback.at + 1 == playback.length() {
             self.seek(0);
         }
     }
@@ -410,10 +507,11 @@ impl Space {
         if !playback.playing {
             return false;
         }
-        match (playback.states.get(playback.at + 1), &mut self.watch) {
-            (Some(state), Some(watch)) => {
-                watch.push(state.clone());
-                playback.at += 1;
+        let next = playback.at + 1;
+        match &mut self.watch {
+            Some(watch) if next < playback.length() => {
+                playback.show(watch, next);
+                playback.at = next;
             }
             _ => playback.playing = false,
         }
@@ -422,6 +520,7 @@ impl Space {
 
     /// Hands out the command, and records what happens from now on.
     pub fn approve(&mut self, reviewer: &str, records: &Path) {
+        let under_way = self.is_under_way();
         let Load::Ready(reviewed) = &mut self.reviewed else {
             return;
         };
@@ -429,7 +528,9 @@ impl Space {
             reviewed.refused = Some(format!("{stale}。確認し直してください"));
             return;
         }
-        let record =
+        // Before `approve` compares them with what was reviewed.
+        let sums = collect::checksums(&reviewed.review.inputs);
+        let mut record =
             match cutover_core::record::approve(&reviewed.review, &reviewed.acknowledged, reviewer)
             {
                 Ok(record) => record,
@@ -443,18 +544,24 @@ impl Space {
             record
                 .reviewed_at
                 .to_zoned_datetime(jiff::tz::TimeZone::system())
-                .strftime("%Y%m%d-%H%M%S"),
+                .strftime(STAMP),
             reviewed.review.environment.replace(['/', '\\'], "-"),
         ));
-        match Follow::begin(folder, reviewed, &record) {
+        if under_way && !reviewed.replaces {
+            reviewed.replaces = true;
+            return;
+        }
+        match sums.and_then(|sums| Follow::begin(folder, reviewed, &mut record, &sums)) {
             Ok(mut follow) => {
                 if let Some(watch) = &mut self.watch {
                     watch.expect(reviewed.saved.release());
-                    follow.add(&watch.last, true);
+                    follow.write(|recorder| recorder.add(&watch.last, true));
                 }
                 reviewed.refused = None;
                 reviewed.record = Some(record);
+                self.stop_following("次の変更を見守り始めたので、ここで終わっています");
                 self.follow = Some(follow);
+                self.unfinished = None;
             }
             // Without a record nobody can tell later who accepted what.
             Err(error) => {
@@ -490,16 +597,85 @@ impl Draft {
     }
 }
 
+const REVIEW: &str = "確認.json";
+
+/// The folder of a change: when it was approved, and for which environment.
+const STAMP: &str = "%Y%m%d-%H%M%S";
+
+fn approved_at(folder: &Path) -> Option<(Timestamp, &str)> {
+    let name = folder.file_name()?.to_str()?;
+    let (stamp, environment) = name.split_at_checked(15)?;
+    let at = jiff::civil::DateTime::strptime(STAMP, stamp).ok()?;
+    let at = at.to_zoned_datetime(jiff::tz::TimeZone::system()).ok()?;
+    Some((at.timestamp(), environment.strip_prefix('-')?))
+}
+
+/// The last change of this environment, when its watch ended with Cutover.
+pub fn unfinished(records: &Path, environment: &str) -> Option<PathBuf> {
+    let environment = environment.replace(['/', '\\'], "-");
+    records
+        .read_dir()
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|folder| approved_at(folder).is_some_and(|(_, of)| of == environment))
+        .max()
+        .filter(|folder| recording::is_unfinished(folder))
+}
+
+/// A watch that ended with Cutover, up to the last look on the disk.
+pub struct Resumed {
+    follow: Follow,
+    watch: Watch,
+    saved: Saved,
+}
+
+impl Resumed {
+    pub fn open(folder: PathBuf) -> Result<Self> {
+        let (since, _) = approved_at(&folder).context("記録のフォルダではありません")?;
+        let (mut recorder, recording) = Recorder::resume(&folder)?;
+        let saved = match recording.review.clone() {
+            Some(review) => Saved::Release(review),
+            None => Saved::Plan(tf::Snapshot::parse(&std::fs::read_to_string(
+                folder.join(REVIEW),
+            )?)?),
+        };
+        let mut watch = recording.watch().context("記録が空です")?;
+        let gap = Gap {
+            since: watch.last.taken_at,
+            reason: "Cutover が動いていませんでした".to_owned(),
+        };
+        recorder.lose(&gap)?;
+        watch.lose(gap);
+        Ok(Self {
+            follow: Follow {
+                since,
+                folder,
+                tape: Tape::Running(recorder),
+            },
+            watch,
+            saved,
+        })
+    }
+}
+
 impl Follow {
-    fn begin(folder: PathBuf, reviewed: &Reviewed, record: &Record) -> Result<Self> {
+    fn begin(
+        folder: PathBuf,
+        reviewed: &Reviewed,
+        record: &mut Record,
+        sums: &str,
+    ) -> Result<Self> {
         settings::create_private_folder(&folder)?;
+        let file = folder.join("確認した入力.sha256");
+        settings::write_private(&file, sums)?;
+        record.command = collect::guarded(&record.command, &file);
         settings::write_private(
             &folder.join("確認の記録.md"),
             &cutover_core::report::markdown(&reviewed.review, Some(record)),
         )?;
-        settings::write_private(&folder.join("確認.json"), &reviewed.saved.json()?)?;
+        settings::write_private(&folder.join(REVIEW), &reviewed.saved.json()?)?;
         let recorder =
-            Recorder::create(&folder.join("適用中の動き.jsonl"), reviewed.saved.release())?;
+            Recorder::create(&folder.join(recording::FILE_NAME), reviewed.saved.release())?;
         Ok(Self {
             since: record.reviewed_at,
             folder,
@@ -508,9 +684,9 @@ impl Follow {
     }
 
     /// A full disk must not stop the view that the operator needs right now.
-    fn add(&mut self, state: &LiveState, eventful: bool) {
+    fn write(&mut self, write: impl FnOnce(&mut Recorder) -> Result<()>) {
         if let Tape::Running(recorder) = &mut self.tape
-            && let Err(error) = recorder.add(state, eventful)
+            && let Err(error) = write(recorder)
         {
             self.tape = Tape::Broken(format!("{error:#}"));
         }

@@ -12,6 +12,7 @@ use cutover_core::{
     collect::Reader,
     config::{self, Config, Environment},
     exec::Tools,
+    recording::Recorder,
     report,
     tf::progress::{Outcome, Progress},
 };
@@ -35,7 +36,7 @@ use jiff::Timestamp;
 use crate::{
     draw::{clock, muted, show_path, stamp},
     settings::{self, Home, Settings},
-    space::{Draft, Kind, Load, Reviewed, Saved, Space},
+    space::{self, Draft, Kind, Load, Resumed, Reviewed, Saved, Space},
 };
 
 actions!(
@@ -238,7 +239,16 @@ impl Workspace {
                 let at = self.spaces.len();
                 for environment in config.environments {
                     let id = self.id();
-                    self.spaces.push(Space::cluster(id, environment));
+                    let unfinished = space::unfinished(&self.home.records(), &environment.name);
+                    let mut space = Space::cluster(id, environment);
+                    if unfinished.is_some() {
+                        self.messages.push(format!(
+                            "{}: 前の変更の見守りが、途中で終わっています。「ライブ」で続きから見守れます",
+                            space.title
+                        ));
+                    }
+                    space.unfinished = unfinished;
+                    self.spaces.push(space);
                 }
                 // Environments come before files.
                 self.spaces.rotate_left(at);
@@ -294,7 +304,7 @@ impl Workspace {
         match space {
             Ok(space) => {
                 self.page = match space.playback() {
-                    Some(playback) if playback.states.len() > 1 => Page::Live,
+                    Some(playback) if playback.length() > 1 => Page::Live,
                     _ => Page::Change,
                 };
                 self.spaces.push(space);
@@ -567,7 +577,40 @@ impl Workspace {
 
     pub fn stop_following(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(space) = self.space(id) {
-            space.follow = None;
+            space.stop_following("「見守りを終える」が押されました");
+        }
+        cx.notify();
+    }
+
+    /// A long recording takes some seconds to read, so not on this thread.
+    pub fn resume(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(space) = self.space(id) else { return };
+        let Some(folder) = space.unfinished.take() else {
+            return;
+        };
+        self.opening.insert(id, "途中の見守り".to_owned());
+        let resumed = cx.background_spawn(async move { Resumed::open(folder) });
+        cx.spawn(async move |this, cx| {
+            let resumed = resumed.await;
+            this.update(cx, |this, cx| {
+                this.opening.remove(&id);
+                match (resumed, this.space(id)) {
+                    (Ok(resumed), Some(space)) => space.resume(resumed),
+                    (Err(error), _) => this.messages.push(format!("{error:#}")),
+                    (Ok(_), None) => {}
+                }
+                this.tick(cx);
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
+    }
+
+    pub fn close_unfinished(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(folder) = self.space(id).and_then(|space| space.unfinished.take())
+            && let Err(error) = Recorder::close(&folder, "Cutover を終了した後は、見守っていません")
+        {
+            self.messages.push(format!("{error:#}"));
         }
         cx.notify();
     }

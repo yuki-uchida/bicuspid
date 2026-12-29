@@ -1,12 +1,13 @@
 //! ライブ: how the cluster moves, step by step.
 
+use std::collections::BTreeSet;
+
 use cutover_core::{
-    live::LiveState,
     map::Map,
     phase::Phase,
     review::Tool,
     tf::progress::{Outcome, Progress},
-    watch::{Event, Sample, Step, StepState},
+    watch::{Event, Sample, Step, StepState, Watch},
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, alert::Alert, button::*,
@@ -59,6 +60,7 @@ impl Workspace {
             .gap_4()
             .children(self.lost(space, cx))
             .children(space.playback().map(|playback| self.player(space.id, playback, cx)))
+            .children(space.unfinished.as_ref().map(|_| unfinished(space.id, cx)))
             .children(space.follow.as_ref().map(|follow| {
                 let folder = follow.folder.clone();
                 let id = space.id;
@@ -67,7 +69,7 @@ impl Workspace {
                     .gap_3()
                     .child(muted(
                         match &follow.tape {
-                            Tape::Running(_) => "動きを記録しています。「見守りを終える」を押すまで、ほかの画面に移っても続きます。Cutover を終了すると止まります。".to_owned(),
+                            Tape::Running(_) => "動きを記録しています。「見守りを終える」を押すまで、ほかの画面に移っても続きます。Cutover を終了すると止まり、次に開いたときに続きから見守れます。".to_owned(),
                             Tape::Broken(reason) => format!("記録は途中で止まりました。画面の表示は続きます。{reason}"),
                         },
                         cx,
@@ -90,7 +92,7 @@ impl Workspace {
                             ),
                     )
             }))
-            .children(watch.finished_at.map(|at| finished(space, at, watch.is_finished(), &steps, cx)))
+            .children(watch.finished_at.map(|at| finished(space, at, watch, &steps, cx)))
             .child(
                 h_flex()
                     .w_full()
@@ -114,7 +116,7 @@ impl Workspace {
                             .w(px(360.))
                             .flex_shrink_0()
                             .gap_4()
-                            .child(sessions(&watch.samples, &watch.last, cx))
+                            .child(sessions(watch, cx))
                             .child(timeline(&events, watch.last.taken_at, cx)),
                     ),
             )
@@ -122,15 +124,17 @@ impl Workspace {
     }
 
     fn player(&self, id: u64, playback: &Playback, cx: &mut Context<Self>) -> Div {
-        let (at, all) = (playback.at, playback.states.len());
+        let (at, all) = (playback.at, playback.length());
         let ended = at + 1 == all;
-        let cut_short = playback.is_cut_short.then(|| {
+        let reason = playback.recording.ended.as_deref();
+        let cut_short = reason.is_none().then(|| {
             Alert::warning(
                 "cut-short",
-                "記録している途中で Cutover が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。",
+                "記録している途中で Cutover が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。cutover watch を Ctrl+C で止めたときも、こうなります。",
             )
             .title("この記録は、終わりが欠けています")
         });
+        let reason = reason.filter(|reason| ended && !reason.is_empty());
         let buttons = h_flex()
             .gap_3()
             .child(
@@ -164,16 +168,52 @@ impl Workspace {
             .child(muted(format!("記録 {} / {all}", at + 1), cx))
             .children(
                 playback
+                    .recording
                     .states
                     .get(at)
                     .map(|state| muted(format!("{} の状態", clock(state.taken_at)), cx)),
             );
-        v_flex().gap_3().children(cut_short).child(buttons)
+        v_flex()
+            .gap_3()
+            .children(cut_short)
+            .child(buttons)
+            .children(reason.map(|reason| muted(format!("記録はここまでです。{reason}。"), cx)))
     }
 }
 
+/// Cutover was closed while it followed a change.
+fn unfinished(id: u64, cx: &mut Context<Workspace>) -> Div {
+    v_flex()
+        .gap_2()
+        .child(
+            Alert::warning(
+                "unfinished",
+                "Cutover を終了した後の動きは、記録にありません。続きから見守ると、いまの状態と比べて、変更がどこまで進んだかを見られます。",
+            )
+            .title("前の変更の見守りが、途中で終わっています"),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("resume")
+                        .small()
+                        .primary()
+                        .label("続きから見守る")
+                        .on_click(cx.listener(move |this, _, _, cx| this.resume(id, cx))),
+                )
+                .child(
+                    Button::new("close-unfinished")
+                        .small()
+                        .label("見守りを終える")
+                        .on_click(cx.listener(move |this, _, _, cx| this.close_unfinished(id, cx))),
+                ),
+        )
+}
+
 /// The change is over; whether it went well is said in the same breath.
-fn finished(space: &Space, at: Timestamp, still: bool, steps: &[Step], cx: &App) -> Div {
+fn finished(space: &Space, at: Timestamp, watch: &Watch, steps: &[Step], cx: &App) -> Div {
+    let still = watch.is_finished();
     let fine = still && steps.iter().all(|step| step.state == StepState::Done);
     let at = clock(at);
     let (icon, color, title) = if fine {
@@ -215,6 +255,15 @@ fn finished(space: &Space, at: Timestamp, still: bool, steps: &[Step], cx: &App)
             v_flex()
                 .min_w_0()
                 .child(div().font_medium().child(title))
+                .children(watch.disturbed_at.filter(|_| still).map(|at| {
+                    muted(
+                        format!(
+                            "ただし、終わった後の {} にリレーの状態が一度変わり、また元に戻りました。何が起きたかは「できごと」にあります。",
+                            clock(at)
+                        ),
+                        cx,
+                    )
+                }))
                 .children(next.map(|phase| muted(format!("次: {}", phase.next_step()), cx))),
         )
 }
@@ -286,16 +335,38 @@ fn terraform(progress: Option<&Progress>, cx: &App) -> Div {
         .children(steps(&list, cx))
 }
 
-fn sessions(samples: &[Sample], now: &LiveState, cx: &App) -> Div {
-    let names: Vec<String> = {
-        let mut names: Vec<String> = samples
-            .iter()
-            .flat_map(|sample| sample.groups.keys().cloned())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+/// The samples at even steps of time, whatever the time between two looks was.
+/// A count that nobody could read is left out, and never drawn as 0.
+fn points(samples: &[Sample]) -> Vec<Sample> {
+    let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
+        return Vec::new();
     };
+    let all = last.at.duration_since(first.at).as_secs();
+    // ponytail: a spike shorter than a step can be missed on watches over 8 minutes.
+    let step = (all / POINTS as i64 + 1).max(2);
+    let mut seen = samples.iter().peekable();
+    let mut now = first;
+    (0..=all / step)
+        .rev()
+        .map(|index| last.at - jiff::SignedDuration::from_secs(index * step))
+        .map(|at| {
+            while let Some(next) = seen.next_if(|next| next.at <= at) {
+                now = next;
+            }
+            Sample {
+                at,
+                groups: now.groups.clone(),
+            }
+        })
+        .collect()
+}
+
+fn sessions(watch: &Watch, cx: &App) -> Div {
+    let (samples, now) = (&watch.samples, &watch.last);
+    let names: BTreeSet<String> = samples
+        .iter()
+        .flat_map(|sample| sample.groups.keys().cloned())
+        .collect();
     let base = card(cx).child(heading("セッション数の動き"));
     if names.is_empty() {
         return base.child(muted(
@@ -306,18 +377,7 @@ fn sessions(samples: &[Sample], now: &LiveState, cx: &App) -> Div {
             cx,
         ));
     }
-    // ponytail: skips samples instead of averaging them; a spike shorter than a step can be missed on watches over 8 minutes.
-    let step = samples.len().div_ceil(POINTS);
-    let points: Vec<Sample> = samples
-        .iter()
-        .rev()
-        .step_by(step)
-        .filter(|sample| !sample.groups.is_empty())
-        .cloned()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let points = points(samples);
     let most = points
         .iter()
         .flat_map(|point| point.groups.values())
@@ -352,15 +412,37 @@ fn sessions(samples: &[Sample], now: &LiveState, cx: &App) -> Div {
         |chart, name| {
             let (key, color) = (name.clone(), hue(name, cx));
             chart
-                .y(move |point: &Sample| point.groups.get(&key).copied().unwrap_or(0) as f64)
+                .y(move |point: &Sample| {
+                    point
+                        .groups
+                        .get(&key)
+                        .map_or(f64::NAN, |count| *count as f64)
+                })
                 .name(name.clone())
                 .stroke(color)
                 .fill(color.opacity(0.08))
                 .step_after()
         },
     );
+    let unseen = watch.gaps.last().map(|(from, to)| {
+        let more = match watch.gaps.len() {
+            1 => String::new(),
+            count => format!("（ほかに {} 回）", count - 1),
+        };
+        format!("{}〜{} は読めていません{more}。", clock(*from), clock(*to))
+    });
     base.child(legend)
         .child(div().w_full().h(px(170.)).child(chart))
+        .child(
+            muted(
+                format!(
+                    "{}リレーは 5 秒ごとに数を報告します。移っている間は、合計が一時的に多く見えます。",
+                    unseen.unwrap_or_default()
+                ),
+                cx,
+            )
+            .text_xs(),
+        )
 }
 
 fn timeline(events: &[&Event], today: Timestamp, cx: &App) -> Div {

@@ -108,6 +108,21 @@ impl ManifestSet {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The same for the same content, in every process. Hidden values count as
+    /// equal, because their marks mean something in one process only, and so do
+    /// Secrets, which a chart may make anew each time.
+    pub fn fingerprint(&self) -> String {
+        static MARK: LazyLock<Regex> = LazyLock::new(|| regex("‹非表示:[^›]*›"));
+        let mut hash = Sha256::new();
+        for (id, value) in self.0.iter().filter(|(id, _)| id.kind != "Secret") {
+            hash.update(format!(
+                "{id}\n{}\n",
+                MARK.replace_all(&value.to_string(), "")
+            ));
+        }
+        crate::collect::hex(&hash.finalize())
+    }
 }
 
 /// The component label the chart puts on every workload.

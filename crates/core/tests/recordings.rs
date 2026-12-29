@@ -9,8 +9,8 @@ use cutover_core::{
     assess::Fate,
     live::{Fetched, LiveState},
     map::{self, Map, Role, State},
-    recording::{Recorder, Recording},
-    watch::{EventKind, Step, StepState, Watch},
+    recording::{self, Recorder, Recording, is_unfinished},
+    watch::{EventKind, Gap, Step, StepState, Watch},
 };
 use jiff::SignedDuration;
 
@@ -18,13 +18,9 @@ const MOVED: &str = include_str!("recordings/moved.jsonl");
 const CUT_OFF: &str = include_str!("recordings/cut-off.jsonl");
 
 fn play(recording: Recording) -> Watch {
-    let mut states = recording.states.into_iter();
-    let mut watch = Watch::new(states.next().unwrap(), recording.review.as_ref());
-    assert!(!watch.is_finished());
-    for state in states {
-        watch.push(state);
-    }
-    watch
+    let first = Watch::new(recording.states[0].clone(), recording.review.as_ref());
+    assert!(!first.is_finished());
+    recording.watch().unwrap()
 }
 
 #[track_caller]
@@ -83,13 +79,17 @@ fn without_session_counts_nobody_claims_that_clients_moved() {
 
 #[test]
 fn a_recording_that_was_cut_short_still_opens() {
-    let short = &MOVED[..MOVED.len() - 40];
-    assert_eq!(
-        Recording::parse(short).unwrap().states.len() + 1,
-        Recording::parse(MOVED).unwrap().states.len()
-    );
-    assert!(Recording::parse(short).unwrap().is_cut_short);
-    assert!(!Recording::parse(MOVED).unwrap().is_cut_short);
+    let whole = Recording::parse(MOVED).unwrap();
+    assert!(whole.ended.is_some());
+    // Cutover was closed: the last line is a look like the others.
+    let closed = &MOVED[..MOVED.rfind("{\"ended\"").unwrap()];
+    let recording = Recording::parse(closed).unwrap();
+    assert_eq!(recording.states, whole.states);
+    assert!(recording.ended.is_none());
+    // It was killed while it wrote.
+    let recording = Recording::parse(&closed[..closed.len() - 40]).unwrap();
+    assert_eq!(recording.states.len() + 1, whole.states.len());
+    assert!(recording.ended.is_none());
     assert!(Recording::parse("").is_err());
     assert!(Recording::parse("{}").is_err());
 }
@@ -217,9 +217,17 @@ fn trouble_after_the_end_is_not_taken_for_the_change() {
     watch.push(later(&watch, 2, break_relay));
     assert!(!watch.is_finished());
     assert_eq!(watch.finished_at, Some(end));
+    let disturbed = watch.disturbed_at.unwrap();
+    assert!(disturbed > end);
     let ready = step(&watch, "main が全台 Ready");
     assert_eq!(ready.state, StepState::Problem);
     assert_eq!(ready.detail, "moqt-relay-0: イメージを取得できません");
+
+    // It recovers, and that it happened stays.
+    let whole = play(Recording::parse(MOVED).unwrap()).last;
+    watch.push(later(&watch, 30, |state| state.pods = whole.pods));
+    assert!(watch.is_finished());
+    assert_eq!(watch.disturbed_at, Some(disturbed));
 }
 
 #[test]
@@ -233,6 +241,137 @@ fn a_change_on_top_of_the_reviewed_one_is_told_from_waiting_for_it() {
     assert_eq!(step(&watch, "変更を適用").state, StepState::Problem);
     // Nor does the change look as if nobody had moved.
     assert_eq!(step(&watch, "main に接続").state, StepState::Done);
+}
+
+/// Helm applied `content` as `revision`.
+fn applied(state: &mut LiveState, revision: u64, content: &str) {
+    state.release.revision = revision;
+    state.release.content = Some(content.to_owned());
+}
+
+#[test]
+fn a_revision_nobody_reviewed_is_not_waiting() {
+    let recording = Recording::parse(MOVED).unwrap();
+    let review = recording.review.as_ref().unwrap();
+    let reviewed = review.after.fingerprint();
+    let end = recording.states.last().unwrap().clone();
+    let mut watch = Watch::new(recording.states[0].clone(), Some(review));
+    let revision = watch.last.release.revision;
+    assert_eq!(step(&watch, "変更を適用").state, StepState::Waiting);
+
+    watch.push(later(&watch, 2, |state| applied(state, revision + 1, "x")));
+    let apply = step(&watch, "変更を適用");
+    assert_eq!(apply.state, StepState::Problem);
+    assert!(apply.detail.contains("確認した変更と違います"));
+    assert_eq!(watch.events.last().unwrap().kind, EventKind::Problem);
+
+    // Then the reviewed one, which does not undo that.
+    watch.push(later(&watch, 60, |state| {
+        *state = LiveState {
+            taken_at: state.taken_at,
+            ..end
+        };
+        applied(state, revision + 2, &reviewed);
+    }));
+    assert_eq!(step(&watch, "変更を適用").state, StepState::Done);
+    let earlier = step(&watch, "確認していない適用");
+    assert_eq!(earlier.state, StepState::DoneBadly);
+    assert!(earlier.detail.contains(&(revision + 1).to_string()));
+
+    // The relays are as reviewed, and the rest of the release is not.
+    watch.push(later(&watch, 2, |state| applied(state, revision + 3, "y")));
+    assert_eq!(step(&watch, "変更を適用").state, StepState::Problem);
+}
+
+#[test]
+fn a_time_nobody_looked_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("seen.jsonl");
+    let mut watch = play(Recording::parse(MOVED).unwrap());
+    let mut recorder = Recorder::create(&path, None).unwrap();
+    recorder.add(&watch.last, true).unwrap();
+    let gap = Gap {
+        since: watch.last.taken_at,
+        reason: "接続できません\nstderr".into(),
+    };
+    let created = gap.since + SignedDuration::from_secs(3);
+    watch.lose(gap.clone());
+    recorder.lose(&gap).unwrap();
+    watch.push(later(&watch, 83, |state| {
+        let mut pod = state.pods[0].clone();
+        (pod.name, pod.uid) = ("moqt-relay-9".into(), "new".into());
+        (pod.ready, pod.created_at) = (false, Some(created));
+        state.pods.push(pod);
+    }));
+    recorder.add(&watch.last, true).unwrap();
+    recorder.finish("終わり").unwrap();
+
+    // The replay tells the same as the live view did.
+    let recording = Recording::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let events = recording.watch().unwrap().events;
+    assert_eq!(events, watch.events[watch.events.len() - 2..]);
+    assert_eq!(events[0].at, gap.since);
+    assert_eq!(
+        events[0].text,
+        "ここから 83 秒間は見ていません（接続できません）"
+    );
+    // With the time of the cluster, not of the look that found it.
+    assert_eq!(events[1].at, created);
+}
+
+#[test]
+fn a_watch_goes_on_after_cutover_was_closed() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join(recording::FILE_NAME);
+    assert!(!is_unfinished(folder.path()));
+    let whole = Recording::parse(MOVED).unwrap();
+    let mut recorder = Recorder::create(&path, whole.review.as_ref()).unwrap();
+    recorder.add(&whole.states[0], true).unwrap();
+    // Not while another window writes it.
+    assert!(!is_unfinished(folder.path()));
+    assert!(Recorder::resume(folder.path()).is_err());
+    drop(recorder);
+    assert!(is_unfinished(folder.path()));
+    // It was killed while it wrote.
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("{\"taken_at\":\"2026");
+    std::fs::write(&path, text).unwrap();
+
+    let (mut recorder, recording) = Recorder::resume(folder.path()).unwrap();
+    assert_eq!(recording.review, whole.review);
+    assert_eq!(recording.states, whole.states[..1]);
+    for state in &whole.states[1..] {
+        recorder.add(state, true).unwrap();
+    }
+    recorder.finish("終わり").unwrap();
+    assert!(!is_unfinished(folder.path()));
+    let again = Recording::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(again.states, whole.states);
+    assert!(again.watch().unwrap().is_finished());
+}
+
+/// Redis keeps what the relay before it wrote until the new one registers.
+#[test]
+fn the_count_of_an_earlier_pod_is_not_counted_twice() {
+    let watch = play(Recording::parse(MOVED).unwrap());
+    let all = watch.last.group_sessions("main").unwrap();
+    let mine = |state: &LiveState| {
+        let pod = state.pods.iter().find(|pod| pod.name == "moqt-relay-0");
+        state.sessions_of(pod.unwrap())
+    };
+    let gone = mine(&watch.last).unwrap();
+    assert!(gone > 0);
+    let replaced = |ready: bool| {
+        later(&watch, 2, |state| {
+            let now = state.taken_at;
+            let pod = state.pods.iter_mut().find(|pod| pod.name == "moqt-relay-0");
+            let pod = pod.unwrap();
+            (pod.created_at, pod.ready) = (Some(now), ready);
+        })
+    };
+    assert_eq!(replaced(false).group_sessions("main"), Some(all - gone));
+    // It runs, and has not said how many it has.
+    assert_eq!(replaced(true).group_sessions("main"), None);
 }
 
 #[test]

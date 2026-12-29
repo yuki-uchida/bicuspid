@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, net::IpAddr};
 
 use anyhow::{Context, Result};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -63,6 +63,9 @@ pub struct Release {
     pub updated: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// `ManifestSet::fingerprint` of what Helm applied.
+    #[serde(default)]
+    pub content: Option<String>,
 }
 
 impl Release {
@@ -72,6 +75,7 @@ impl Release {
             status: "not-installed".to_owned(),
             updated: None,
             description: None,
+            content: None,
         }
     }
 
@@ -85,6 +89,12 @@ impl Release {
             status: info["status"].as_str().unwrap_or("unknown").to_owned(),
             updated: info["last_deployed"].as_str().map(str::to_owned),
             description: info["description"].as_str().map(str::to_owned),
+            content: value["manifest"]
+                .as_str()
+                .map(|manifest| {
+                    Ok::<_, anyhow::Error>(ManifestSet::parse_yaml(manifest)?.fingerprint())
+                })
+                .transpose()?,
         })
     }
 }
@@ -104,6 +114,14 @@ pub struct Pod {
     /// Changes when a StatefulSet replaces a Pod under the same name.
     pub uid: String,
     pub finished: bool,
+    #[serde(default)]
+    pub created_at: Option<Timestamp>,
+    /// Since when it is Ready.
+    #[serde(default)]
+    pub ready_at: Option<Timestamp>,
+    /// When somebody asked it to stop.
+    #[serde(default)]
+    pub stopping_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,6 +216,10 @@ fn text(value: &Value, pointer: &str) -> Option<String> {
     value.pointer(pointer)?.as_str().map(str::to_owned)
 }
 
+fn time(value: &Value) -> Option<Timestamp> {
+    value.as_str()?.parse().ok()
+}
+
 fn condition<'a>(value: &'a Value, kind: &str) -> Option<&'a Value> {
     value["status"]["conditions"]
         .as_array()?
@@ -283,6 +305,15 @@ impl Pod {
             problem: waiting.or(unscheduled).or(failed),
             uid: text(value, "/metadata/uid").unwrap_or_default(),
             finished: matches!(phase, "Succeeded" | "Failed"),
+            created_at: time(&value["metadata"]["creationTimestamp"]),
+            ready_at: condition(value, "Ready")
+                .filter(|ready| ready["status"] == "True")
+                .and_then(|ready| time(&ready["lastTransitionTime"])),
+            // Kubernetes writes down when it will be killed.
+            stopping_at: time(&value["metadata"]["deletionTimestamp"]).map(|end| {
+                let grace = value["metadata"]["deletionGracePeriodSeconds"].as_i64();
+                end - SignedDuration::from_secs(grace.unwrap_or(0))
+            }),
         }
     }
 }
@@ -377,15 +408,28 @@ impl LiveState {
         })
     }
 
-    pub fn sessions_of(&self, relay: &str) -> Option<u64> {
-        Some(self.sessions.known()?.get(relay)?.client_sessions)
+    /// The client sessions of a relay, or `None` when nobody can tell.
+    pub fn sessions_of(&self, pod: &Pod) -> Option<u64> {
+        // What an earlier Pod with its name wrote stays there for a while.
+        let own = |presence: &&RelayPresence| {
+            presence.updated_at_ms == 0
+                || pod
+                    .created_at
+                    .is_none_or(|created| presence.updated_at_ms >= created.as_millisecond())
+        };
+        match self.sessions.known()?.get(&pod.name).filter(own) {
+            Some(presence) => Some(presence.client_sessions),
+            // A relay registers when it starts, so this one has yet to.
+            None if !pod.ready && !pod.terminating && pod.restarts == 0 => Some(0),
+            None => None,
+        }
     }
 
     /// The sessions of a group, or `None` when any of its relays is unknown.
     pub fn group_sessions(&self, group: &str) -> Option<u64> {
-        let sessions = self.sessions.known()?;
+        self.sessions.known()?;
         self.relay_pods(group)
-            .map(|pod| Some(sessions.get(&pod.name)?.client_sessions))
+            .map(|pod| self.sessions_of(pod))
             .sum()
     }
 

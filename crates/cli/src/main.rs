@@ -21,7 +21,7 @@ use cutover_core::{
     recording::Recorder,
     report,
     review::Review,
-    watch::{StepState, Watch},
+    watch::{Gap, StepState, Watch},
 };
 
 /// moq-wasm の「今」「変更で何が起きるか」「適用中の動き」を見る道具。クラスタは変更しません。
@@ -319,6 +319,9 @@ fn follow(
             shown = steps;
         }
         if watch.is_finished() {
+            if let Some(recorder) = recorder {
+                recorder.finish("変更が終わったので、cutover watch が記録を終えました")?;
+            }
             let doubtful = shown.iter().any(|step| step.state != StepState::Done);
             writeln!(
                 out,
@@ -332,6 +335,10 @@ fn follow(
             return Ok(ExitCode::from(if doubtful { 3 } else { 0 }));
         }
         if timeout.is_some_and(|limit| started.elapsed() >= Duration::from_secs(limit)) {
+            if let Some(recorder) = recorder {
+                recorder
+                    .finish("--timeout の時間が過ぎたので、cutover watch が記録を終えました")?;
+            }
             if review.is_some() {
                 bail!("時間内に終わりませんでした");
             }
@@ -355,6 +362,14 @@ fn follow(
             }
             Err(error) if !lost => {
                 lost = true;
+                let gap = Gap {
+                    since: watch.last.taken_at,
+                    reason: format!("{error:#}"),
+                };
+                if let Some(recorder) = &mut recorder {
+                    recorder.lose(&gap)?;
+                }
+                watch.lose(gap);
                 writeln!(out, "クラスタを読めません。つながるまで続けます: {error:#}")?;
             }
             Err(_) => {}

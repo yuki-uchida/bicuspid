@@ -141,8 +141,8 @@ pub(crate) fn plan_state(latest: &Fetched<bool>, report: &mut Report) {
         Fetched::Known(false) => {
             report.add(
                 Level::Stop,
-                "plan を作った後に、ほかの適用で Terraform の状態が変わっています",
-                "この確認は、いまのインフラとの比較になっていません。terraform apply は「Saved plan is stale」と出て失敗します。",
+                "この plan が前提にしている Terraform の状態は、いまの状態と違います",
+                "ほかの人が適用したか、別の状態から plan を作っています。この確認は、いまのインフラとの比較になっていません。terraform apply は「Saved plan is stale」と出て失敗します。",
                 "terraform plan をやり直して、確認し直します。",
             );
         }

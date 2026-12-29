@@ -651,7 +651,7 @@ fn on_pool(live: Option<&LiveState>, pool: &str) -> Option<OnPool> {
     };
     let relays = here()
         .filter(|pod| pod.component.as_deref() == Some("relay"))
-        .map(|pod| match live.sessions_of(&pod.name) {
+        .map(|pod| match live.sessions_of(pod) {
             Some(count) => format!("{}（{count} セッション）", pod.name),
             None => format!("{}（セッション数不明）", pod.name),
         })

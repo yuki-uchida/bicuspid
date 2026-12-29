@@ -553,7 +553,11 @@ impl Workspace {
                         .child(
                             Button::new("approve")
                                 .primary()
-                                .label("記録して、適用コマンドを出す")
+                                .label(if reviewed.replaces {
+                                    "前の見守りを終えて、適用コマンドを出す"
+                                } else {
+                                    "記録して、適用コマンドを出す"
+                                })
                                 .disabled(open.is_some())
                                 .on_click(cx.listener(move |this, _, _, cx| this.approve(id, cx))),
                         )
@@ -564,7 +568,16 @@ impl Workspace {
                         .refused
                         .clone()
                         .map(|reason| Alert::error("refused", reason)),
-                );
+                )
+                .when(reviewed.replaces, |card| {
+                    card.child(
+                        Alert::warning(
+                            "replaces",
+                            "もう一度押すと、その見守りと記録を終えて、この変更の見守りを始めます。続きを見たいときは「ライブ」を開きます。",
+                        )
+                        .title("まだ終わっていない変更を見守っています"),
+                    )
+                });
         };
         card(cx)
             .border_color(theme.primary)
@@ -580,6 +593,7 @@ impl Workspace {
                     .child(mono(record.command.clone(), cx).flex_1().min_w_0())
                     .child(Clipboard::new("copy-command").value(record.command.clone()).accessibility_label("コマンドをコピー")),
             )
+            .child(muted("確認した後に values などが変わっていると、FAILED と出て、適用は始まりません。そのときは確認し直します。", cx))
             .child(
                 h_flex()
                     .justify_between()

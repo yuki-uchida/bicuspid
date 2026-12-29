@@ -320,11 +320,50 @@ fn digest(path: &Path) -> Result<String> {
     }
     let mut hash = Sha256::new();
     add(path, path, &mut hash).with_context(|| format!("{} を読めません", path.display()))?;
-    Ok(hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex(&hash.finalize()))
+}
+
+/// Every file of the inputs as `shasum -c` wants it, so that the command itself
+/// refuses to apply what nobody reviewed.
+/// ponytail: does not notice a file that is added to the chart later; the watch
+/// does, because it compares what Helm applied.
+pub fn checksums(inputs: &[InputDigest]) -> Result<String> {
+    fn add(path: &Path, text: &mut String) -> Result<()> {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                add(&entry?.path(), text)?;
+            }
+            return Ok(());
+        }
+        let hash = hex(&Sha256::digest(std::fs::read(path)?));
+        let path = path.to_str().filter(|path| !path.contains(['\n', '\\']));
+        let path = path.context("ファイル名に使えない文字があります")?;
+        text.push_str(&format!("{hash}  {path}\n"));
+        Ok(())
+    }
+    let mut text = String::new();
+    for input in inputs {
+        add(&input.path, &mut text)
+            .with_context(|| format!("{} を読めません", input.path.display()))?;
+    }
+    Ok(text)
+}
+
+/// `command`, behind a check of the files in `sums`.
+pub fn guarded(command: &str, sums: &Path) -> String {
+    let check = if cfg!(target_os = "macos") {
+        "shasum -a 256"
+    } else {
+        "sha256sum"
+    };
+    format!(
+        "{check} --quiet -c {} && {command}",
+        quote(&sums.to_string_lossy())
+    )
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub struct Reader<'a> {

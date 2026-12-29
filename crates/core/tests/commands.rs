@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use cutover_core::{
     assess::Level,
-    collect::{Change, InputDigest, Snapshot},
+    collect::{Change, InputDigest, Snapshot, checksums, guarded},
     config::Terraform,
     live::Fetched,
     record::{self, Acknowledged, Record, open_point},
@@ -109,6 +109,26 @@ fn a_file_that_changed_since_is_not_applied() {
     std::fs::write(desk.path("values.yaml"), "a: 2").unwrap();
     let reason = approve(&review).unwrap_err();
     assert!(reason.contains("values.yaml が変わりました"), "{reason}");
+}
+
+/// The operator may wait an hour before they run it.
+#[test]
+fn the_command_refuses_a_file_that_changed_since() {
+    let desk = Desk::new();
+    let sums = desk.path("it's.sha256");
+    let inputs = desk.snapshot(&[]).digests;
+    std::fs::write(&sums, checksums(&inputs).unwrap()).unwrap();
+    let run = || {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &guarded("echo applied", &sums)])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run(), "applied\n");
+    std::fs::write(desk.path("values.yaml"), "a: 2").unwrap();
+    let said = run();
+    assert!(said.contains("values.yaml: FAILED") && !said.contains("applied"));
 }
 
 /// The plan would also apply what this review does not show.

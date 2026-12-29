@@ -12,7 +12,10 @@ use std::{
 // Not the one of gpui_kit, whose expansion ends in this one.
 use core::prelude::v1::test;
 
-use cutover_core::exec::Tools;
+use cutover_core::{
+    exec::Tools,
+    recording::{FILE_NAME, Recording},
+};
 use gpui_kit::base::Root;
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::*;
@@ -64,7 +67,18 @@ impl Desk {
              chart = \"chart\"\nvalues = [\"next.yaml\"]\nsessions = \"redis-exec\"\n",
         )
         .unwrap();
-        Self { folder }
+        let desk = Self { folder };
+        desk.release("before.yaml", 9);
+        desk
+    }
+
+    /// What `helm status` answers once this is applied.
+    fn release(&self, manifest: &str, revision: u64) {
+        let manifest = std::fs::read_to_string(self.path(manifest)).unwrap();
+        self.change("status.json", |status| {
+            status["version"] = json!(revision);
+            status["manifest"] = json!(manifest);
+        });
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -80,7 +94,7 @@ impl Desk {
     /// The cluster once the reviewed change is through.
     fn apply(&self) {
         std::fs::copy(self.path("after.yaml"), self.path("before.yaml")).unwrap();
-        self.change("status.json", |status| status["version"] = json!(10));
+        self.release("after.yaml", 10);
         let old = |name: &Value| {
             let name = name.as_str().unwrap();
             name == "moqt-relay-0" || name == "moqt-relay-1"
@@ -233,7 +247,7 @@ async fn a_cutover_from_review_to_its_end(cx: &mut TestAppContext) {
     appears(window, "go-live", cx).await;
 
     let records = desk.records();
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 4);
     for record in &records {
         let mode = record.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "{}", record.display());
@@ -275,9 +289,92 @@ async fn a_cutover_from_review_to_its_end(cx: &mut TestAppContext) {
     workspace.update(cx, |workspace, cx| workspace.open_file(recording, cx));
     cx.run_until_parked();
     with_space(&workspace, cx, |space| {
-        let states = &space.playback().unwrap().states;
+        let states = &space.playback().unwrap().recording.states;
         assert_eq!(states.last().unwrap().release.revision, 11);
     });
+}
+
+fn recording(desk: &Desk) -> Recording {
+    let records = desk.records();
+    let path = records.iter().rfind(|path| path.ends_with(FILE_NAME));
+    Recording::parse(&std::fs::read_to_string(path.unwrap()).unwrap()).unwrap()
+}
+
+#[gpui_kit::test]
+async fn a_watch_goes_on_after_the_window_was_closed(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (window, workspace) = desk.open(cx);
+    review(window, &workspace, cx).await;
+    click(window, "approve", cx);
+    // Another window leaves the recording alone.
+    let (other, second) = desk.start(None, size(px(1360.), px(3000.)), cx);
+    with_space(&second, cx, |space| assert!(space.unfinished.is_none()));
+    for (window, workspace) in [(window, workspace), (other, second)] {
+        drop(workspace);
+        cx.update_window(window.into(), |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    cx.run_until_parked();
+    assert!(recording(&desk).ended.is_none());
+
+    // The change goes through while nobody watches.
+    desk.apply();
+    let (window, workspace) = desk.start(None, size(px(1360.), px(3000.)), cx);
+    workspace.update(cx, |workspace, cx| workspace.turn_to(Page::Live, cx));
+    click(window, "resume", cx);
+    cx.run_until_parked();
+    click(window, "refresh", cx);
+    cx.run_until_parked();
+    with_space(&workspace, cx, |space| {
+        let watch = space.watch.as_ref().unwrap();
+        assert!(watch.finished_at.is_some(), "{:?}", watch.steps());
+        assert!(space.follow.is_some() && space.unfinished.is_none());
+    });
+    click(window, "stop-follow", cx);
+    let recording = recording(&desk);
+    assert!(recording.ended.is_some());
+    assert_eq!(recording.gaps.len(), 1);
+}
+
+#[gpui_kit::test]
+async fn an_unfinished_watch_is_not_dropped_unasked(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (window, workspace) = desk.open(cx);
+    review(window, &workspace, cx).await;
+    click(window, "approve", cx);
+    let first = with_space(&workspace, cx, |space| {
+        let command = &space
+            .reviewed
+            .ready()
+            .unwrap()
+            .record
+            .as_ref()
+            .unwrap()
+            .command;
+        assert!(command.starts_with("shasum ") || command.starts_with("sha256sum "));
+        space.follow.as_ref().unwrap().folder.clone()
+    });
+
+    // A second review, before anything was applied. A folder is named by the second.
+    std::thread::sleep(Duration::from_millis(1100));
+    let id = with_space(&workspace, cx, |space| space.id);
+    workspace.update(cx, |workspace, cx| workspace.review(id, cx));
+    cx.run_until_parked();
+    assert!(accept_all(window, cx) > 0);
+    click(window, "approve", cx);
+    with_space(&workspace, cx, |space| {
+        let reviewed = space.reviewed.ready().unwrap();
+        assert!(reviewed.record.is_none() && reviewed.replaces);
+        assert_eq!(space.follow.as_ref().unwrap().folder, first);
+    });
+    click(window, "approve", cx);
+    with_space(&workspace, cx, |space| {
+        assert!(space.reviewed.ready().unwrap().record.is_some());
+        assert_ne!(space.follow.as_ref().unwrap().folder, first);
+    });
+    let text = std::fs::read_to_string(first.join(FILE_NAME)).unwrap();
+    let ended = Recording::parse(&text).unwrap().ended.unwrap();
+    assert!(ended.contains("次の変更"), "{ended}");
 }
 
 #[gpui_kit::test]
@@ -370,7 +467,8 @@ async fn an_earlier_apply_is_not_taken_for_this_one(cx: &mut TestAppContext) {
     let log = include_str!("../../core/tests/terraform/apply-failed.jsonl");
     std::fs::write(desk.path("apply.jsonl"), log).unwrap();
     let (window, workspace) = desk.open(cx);
-    with_space(&workspace, cx, |space| assert!(space.progress().is_some()));
+    // Nor before Cutover was opened.
+    with_space(&workspace, cx, |space| assert!(space.progress().is_none()));
 
     review(window, &workspace, cx).await;
     click(window, "approve", cx);
