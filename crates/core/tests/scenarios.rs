@@ -1,9 +1,9 @@
 //! The incidents the moq-wasm README warns about, judged on what the real chart
 //! renders (see scripts/render-scenarios.sh).
 
-#![allow(clippy::unwrap_used, reason = "test helpers")]
+#![allow(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cutover_core::{
     assess::{Assessment, Fate, Input, Level, Verdict, assess},
@@ -131,7 +131,23 @@ fn judge_with(
         after: &manifests(after),
         live: &Fetched::Known(live),
         endpoints: &endpoints,
+        secrets: &secrets(),
     })
+}
+
+/// The Secrets of a healthy cluster. The fixtures leave out those the chart makes.
+fn secrets() -> Fetched<BTreeSet<String>> {
+    Fetched::Known(
+        [
+            "moq-wasm-auth",
+            "moqt-qdrant",
+            "moqt-recorder",
+            "moqt-relay-inner-tls",
+            "relay-tls",
+        ]
+        .map(str::to_owned)
+        .into(),
+    )
 }
 
 #[track_caller]
@@ -454,8 +470,9 @@ fn smaller_findings() {
         "image-name",
         Level::Stop,
     );
+    expect(&judge("steady", "self-signed"), "certificate", Level::Stop);
     expect(
-        &judge("steady", "self-signed"),
+        &judge("self-signed", "self-signed"),
         "certificate",
         Level::Caution,
     );
@@ -480,6 +497,7 @@ fn an_update_the_api_server_refuses_is_stopped() {
         after: &serde_json::from_str(&renamed).unwrap(),
         live: &Fetched::Known(healthy("steady", 3)),
         endpoints: &BTreeMap::new(),
+        secrets: &secrets(),
     });
     expect(&assessment, "rejected-update", Level::Stop);
 }
@@ -506,6 +524,7 @@ fn what_could_not_be_read_is_never_reported_as_fine() {
             after: &manifests(after),
             live: &Fetched::Unavailable("接続できません".into()),
             endpoints: &BTreeMap::new(),
+            secrets: &Fetched::Unavailable("接続できません".into()),
         });
         assert_eq!(offline.verdict, Verdict::Review, "{after}");
         expect(&offline, "live", Level::Unknown);
@@ -533,4 +552,77 @@ fn what_could_not_be_read_is_never_reported_as_fine() {
         "sessions",
         Level::Unknown,
     );
+}
+
+#[test]
+fn the_addresses_clients_use_do_not_move() {
+    for (after, evidence) in [
+        ("new-addresses", "loadBalancerIP"),
+        ("new-port", "8443"),
+        ("no-shared-address", "Service/moqt-relay を削除"),
+    ] {
+        let assessment = judge("steady", after);
+        let finding = assessment
+            .findings
+            .iter()
+            .find(|finding| finding.rule == "addresses" && finding.level == Level::Stop)
+            .unwrap_or_else(|| panic!("{after} passes: {:#?}", assessment.findings));
+        assert!(
+            finding.evidence.iter().any(|line| line.contains(evidence)),
+            "{after}: {:?}",
+            finding.evidence
+        );
+    }
+    // Writing down the addresses the load balancers already have.
+    let assessment = judge("steady", "same-addresses");
+    assert!(
+        !assessment
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "addresses"),
+        "{:#?}",
+        assessment.findings
+    );
+    expect(
+        &judge("prepared", "prepared-new-address"),
+        "addresses",
+        Level::Caution,
+    );
+    expect(
+        &judge("steady", "ingest-address"),
+        "addresses",
+        Level::Caution,
+    );
+}
+
+#[test]
+fn what_no_rule_looks_at_is_unknown() {
+    let assessment = judge("steady", "no-l4-annotation");
+    expect(&assessment, "unexplained", Level::Unknown);
+    assert_eq!(assessment.verdict, Verdict::Review);
+    // A kind the chart does not have.
+    let mut after: Vec<serde_json::Value> =
+        serde_json::from_value(json!(manifests("steady"))).unwrap();
+    after.push(json!({"kind": "NetworkPolicy", "metadata": {"name": "deny"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}));
+    let assessment = assess(&Input {
+        before: &manifests("steady"),
+        after: &serde_json::from_value(json!(after)).unwrap(),
+        live: &Fetched::Known(healthy("steady", 3)),
+        endpoints: &BTreeMap::new(),
+        secrets: &secrets(),
+    });
+    expect(&assessment, "unexplained", Level::Unknown);
+}
+
+#[test]
+fn a_secret_that_is_not_there_is_stopped() {
+    let assessment = judge("steady", "renamed-certificate");
+    expect(&assessment, "missing-secrets", Level::Stop);
+    assert!(assessment.findings.iter().any(|finding| {
+        finding.rule == "missing-secrets"
+            && finding
+                .evidence
+                .iter()
+                .any(|line| line.ends_with(": Secret/relay-tls-2026"))
+    }));
 }

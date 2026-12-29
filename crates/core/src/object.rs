@@ -154,15 +154,25 @@ fn regex(pattern: &str) -> Regex {
 
 static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)(secret|token|passw(or)?d|passphrase|credential|private[-_]?key|api[-_]?key|access[-_]?key|stream[-_]?key|authorization)",
+        r"(?i)(secret|token|passw(or)?d|passphrase|credential|(private|api|access|stream|signing|encryption|session|master|license|hmac|jwt|service[-_]?account)[-_]?key|[-_]key$|authorization|webhook|cookie|[-_]dsn$)",
     )
 });
 /// Names that match `SENSITIVE_NAME` but hold a reference, a path or a number.
+/// The keys are those of Kubernetes and the chart, as they are written there:
+/// an `AUTH_SECRET` in the environment is a secret.
 static HARMLESS_NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)(secret[-_]?name|secret[-_]?ref|existing[-_]?secret|auth[-_]?secret|from[-_]?secret|automount|token[-_]?(ttl|expir|file|path|url)|ttl|_file$|_path$|_url$|identity[-_]token$)",
+        r"(^|\.)(secretName|secretRef|secretKeyRef|existingSecret|authSecret|envFromSecret|automountServiceAccountToken|asr-identity-token)$|(?i:token[-_]?(ttl|expir|file|path)|ttl|_file$|_path$|tls[-_]key$)",
     )
 });
+/// What well-known services hand out, wherever it turns up.
+static KNOWN_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{12,}|AIza[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/_-]+)",
+    )
+});
+static BEARER: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)\b(bearer|basic) +([A-Za-z0-9._~+/=-]{8,})"));
 static JWT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"));
 static URL_PASSWORD: LazyLock<Regex> =
@@ -277,6 +287,10 @@ pub(crate) fn hide_text(text: &str) -> String {
     }
     let text = PEM.replace_all(text, |found: &regex_lite::Captures| mark(&found[0]));
     let text = JWT.replace_all(&text, |found: &regex_lite::Captures| mark(&found[0]));
+    let text = KNOWN_TOKEN.replace_all(&text, |found: &regex_lite::Captures| mark(&found[0]));
+    let text = BEARER.replace_all(&text, |found: &regex_lite::Captures| {
+        format!("{} {}", &found[1], mark(&found[2]))
+    });
     URL_PASSWORD
         .replace_all(&text, |found: &regex_lite::Captures| {
             format!("{}{}:{}@", &found[1], &found[2], mark(&found[3]))
@@ -310,6 +324,9 @@ spec:
             - {{name: DB_PASSWORD, value: hunter2}}
             - {{name: REDIS_URL, value: "redis://user:hunter2@redis:6379"}}
             - {{name: FREE_TEXT, value: "bearer {JWT_SAMPLE}"}}
+            - {{name: HEADER, value: "Bearer hunter2-hunter2"}}
+            - {{name: ALERTS, value: "https://hooks.slack.com/services/T0/B0/hunter2"}}
+            - {{name: MODEL, value: "sk-hunter2hunter2hunter2"}}
 ---
 kind: ConfigMap
 metadata: {{name: c}}
@@ -357,6 +374,11 @@ data:
             "authSecret",
             "AUTH_MAX_TOKEN_TTL_SECONDS",
             "envFromSecret",
+            "relay.tls.secretName",
+            "topologyKey",
+            "key",
+            "TOKEN_FILE",
+            "tls-key",
             "asr-identity-token",
         ] {
             assert!(!is_sensitive_name(name), "{name}");
@@ -366,6 +388,13 @@ data:
             "clickhousePassword",
             "auth-token",
             "QDRANT_API_KEY",
+            "AUTH_SECRET",
+            "NEXTAUTH_SECRET",
+            "LIVEKIT_SECRET_REF",
+            "OPENAI_KEY",
+            "SLACK_WEBHOOK_URL",
+            "TOKEN_URL",
+            "temporaryApps.signingKey",
         ] {
             assert!(is_sensitive_name(name), "{name}");
         }

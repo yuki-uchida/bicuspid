@@ -90,8 +90,10 @@ fn object_change(
             Action::Create,
             if workload {
                 Effect::Started
-            } else {
+            } else if is_known(&id.kind) {
                 Effect::Settings
+            } else {
+                Effect::Unexplained
             },
             Vec::new(),
         ),
@@ -135,8 +137,10 @@ fn delete_effect(id: &ObjectId, before: &Value, workload: bool) -> Effect {
         Effect::Stopped
     } else if is_address(&id.kind) {
         Effect::Closed
-    } else {
+    } else if is_known(&id.kind) {
         Effect::Settings
+    } else {
+        Effect::Unexplained
     }
 }
 
@@ -159,8 +163,13 @@ fn update_effect(
     {
         return Effect::Redirected;
     }
+    let quiet = if fields.iter().all(|field| is_explained(kind, &field.path)) {
+        Effect::Settings
+    } else {
+        Effect::Unexplained
+    };
     if !workload {
-        return Effect::Settings;
+        return quiet;
     }
     let replicas = |value: &Value| value["spec"]["replicas"].as_u64().unwrap_or(1);
     if replicas(before) > 0 && replicas(after) == 0 {
@@ -179,19 +188,71 @@ fn update_effect(
     if replicas(before) != replicas(after) {
         return Effect::Scaled;
     }
-    Effect::Settings
+    quiet
 }
 
 fn is_address(kind: &str) -> bool {
     matches!(kind, "Service" | "Ingress")
 }
 
+fn under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// Kinds that touch nothing that runs when they come or go. Another kind, such
+/// as a NetworkPolicy, may.
+fn is_known(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ConfigMap"
+            | "Ingress"
+            | "PersistentVolumeClaim"
+            | "PodDisruptionBudget"
+            | "ResourceQuota"
+            | "Role"
+            | "RoleBinding"
+            | "Secret"
+            | "Service"
+            | "ServiceAccount"
+    )
+}
+
+/// Whether Cutover knows what a change of this field does: nothing to what
+/// runs, or something a rule looks at.
+pub(crate) fn is_explained(kind: &str, path: &str) -> bool {
+    let known: &[&str] = match kind {
+        "Deployment" | "StatefulSet" | "DaemonSet" => &[
+            "metadata",
+            "spec.minReadySeconds",
+            "spec.progressDeadlineSeconds",
+            "spec.replicas",
+            "spec.revisionHistoryLimit",
+            "spec.strategy",
+            "spec.template",
+        ],
+        "Service" => &[
+            "metadata.labels",
+            "spec.loadBalancerIP",
+            "spec.loadBalancerSourceRanges",
+            "spec.ports",
+            "spec.selector",
+            "spec.sessionAffinity",
+            "spec.type",
+        ],
+        "Ingress" => &["metadata.labels", "spec"],
+        // Pods read these when they start.
+        "ConfigMap" | "Secret" => &["metadata", "data", "stringData"],
+        // Holds only for what is created later.
+        "ResourceQuota" => &["metadata", "spec.hard"],
+        _ => &["metadata.labels"],
+    };
+    known.iter().any(|prefix| under(path, prefix))
+}
+
 /// Fields the API server never lets an update change.
 fn is_immutable(kind: &str, path: &str) -> bool {
-    let under = |prefix: &str| {
-        path.strip_prefix(prefix)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-    };
+    let under = |prefix: &str| under(path, prefix);
     match kind {
         "StatefulSet" => [
             "spec.selector",
@@ -360,7 +421,10 @@ mod tests {
             ),
             Effect::Redirected
         );
-        assert_eq!(effect(&service("a: 1"), &service("a: 2")), Effect::Settings);
+        assert_eq!(
+            effect(&service("a: 1"), &service("a: 2")),
+            Effect::Unexplained
+        );
         assert_eq!(
             effect(&service("a: 1"), &ManifestSet::default()),
             Effect::Closed

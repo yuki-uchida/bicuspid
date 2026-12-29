@@ -3,7 +3,9 @@
 
 mod rules;
 
-use std::collections::BTreeMap;
+pub(crate) use rules::needed_secrets;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -23,6 +25,8 @@ pub struct Input<'a> {
     pub live: &'a Fetched<LiveState>,
     /// The public `host:port` of relays that will take clients.
     pub endpoints: &'a BTreeMap<String, Fetched<Endpoint>>,
+    /// The names of the Secrets that exist, of those the Pods need.
+    pub secrets: &'a Fetched<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

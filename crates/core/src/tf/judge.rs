@@ -11,6 +11,7 @@ use crate::{
     assess::{Level, Report},
     diff::{Effect, FieldChange},
     live::LiveState,
+    object::component,
 };
 
 const NODE_POOLS: &str = "GKE ドキュメント「Add and manage node pools」";
@@ -465,6 +466,11 @@ fn data(case: &mut Case, report: &mut Report) {
         |item| item.change.action.replaces() && not_a_view(item) && !empty_only(item),
         Effect::DataDeleted,
     );
+    let databases = case.whole(
+        &["google_sql_database_instance"],
+        deletes,
+        Effect::DataDeleted,
+    );
     let deleted = case.whole(
         DATA,
         |item| deletes(item) && not_a_view(item) && !empty_only(item),
@@ -475,7 +481,10 @@ fn data(case: &mut Case, report: &mut Report) {
         |item| deletes(item) && empty_only(item),
         Effect::DataDeleted,
     );
-    if replaced.is_empty() && deleted.is_empty() && only_when_empty.is_empty() {
+    if [&replaced, &databases, &deleted, &only_when_empty]
+        .iter()
+        .all(|lines| lines.is_empty())
+    {
         report.pass("データを持つリソースは消えない");
     }
     say(
@@ -486,6 +495,15 @@ fn data(case: &mut Case, report: &mut Report) {
         "その場では変えられない項目を変えるため、いったん削除して空のものを作ります。",
         "データを残すなら、別の名前で新しく作って移してから、古いものを消します。",
         PROVIDER,
+    );
+    say(
+        report,
+        databases,
+        Level::Caution,
+        "データベースを、自動バックアップごと削除します",
+        "中のデータが消えます。自動バックアップも、残す設定をしていなければインスタンスと一緒に消えるため、後から戻せません。",
+        "使っている人がいないことを確かめます。データを残すなら、先に Cloud Storage へ書き出すか、最終バックアップを取ります。",
+        SQL_SETTINGS,
     );
     say(
         report,
@@ -650,11 +668,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
     const KIND: &[&str] = &["google_container_node_pool"];
     const RECREATES: &[&str] = &["node_config", "version", "node_locations"];
     // GKE changes these on the running nodes.
-    const IN_PLACE: &[&str] = &[
-        "node_config.labels",
-        "node_config.taint",
-        "node_config.tags",
-    ];
+    const IN_PLACE: &[&str] = &["node_config.labels", "node_config.tags"];
     let live = case.live;
     let unread = || "このプールで今何が動いているかは読めていない".to_owned();
     let mut lost = (Vec::new(), Vec::new(), Vec::new());
@@ -700,11 +714,12 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         report,
         case.fields(KIND, IN_PLACE, Effect::Settings),
         Level::Note,
-        "ノードのラベルや taint が変わります",
-        "ノードは入れ替わりません。nodeSelector や toleration が合わなくなった Pod は、次に起動するときに置き場所がなくなります。",
-        "リレーの nodeSelector・tolerations と合っていることを確かめます。",
+        "ノードのラベルやタグが変わります",
+        "ノードは入れ替わりません。nodeSelector が合わなくなった Pod は、次に起動するときに置き場所がなくなります。",
+        "リレーの nodeSelector と合っていることを確かめます。",
         NODE_POOLS,
     );
+    taints(case, report);
     let mut recreated = Vec::new();
     let mut relays = false;
     let mut resized = Vec::new();
@@ -747,6 +762,102 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         "変更後のノードの数が、リレーの数と切り替えのときに足す数に足りることを確かめます。リージョンクラスタの台数はゾーンごとの数です。",
         NODE_POOLS,
     );
+}
+
+/// GKE changes taints on the running nodes, and NoExecute throws Pods out at
+/// once: no drain, no PodDisruptionBudget.
+fn taints(case: &mut Case, report: &mut Report) {
+    let live = case.live;
+    let (mut evicted, mut pushed_out, mut blocked) = (Vec::new(), Vec::new(), Vec::new());
+    for item in case.of(&["google_container_node_pool"]) {
+        let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let before = list(item.was("/node_config/0/taint"));
+        let expelling: Vec<Value> = list(item.becomes("/node_config/0/taint"))
+            .into_iter()
+            .filter(|taint| !before.contains(taint) && taint["effect"] == "NO_EXECUTE")
+            .collect();
+        let mut lines = item.claim_fields(
+            &["node_config.taint"],
+            if expelling.is_empty() {
+                Effect::Settings
+            } else {
+                Effect::Stopped
+            },
+        );
+        if lines.is_empty() {
+            continue;
+        }
+        if expelling.is_empty() {
+            blocked.extend(lines);
+            continue;
+        }
+        let now = on_pool(live, item.change.name());
+        lines.push(now.as_ref().map_or_else(
+            || "このプールで今何が動いているかは読めていない".to_owned(),
+            OnPool::describe,
+        ));
+        let relays_stay = now.is_some_and(|now| now.relays.is_empty())
+            || expelling.iter().all(|taint| relays_tolerate(live, taint));
+        if relays_stay {
+            &mut pushed_out
+        } else {
+            &mut evicted
+        }
+        .extend(lines);
+    }
+    const TAINTS: &str = "Kubernetes ドキュメント「Taints and Tolerations」";
+    say(
+        report,
+        evicted,
+        Level::Stop,
+        "リレーがノードから一斉に追い出されます",
+        "NO_EXECUTE の taint は、toleration のない Pod をすぐに追い出します。PodDisruptionBudget は効かず、このプールのリレーがまとめて止まります。",
+        "リレーに toleration を付けて先に適用するか、新しいノードプールを足してリレーを移します。",
+        TAINTS,
+    );
+    say(
+        report,
+        pushed_out,
+        Level::Caution,
+        "ノードから Pod が追い出されます",
+        "NO_EXECUTE の taint は、toleration のない Pod をすぐに追い出します。",
+        "追い出される Pod が止まってよいこと、ほかのノードに空きがあることを確かめます。",
+        TAINTS,
+    );
+    say(
+        report,
+        blocked,
+        Level::Caution,
+        "ノードの taint が変わります",
+        "今動いている Pod はそのままです。toleration が合わない Pod は、次に起動するときに置き場所がなくなります。リレーの切り替えやノードの更新で困ります。",
+        "リレーの tolerations と合っていることを確かめます。",
+        TAINTS,
+    );
+}
+
+fn relays_tolerate(live: Option<&LiveState>, taint: &Value) -> bool {
+    let Some(live) = live else { return false };
+    let mut relays = live
+        .objects
+        .of_kind("StatefulSet")
+        .filter(|(_, set)| component(set) == Some("relay") && set["spec"]["replicas"] != 0)
+        .peekable();
+    relays.peek().is_some()
+        && relays.all(|(_, set)| {
+            set["spec"]["template"]["spec"]["tolerations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|toleration| {
+                    let exists = toleration["operator"] == "Exists";
+                    // `tolerationSeconds` only delays it.
+                    toleration["tolerationSeconds"].is_null()
+                        && (toleration["effect"].is_null() || toleration["effect"] == "NoExecute")
+                        && (exists && toleration["key"].is_null()
+                            || toleration["key"] == taint["key"]
+                                && (exists || toleration["value"] == taint["value"]))
+                })
+        })
 }
 
 fn cloud_sql(case: &mut Case, report: &mut Report) {
@@ -869,9 +980,35 @@ fn cloud_run(case: &mut Case, report: &mut Report) {
         "流す先のリビジョンが今も動くことを確かめます。",
         RUN_ROLLOUTS,
     );
+    let stopped: Vec<String> = case
+        .of(KIND)
+        .filter(|item| {
+            item.becomes("/scaling/0/scaling_mode") == "MANUAL"
+                && item.becomes("/scaling/0/manual_instance_count") == 0
+        })
+        .flat_map(|item| item.claim_fields(&["scaling"], Effect::Stopped))
+        .collect();
+    say(
+        report,
+        stopped,
+        Level::Stop,
+        "Cloud Run のインスタンスが 0 台に固定されます",
+        "リクエストが来ても起動せず、すべて失敗します。",
+        "manual_instance_count を 1 以上にするか、scaling_mode を AUTOMATIC にします。",
+        PROVIDER,
+    );
+    say(
+        report,
+        case.fields(KIND, &["scaling"], Effect::Scaled),
+        Level::Caution,
+        "Cloud Run のインスタンス数の決まり方が変わります",
+        "上限を下げると、混んだときにリクエストが待たされるか失敗します。",
+        "変更後の台数で、最も混む時間に足りることを確かめます。",
+        PROVIDER,
+    );
     case.fields(
         KIND,
-        &["scaling", "client", "client_version", "annotations"],
+        &["client", "client_version", "annotations"],
         Effect::Settings,
     );
 }
@@ -911,12 +1048,49 @@ fn bigquery(case: &mut Case, report: &mut Report) {
     );
 }
 
+/// The fields of a resource that say who may connect or read.
+fn openings(item: &Item) -> &'static [&'static str] {
+    match item.change.kind.as_str() {
+        "google_compute_firewall" => &["source_ranges"],
+        "google_cloud_run_v2_service" | "google_cloud_run_service" => {
+            &["ingress", "invoker_iam_disabled"]
+        }
+        "google_sql_database_instance" => &["settings.ip_configuration.authorized_networks"],
+        "google_container_cluster" => &["master_authorized_networks_config"],
+        "google_bigquery_dataset" => &["access"],
+        "google_storage_bucket_acl" => &["role_entity", "predefined_acl"],
+        kind if kind.ends_with("_iam_member") => &["member"],
+        kind if kind.ends_with("_iam_binding") => &["members"],
+        kind if kind.ends_with("_iam_policy") => &["policy_data"],
+        kind if kind.ends_with("_access_control")
+            || kind.ends_with("_dataset_access")
+            || kind.ends_with("_object_acl") =>
+        {
+            &[
+                "entity",
+                "special_group",
+                "iam_member",
+                "role_entity",
+                "predefined_acl",
+            ]
+        }
+        _ => &[],
+    }
+}
+
 fn is_open(value: &Value) -> bool {
     match value {
+        // `policy_data` is JSON in a string.
+        Value::String(text) if text.starts_with('{') => {
+            serde_json::from_str(text).is_ok_and(|nested: Value| is_open(&nested))
+        }
         Value::String(text) => {
             matches!(
+                text.rsplit(':').next().unwrap_or(text),
+                "allUsers" | "allAuthenticatedUsers"
+            ) || matches!(
                 text.as_str(),
-                "allUsers" | "allAuthenticatedUsers" | "0.0.0.0/0" | "::/0" | "INGRESS_TRAFFIC_ALL"
+                "0.0.0.0/0" | "::/0" | "INGRESS_TRAFFIC_ALL" | "publicRead" | "publicReadWrite"
             )
         }
         Value::Array(items) => items.iter().any(is_open),
@@ -937,16 +1111,28 @@ fn denies(item: &Item) -> bool {
 fn exposure(case: &mut Case, report: &mut Report) {
     let mut evidence = Vec::new();
     for item in &mut case.items {
-        if denies(item) || !is_open(&item.change.after) {
+        let openings = openings(item);
+        if denies(item) || openings.is_empty() {
             continue;
         }
+        let public = |field: &str, value: &Value| {
+            is_open(value) || field == "invoker_iam_disabled" && *value == true
+        };
         if item.change.action == PlannedAction::Create {
-            evidence.push(item.claim(Effect::Settings));
+            let opens = openings.iter().any(|path| {
+                // A nested block is a list with one entry.
+                let pointer = format!("/{}", path.replace('.', "/0/"));
+                public(path, item.becomes(&pointer))
+            });
+            if opens {
+                evidence.push(item.claim(Effect::Settings));
+            }
             continue;
         }
-        let open = |value: &Option<String>| {
+        let open = |path: &str, value: &Option<String>| {
             value.as_deref().is_some_and(|text| {
-                is_open(
+                public(
+                    path,
                     &serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned())),
                 )
             })
@@ -955,7 +1141,11 @@ fn exposure(case: &mut Case, report: &mut Report) {
             .fields
             .iter()
             .enumerate()
-            .filter(|(_, field)| open(&field.after) && !open(&field.before))
+            .filter(|(_, field)| {
+                openings.iter().any(|path| under(&field.path, path))
+                    && open(&field.path, &field.after)
+                    && !open(&field.path, &field.before)
+            })
             .map(|(index, _)| index)
             .collect();
         for index in opened {
@@ -1117,6 +1307,41 @@ fn network(case: &mut Case, report: &mut Report) {
         "リレーの UDP ポートと、使っている通信が変更後も許可されることを確かめます。",
         PROVIDER,
     );
+    // Which traffic a rule, a route or a policy catches depends on the others
+    // around it, so nobody can tell from the plan alone.
+    let mut paths = Vec::new();
+    for item in &mut case.items {
+        let kind = item.change.kind.as_str();
+        let decides = kind.contains("firewall_policy")
+            || kind.contains("security_policy")
+            || matches!(
+                kind,
+                "google_compute_route"
+                    | "google_compute_router"
+                    | "google_compute_router_nat"
+                    | "google_compute_router_peer"
+                    | "google_compute_network_peering"
+            );
+        if !decides {
+            continue;
+        }
+        if item.whole {
+            paths.push(item.claim(Effect::Unexplained));
+        } else {
+            let open = std::mem::take(&mut item.open);
+            item.explain(Effect::Unexplained);
+            paths.extend(open.iter().map(|index| item.show(*index)));
+        }
+    }
+    say(
+        report,
+        paths,
+        Level::Unknown,
+        "通信の許可や経路が変わります",
+        "拒否の規則や経路は、動いているものの通信をすぐに止めることがあります。止まるかどうかは、優先順位とほかの規則で決まるため、Cutover は判断できません。",
+        "リレーへの UDP、ロードバランサーのヘルスチェック（35.191.0.0/16、130.211.0.0/22 など）、Pod とノードの範囲が、変更後も通ることを確かめます。",
+        "VPC ドキュメント「Firewall policies」「Routes」",
+    );
     let mut names = case.whole(&["google_dns_record_set"], deletes, Effect::Settings);
     names.extend(case.fields(
         &["google_dns_record_set"],
@@ -1226,6 +1451,47 @@ fn helm_release(case: &mut Case, report: &mut Report) {
     }
 }
 
+const RUNS: &[&str] = &[
+    "google_cloud_run_service",
+    "google_cloud_run_v2_job",
+    "google_cloud_run_v2_service",
+    "google_compute_instance",
+    "google_container_cluster",
+    "google_container_node_pool",
+    "google_sql_database_instance",
+];
+
+/// Kinds that, when new, leave everything that exists as it is. Any other new
+/// resource may act on what runs: a policy, a route, a version that is picked
+/// up as the latest.
+fn is_apart(kind: &str) -> bool {
+    kind.ends_with("_iam_member")
+        || kind.starts_with("google_bigquery_")
+        || kind.starts_with("google_monitoring_")
+        || kind.starts_with("google_logging_")
+        || DATA.contains(&kind) && kind != "google_secret_manager_secret_version"
+        || matches!(
+            kind,
+            "google_compute_address"
+                | "google_compute_backend_service"
+                | "google_compute_firewall"
+                | "google_compute_forwarding_rule"
+                | "google_compute_global_address"
+                | "google_compute_global_forwarding_rule"
+                | "google_compute_health_check"
+                | "google_compute_managed_ssl_certificate"
+                | "google_compute_network"
+                | "google_compute_region_backend_service"
+                | "google_compute_region_health_check"
+                | "google_compute_subnetwork"
+                | "google_dns_managed_zone"
+                | "google_dns_record_set"
+                | "google_project_service"
+                | "google_service_account"
+                | "google_sql_user"
+        )
+}
+
 fn harmless(case: &mut Case, _report: &mut Report) {
     const FIELDS: &[&str] = &[
         "description",
@@ -1263,21 +1529,11 @@ fn harmless(case: &mut Case, _report: &mut Report) {
         }
         match item.change.action {
             // Something new next to what runs.
-            PlannedAction::Create if item.whole => {
-                let runs = matches!(
-                    item.change.kind.as_str(),
-                    "google_cloud_run_service"
-                        | "google_cloud_run_v2_service"
-                        | "google_compute_instance"
-                        | "google_container_cluster"
-                        | "google_container_node_pool"
-                        | "google_sql_database_instance"
-                );
-                item.claim(if runs {
-                    Effect::Started
-                } else {
-                    Effect::Settings
-                });
+            PlannedAction::Create if item.whole && RUNS.contains(&item.change.kind.as_str()) => {
+                item.claim(Effect::Started);
+            }
+            PlannedAction::Create if item.whole && is_apart(&item.change.kind) => {
+                item.claim(Effect::Settings);
             }
             PlannedAction::Import if item.whole => {
                 item.claim(Effect::Settings);

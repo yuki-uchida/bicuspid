@@ -32,6 +32,8 @@ pub enum Query<'a> {
     Server,
     Workloads,
     Pods,
+    /// Only the names: `kubectl -o name` keeps the content to itself.
+    SecretNames,
     Nodes,
     /// Whether the operator may do something, for `doctor`.
     CanI {
@@ -80,6 +82,7 @@ impl Query<'_> {
             | Self::Server
             | Self::Workloads
             | Self::Pods
+            | Self::SecretNames
             | Self::Nodes
             | Self::CanI { .. }
             | Self::RelayRegistry { .. } => "kubectl",
@@ -132,6 +135,17 @@ impl Query<'_> {
                 &selector,
                 &"-o",
                 &"json",
+                &API_TIMEOUT,
+            ]),
+            Self::SecretNames => add(&[
+                &"get",
+                &"secrets",
+                &"--context",
+                &target.context,
+                &"--namespace",
+                &target.namespace,
+                &"-o",
+                &"name",
                 &API_TIMEOUT,
             ]),
             Self::Nodes => add(&[

@@ -10,6 +10,7 @@ case "$*" in
   "auth can-i "*) echo yes ;;
   "get statefulsets.apps,"*) cat "$at/workloads.json" ;;
   "get pods "*) cat "$at/pods.json" ;;
+  "get secrets "*" -o name "*) cat "$at/secrets.txt" ;;
   "get nodes "*) cat "$at/nodes.json" ;;
   "exec "*"redis-cli EVAL_RO "*) cat "$at/registry.json" ;;
   *) echo "unexpected: kubectl $*" >&2; exit 64 ;;

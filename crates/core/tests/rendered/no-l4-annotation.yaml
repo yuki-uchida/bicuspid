@@ -1,0 +1,911 @@
+---
+# Source: moq-wasm/templates/relay.yaml
+# Node upgrades and drains evict one relay at a time, so its clients can move to another.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: moqt-relay
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: relay
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: moqt-bot-dispatcher
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+# The recording Job records into the store and calls the recorder API; it has
+# no right in the cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: moqt-bot-recorder
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+automountServiceAccountToken: false
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+# One account per bot type, so that each type is granted only what it calls.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: moqt-bot-voice-agent
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+automountServiceAccountToken: false
+
+---
+# Source: moq-wasm/templates/ingest-gateway.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: moqt-ingest-gateway
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+
+---
+# Source: moq-wasm/templates/recorder.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: moqt-recorder
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+
+---
+# Source: moq-wasm/templates/vts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: moqt-vts
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: moqt-bot-dispatcher
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+data:
+  types.json: "{\"recorder\":{\"args\":[\"bot\",\"--recorder-url\",\"http://moqt-recorder:8097\",\"--relay\",\"https://relay.example.com\",\"--store\",\"gs://bucket/recordings\",\"--output-dir\",\"/tmp/recordings\"],\"grace_seconds\":300,\"launcher\":{\"job\":{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-recorder-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"recorder\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"recorder\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"2Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-bot-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}},\"kind\":\"kubernetes\"},\"max_running\":4,\"max_seconds\":7200,\"options\":{\"composite\":[true,false],\"format\":[\"mp4\",\"moq\"],\"layout\":[\"combined\",\"per-track\"],\"transcribe\":[\"cohere-transcribe-2\"],\"transcribe_language\":[\"ja\",\"en\"]}},\"voice-agent\":{\"args\":[\"--relay-url\",\"https://relay.example.com\"],\"grace_seconds\":30,\"launcher\":{\"job\":{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-voice-agent-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"voice-agent\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":4500,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"voice-agent\"}},\"spec\":{\"activeDeadlineSeconds\":4500,\"containers\":[{\"image\":\"ghcr.io/example/voice-agent:1.0\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\"}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-bot-voice-agent\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}},\"kind\":\"kubernetes\"},\"max_running\":4,\"max_seconds\":3600}}"
+
+---
+# Source: moq-wasm/templates/recorder.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: moqt-recorder
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+data:
+  composite-job.json: "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-composite-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"composite\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":22500,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"composite\"}},\"spec\":{\"activeDeadlineSeconds\":22500,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"4\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"8Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}}"
+  transcribe-job.json: "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"generateName\":\"moqt-transcribe-\",\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/managed-by\":\"Helm\",\"app.kubernetes.io/name\":\"transcribe\",\"helm.sh/chart\":\"moq-wasm-0.1.0\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"backoffLimit\":0,\"template\":{\"metadata\":{\"annotations\":{\"cluster-autoscaler.kubernetes.io/safe-to-evict\":\"false\"},\"labels\":{\"app.kubernetes.io/instance\":\"moqt\",\"app.kubernetes.io/name\":\"transcribe\"}},\"spec\":{\"activeDeadlineSeconds\":8100,\"containers\":[{\"image\":\"ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111\",\"imagePullPolicy\":\"IfNotPresent\",\"name\":\"main\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"1Gi\"}}}],\"restartPolicy\":\"Never\",\"serviceAccountName\":\"moqt-recorder\",\"terminationGracePeriodSeconds\":300}},\"ttlSecondsAfterFinished\":3600}}"
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: moqt-bot-dispatcher
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+# A bot is a Job; its key is a Secret the Job owns. A Job whose Secret
+# cannot be created is deleted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: moqt-bot-dispatcher
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+
+---
+# Source: moq-wasm/templates/recorder.yaml
+# The recorder API starts the Jobs that composite, transcribe and visually
+# index a recording. The recording Job itself runs without any right here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: moqt-recorder
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: moqt-bot-dispatcher
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: moqt-bot-dispatcher
+subjects:
+  - kind: ServiceAccount
+    name: moqt-bot-dispatcher
+    namespace: moqt
+
+---
+# Source: moq-wasm/templates/recorder.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: moqt-recorder
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: moqt-recorder
+subjects:
+  - kind: ServiceAccount
+    name: moqt-recorder
+    namespace: moqt
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-bot-dispatcher
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: bot-dispatcher
+  ports:
+    - name: http
+      port: 8098
+      targetPort: http
+
+---
+# Source: moq-wasm/templates/ingest-gateway.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-ingest-gateway
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+  annotations:
+    cloud.google.com/l4-rbs: enabled
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: ingest-gateway
+  ports:
+    - name: rtmp
+      port: 1935
+      targetPort: rtmp
+      protocol: TCP
+    - name: rtmps
+      port: 443
+      targetPort: rtmps
+      protocol: TCP
+    - name: srt
+      port: 9000
+      targetPort: srt
+      protocol: UDP
+
+---
+# Source: moq-wasm/templates/recorder.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-recorder
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: recorder
+  ports:
+    - name: bots
+      port: 8097
+      targetPort: bots
+    - name: http
+      port: 8096
+      targetPort: http
+
+---
+# Source: moq-wasm/templates/redis.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-redis
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-0
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    statefulset.kubernetes.io/pod-name: moqt-relay-0
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-1
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    statefulset.kubernetes.io/pod-name: moqt-relay-1
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-2
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    statefulset.kubernetes.io/pod-name: moqt-relay-2
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay-headless
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  clusterIP: None
+  # Relays dial each other during startup, before they are ready.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+  ports:
+    - name: inner
+      port: 4434
+      protocol: UDP
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-relay
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  # Keeps sessions on their relay when relays join. With the default, None, GKE's load balancer
+  # does not track UDP connections and can send a session's packets to a relay without the session.
+  sessionAffinity: ClientIP
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: relay
+    moq-wasm.io/relay-group: main
+  ports:
+    - name: client-udp
+      port: 443
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: 443
+      targetPort: client-tcp
+      protocol: TCP
+
+---
+# Source: moq-wasm/templates/vts.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: moqt-vts
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+spec:
+  selector:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/name: vts
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+
+---
+# Source: moq-wasm/templates/bot-dispatcher.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moqt-bot-dispatcher
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: bot-dispatcher
+spec:
+  replicas: 1
+  # The volume attaches to one Pod at a time.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: bot-dispatcher
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: bot-dispatcher
+      annotations:
+        # The bot types are read once at startup.
+        checksum/types: e5a0bafc6acdc455d60e16f86c0c30cd1cfbf25025724d3678c8575876e9d45e
+    spec:
+      serviceAccountName: moqt-bot-dispatcher
+      # The image runs as uid 65532, which must be able to write the volume.
+      securityContext:
+        fsGroup: 65532
+      containers:
+        - name: bot-dispatcher
+          image: ghcr.io/nttcom/moq-wasm/bot-dispatcher:1111111111111111111111111111111111111111
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PORT
+              value: "8098"
+            - name: BOT_DISPATCHER_PUBLIC_URL
+              value: "http://moqt-bot-dispatcher:8098"
+            - name: BOT_DISPATCHER_TYPES
+              valueFrom:
+                configMapKeyRef:
+                  name: moqt-bot-dispatcher
+                  key: types.json
+            - name: BOT_DISPATCHER_STORE_URL
+              value: "file:///var/lib/bot-dispatcher/"
+            - name: BOT_DISPATCHER_VTS_URL
+              value: http://moqt-vts:8081/verify
+            - name: BOT_DISPATCHER_REGISTRY_FILE
+              value: /etc/bot-dispatcher/apps.json
+            
+          ports:
+            - name: http
+              containerPort: 8098
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          volumeMounts:
+            - name: apps
+              mountPath: /etc/bot-dispatcher
+              readOnly: true
+            - name: store
+              mountPath: /var/lib/bot-dispatcher
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+      volumes:
+        - name: apps
+          secret:
+            secretName: moq-wasm-auth
+            items:
+              - key: apps.json
+                path: apps.json
+        - name: store
+          persistentVolumeClaim:
+            claimName: moqt-bot-dispatcher
+
+---
+# Source: moq-wasm/templates/ingest-gateway.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moqt-ingest-gateway
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: ingest-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: ingest-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: ingest-gateway
+      annotations:
+        # Moving the Pod to another node would cut every stream.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      serviceAccountName: moqt-ingest-gateway
+      containers:
+        - name: ingest-gateway
+          image: ghcr.io/nttcom/moq-wasm/ingest-gateway:1111111111111111111111111111111111111111
+          imagePullPolicy: IfNotPresent
+          args:
+            - listen
+            - --rtmp-addr=0.0.0.0:1935
+            - --rtmps-addr=0.0.0.0:1936
+            - --tls-cert=/etc/ingest-gateway/tls/cert.pem
+            - --tls-key=/etc/ingest-gateway/tls/key.pem
+            - --srt-addr=0.0.0.0:9000
+            - --moqt-url=https://relay.example.com
+          env:
+            # Stream keys are checked against the app registry.
+            - name: INGEST_GATEWAY_REGISTRY_FILE
+              value: /etc/ingest-gateway/registry/apps.json
+          ports:
+            - name: rtmp
+              containerPort: 1935
+              protocol: TCP
+            - name: rtmps
+              containerPort: 1936
+              protocol: TCP
+            - name: srt
+              containerPort: 9000
+              protocol: UDP
+          readinessProbe:
+            tcpSocket:
+              port: rtmp
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/ingest-gateway/tls
+              readOnly: true
+            - name: apps
+              mountPath: /etc/ingest-gateway/registry
+              readOnly: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+      volumes:
+        - name: tls
+          secret:
+            secretName: relay-tls
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+        - name: apps
+          secret:
+            secretName: moq-wasm-auth
+            items:
+              - key: apps.json
+                path: apps.json
+
+---
+# Source: moq-wasm/templates/recorder.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moqt-recorder
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: recorder
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: recorder
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: recorder
+      annotations:
+        # The Job manifests are read once at startup.
+        checksum/jobs: db80bce7fdbef674db9d6a65ee74f2d2fb13c27c7f9f9ab4ddd9c64de4f49bad
+    spec:
+      serviceAccountName: moqt-recorder
+      # A finish under way starts up to three Jobs, 10 s each at most, before
+      # the Pod ends.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: recorder
+          image: ghcr.io/nttcom/moq-wasm/recorder:1111111111111111111111111111111111111111
+          imagePullPolicy: IfNotPresent
+          args:
+            - serve
+            - --listen
+            - 0.0.0.0:8096
+            # For the recording Jobs only: the Ingress does not route it.
+            - --bot-listen
+            - 0.0.0.0:8097
+            - --relay
+            - https://relay.example.com
+            - --store
+            - gs://bucket/recordings
+            - --launcher
+            - kubernetes
+            - --composite-job
+            - /etc/recorder/composite-job.json
+            - --transcribe-job
+            - /etc/recorder/transcribe-job.json
+            # Where each follow-up Job downloads a recording inside its own Pod.
+            - --work-dir
+            - /tmp/recordings
+          env:
+            - name: AUTH_VTS_URL
+              value: http://moqt-vts:8081/verify
+            - name: RECORDER_SEARCH_RETENTION_DAYS
+              value: "30"
+          ports:
+            - name: http
+              containerPort: 8096
+            - name: bots
+              containerPort: 8097
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          volumeMounts:
+            - name: jobs
+              mountPath: /etc/recorder
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+      volumes:
+        - name: jobs
+          configMap:
+            name: moqt-recorder
+
+---
+# Source: moq-wasm/templates/redis.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moqt-redis
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:8.8.0@sha256:2838d5524559494f6f1cd66e97e76b200d64a633a8614200620755ed395daf32
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+
+---
+# Source: moq-wasm/templates/vts.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moqt-vts
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: vts
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: vts
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: vts
+    spec:
+      serviceAccountName: moqt-vts
+      containers:
+        - name: vts
+          image: ghcr.io/nttcom/moq-wasm/vts:1111111111111111111111111111111111111111
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: VTS_PORT
+              value: "8081"
+            - name: VTS_APPS_FILE
+              value: /etc/vts/apps.json
+            
+          ports:
+            - name: http
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          volumeMounts:
+            - name: apps
+              mountPath: /etc/vts
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+      volumes:
+        - name: apps
+          secret:
+            secretName: moq-wasm-auth
+            items:
+              - key: apps.json
+                path: apps.json
+
+---
+# Source: moq-wasm/templates/relay.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: moqt-relay
+  labels:
+    app.kubernetes.io/instance: moqt
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: moq-wasm-0.1.0
+    app.kubernetes.io/name: relay
+spec:
+  serviceName: moqt-relay-headless
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: moqt
+      app.kubernetes.io/name: relay
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: moqt
+        app.kubernetes.io/name: relay
+        moq-wasm.io/relay-group: main
+      annotations:
+        # Moving the Pod to another node would disconnect every client of the relay.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      # Longer than RELAY_DRAIN_TIMEOUT_SECS (30 s) so that clients get GOAWAY and time to leave.
+      terminationGracePeriodSeconds: 45
+      # Required, because an autoscaler adds no node for a preference: one node would hold every relay.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: moqt
+                  app.kubernetes.io/name: relay
+      containers:
+        - name: relay
+          image: ghcr.io/nttcom/moq-wasm/relay:1111111111111111111111111111111111111111
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: RELAY_ID
+              value: $(POD_NAME)
+            - name: RELAY_ADVERTISE_HOST
+              value: $(POD_NAME).moqt-relay-headless.moqt.svc.cluster.local
+            - name: RELAY_PUBLIC_HOST
+              value: "relay-$(POD_INDEX).example.com:443"
+            # Unprivileged ports, so the non-root image needs no capability.
+            - name: RELAY_PORT
+              value: "4433"
+            - name: RELAY_INNER_PORT
+              value: "4434"
+            - name: RELAY_CERT_DIR
+              value: /etc/relay/tls
+            - name: RELAY_INNER_CERT_DIR
+              value: /etc/relay/inner-tls
+            - name: RELAY_INNER_CA_FILE
+              value: /etc/relay/inner-tls/cert.pem
+            - name: REDIS_URL
+              value: "redis://moqt-redis:6379"
+            - name: AUTH_VTS_URL
+              value: http://moqt-vts:8081/verify
+            - name: AUTH_RELAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moq-wasm-auth
+                  key: relay-token
+            
+          ports:
+            - name: client-udp
+              containerPort: 4433
+              protocol: UDP
+            - name: client-tcp
+              containerPort: 4433
+              protocol: TCP
+            - name: inner
+              containerPort: 4434
+              protocol: UDP
+          readinessProbe:
+            tcpSocket:
+              port: client-tcp
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/relay/tls
+              readOnly: true
+            - name: inner-tls
+              mountPath: /etc/relay/inner-tls
+              readOnly: true
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: tls
+          secret:
+            secretName: relay-tls
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+        - name: inner-tls
+          secret:
+            secretName: moqt-relay-inner-tls
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem

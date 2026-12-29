@@ -244,7 +244,7 @@ fn node_pool_updates() {
         &update("/node_config/0/labels", json!({}), json!({"a": "b"})),
         "node-pool",
         Level::Note,
-        "ラベルや taint",
+        "ラベルやタグ",
     );
     assert_only(
         &update("/version", json!("1.34"), json!("1.35")),
@@ -624,4 +624,166 @@ fn the_state_knows_what_sits_in_what() {
         Some("google_compute_subnetwork.relay")
     );
     assert_eq!(parent("google_storage_bucket.recordings"), None);
+}
+
+/// A firewall policy rule as the provider plans it.
+fn policy_rule(action: &str, ranges: Value) -> Value {
+    made_up(
+        "google_compute_network_firewall_policy_rule",
+        &["create"],
+        Value::Null,
+        json!({"action": action, "direction": "INGRESS", "priority": 10, "match": [{"src_ip_ranges": ranges, "layer4_configs": [{"ip_protocol": "udp"}]}]}),
+    )
+}
+
+#[test]
+fn a_new_rule_or_route_may_cut_what_runs() {
+    let route = made_up(
+        "google_compute_route",
+        &["create"],
+        Value::Null,
+        json!({"dest_range": "0.0.0.0/0", "priority": 1, "next_hop_ip": "10.0.0.250"}),
+    );
+    for plan in [
+        policy_rule("deny", json!(["10.0.0.0/8", "35.191.0.0/16"])),
+        policy_rule("deny", json!(["0.0.0.0/0"])),
+        route,
+        made_up(
+            "google_compute_security_policy_rule",
+            &["create"],
+            Value::Null,
+            json!({"action": "deny(403)", "priority": 1}),
+        ),
+    ] {
+        let review = review(&plan);
+        assert_only(&review, "network", Level::Unknown, "通信の許可や経路");
+        assert!(review.passed.iter().all(|check| check.rule != "exposure"));
+    }
+}
+
+#[test]
+fn a_new_kind_of_resource_is_not_harmless_by_itself() {
+    for kind in [
+        "google_org_policy_policy",
+        "google_compute_project_metadata",
+        "google_secret_manager_secret_version",
+    ] {
+        let review = review(&made_up(kind, &["create"], Value::Null, json!({"a": 1})));
+        assert_only(&review, "unexplained", Level::Unknown, "影響を知らない");
+    }
+    let review = review(&made_up(
+        "google_compute_address",
+        &["create"],
+        Value::Null,
+        json!({"name": "x"}),
+    ));
+    assert_eq!(review.verdict, Verdict::Clear, "{:#?}", review.findings);
+}
+
+#[test]
+fn a_taint_that_evicts_is_not_one_that_only_blocks() {
+    let tainted = |pool: &str, effect: &str| {
+        only(&format!("google_container_node_pool.{pool}"), |change| {
+            change["actions"] = json!(["update"]);
+            change["before"]["node_config"][0]["taint"] = json!([]);
+            change["after"] = change["before"].clone();
+            change["after"]["node_config"][0]["taint"] =
+                json!([{"key": "maintenance", "value": "true", "effect": effect}]);
+            change["after_unknown"] = json!({});
+        })
+    };
+    let relays = tainted("relay", "NO_EXECUTE");
+    assert_only(
+        &review(&relays),
+        "node-pool",
+        Level::Stop,
+        "一斉に追い出されます",
+    );
+    assert_only(
+        &review_with(&relays, Fetched::Unavailable("つながりません".into())),
+        "node-pool",
+        Level::Stop,
+        "一斉に追い出されます",
+    );
+    assert_only(
+        &review(&tainted("service", "NO_EXECUTE")),
+        "node-pool",
+        Level::Caution,
+        "Pod が追い出されます",
+    );
+    assert_only(
+        &review(&tainted("relay", "NO_SCHEDULE")),
+        "node-pool",
+        Level::Caution,
+        "taint が変わります",
+    );
+
+    // Relays that tolerate the taint stay.
+    let mut state = live();
+    let tolerant = json!([{
+        "kind": "StatefulSet",
+        "metadata": {"name": "moqt-relay", "labels": {"app.kubernetes.io/name": "relay"}},
+        "spec": {"replicas": 2, "template": {"spec": {"tolerations": [{"key": "maintenance", "operator": "Exists"}]}}}
+    }]);
+    state.objects = serde_json::from_value(tolerant).unwrap();
+    assert_only(
+        &review_with(&relays, Fetched::Known(state)),
+        "node-pool",
+        Level::Caution,
+        "Pod が追い出されます",
+    );
+}
+
+#[test]
+fn cloud_run_without_instances_is_stopped() {
+    let scaled = |scaling: Value| {
+        only("google_cloud_run_v2_service.console", |change| {
+            change["after"] = change["before"].clone();
+            change["after"]["scaling"] = json!([scaling]);
+            change["after_unknown"] = json!({});
+        })
+    };
+    assert_only(
+        &review(&scaled(
+            json!({"scaling_mode": "MANUAL", "manual_instance_count": 0}),
+        )),
+        "cloud-run",
+        Level::Stop,
+        "0 台に固定",
+    );
+    assert_only(
+        &review(&scaled(json!({"max_instance_count": 1}))),
+        "cloud-run",
+        Level::Caution,
+        "インスタンス数",
+    );
+}
+
+#[test]
+fn every_way_to_open_a_resource_is_seen() {
+    for (kind, after) in [
+        (
+            "google_storage_bucket_iam_policy",
+            json!({"policy_data": "{\"bindings\":[{\"members\":[\"allUsers\"],\"role\":\"roles/storage.objectViewer\"}]}"}),
+        ),
+        (
+            "google_storage_bucket_acl",
+            json!({"role_entity": ["READER:allUsers"]}),
+        ),
+        (
+            "google_bigquery_dataset",
+            json!({"access": [{"special_group": "allAuthenticatedUsers"}]}),
+        ),
+        (
+            "google_cloud_run_v2_service",
+            json!({"ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY", "invoker_iam_disabled": true}),
+        ),
+        (
+            "google_sql_database_instance",
+            json!({"settings": [{"ip_configuration": [{"authorized_networks": [{"value": "0.0.0.0/0"}]}]}]}),
+        ),
+    ] {
+        let review = review(&made_up(kind, &["create"], Value::Null, after));
+        assert_says(&review, "exposure", Level::Caution, "インターネット全体");
+    }
 }

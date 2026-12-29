@@ -1,0 +1,1 @@
+relay: {service: {loadBalancerIPs: [198.51.100.1, 198.51.100.2, 198.51.100.3], shared: {loadBalancerIP: 198.51.100.9}}}

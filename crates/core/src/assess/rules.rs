@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use super::{Input, Level, Report};
 use crate::{
-    diff::{Effect, ObjectChange},
+    diff::{Action, Effect, FieldChange, ObjectChange, is_explained},
     live::{Fetched, LiveState},
-    object::ObjectId,
+    object::{ManifestSet, ObjectId},
     phase::Phase,
     relay::{RelayGroup, Topology, host_of, image_tag},
 };
@@ -37,6 +37,7 @@ const RULES: &[(&str, Rule)] = &[
     ("rejected-update", rejected_update),
     ("data-loss", data_loss),
     ("shared-address", shared_address),
+    ("addresses", addresses),
     ("standby-gets-clients", standby_gets_clients),
     ("target-ready", target_ready),
     ("public-host", public_host),
@@ -53,6 +54,8 @@ const RULES: &[(&str, Rule)] = &[
     ("image-name", image_name),
     ("sessions", sessions),
     ("services", services),
+    ("missing-secrets", missing_secrets),
+    ("unexplained", unexplained),
 ];
 
 pub(super) fn run(context: &Context) -> Report {
@@ -300,6 +303,124 @@ fn shared_address(context: &Context, report: &mut Report) {
         }
         _ => {}
     }
+}
+
+/// Clients and DNS know the addresses and ports of the Services.
+fn addresses(context: &Context, report: &mut Report) {
+    if let (Some(before), None) = (&context.before.shared, &context.after.shared)
+        && context.after.running().next().is_some()
+    {
+        report
+            .add(
+                Level::Stop,
+                "共有アドレスがなくなります",
+                "クライアントが最初につなぐ入口が消えます。relayUrl や DNS がこのアドレスを指していると、新しい接続はすべて失敗します。",
+                "relay.service.shared.enabled を true に戻します。やめる場合は、すべてのクライアントを各リレーの公開名へ移してから、別の手順で行います。",
+            )
+            .because([format!("Service/{} を削除", before.service)])
+            .documented_in(README_RELAYS);
+    }
+    let serving = context.before.serving();
+    let shared = context.before.shared.as_ref().map(|shared| &shared.service);
+    let (mut cut, mut standby) = (Vec::new(), Vec::new());
+    for change in context.changes.iter().filter(|change| {
+        matches!(change.id.kind.as_str(), "Service" | "Ingress")
+            && matches!(change.action, Action::Update | Action::Delete)
+    }) {
+        let name = &change.id.name;
+        // The chart gives each relay a Service with the name of its Pod.
+        let group = context
+            .before
+            .running()
+            .find(|group| group.pods().any(|pod| pod == *name));
+        if shared == Some(name) || group.is_some() {
+            let moved: Vec<String> = change
+                .fields
+                .iter()
+                .filter(|field| {
+                    let known: Vec<String> = context.live().map_or_else(Vec::new, |live| {
+                        let ips = live.load_balancer_ips(name);
+                        ips.iter().map(ToString::to_string).collect()
+                    });
+                    // Writing down the address it already has moves nothing.
+                    let kept = field.path == "spec.loadBalancerIP"
+                        && field.after.as_ref().is_some_and(|ip| known.contains(ip));
+                    !kept
+                        && ["spec.loadBalancerIP", "spec.ports", "spec.type"]
+                            .iter()
+                            .any(|prefix| field.path.starts_with(prefix))
+                })
+                .map(|field| evidence(&change.id.to_string(), field))
+                .collect();
+            if group.is_none_or(|group| serving.contains(&*group.name)) {
+                cut.extend(moved);
+            } else {
+                standby.extend(moved);
+            }
+            continue;
+        }
+        let goes_with_it = context
+            .changes
+            .iter()
+            .any(|other| other.effect == Effect::Stopped && other.id.name == *name);
+        if change.effect == Effect::Closed && !goes_with_it {
+            report
+                .add(
+                    Level::Caution,
+                    format!("{name} の入口がなくなります"),
+                    "このアドレスを使っているものは、つながらなくなります。",
+                    "使っているものがないことを確かめます。",
+                )
+                .because([format!("{} を削除", change.id)]);
+        }
+        let spec: Vec<String> = change
+            .fields
+            .iter()
+            .filter(|field| field.path.starts_with("spec."))
+            .map(|field| evidence(&change.id.to_string(), field))
+            .collect();
+        if !spec.is_empty() {
+            report
+                .add(
+                    Level::Caution,
+                    format!("{name} のつなぎ先が変わります"),
+                    "前のアドレスやポートを使っているものは、つながらなくなります。",
+                    "使っている側の設定と DNS も、一緒に変わることを確かめます。",
+                )
+                .because(spec);
+        }
+    }
+    if !cut.is_empty() {
+        report
+            .add(
+                Level::Stop,
+                "現用のリレーのアドレスやポートが変わります",
+                "ロードバランサーが作り直され、今のアドレスとポートはすぐに使えなくなります。DNS と、GOAWAY で案内する公開名は、前のアドレスを指したままです。",
+                "現用のグループでは変えません。新しいアドレスは relay.groups に足すグループに付け、BG 手順で切り替えます。",
+            )
+            .because(cut)
+            .documented_in(README_RELAYS);
+    }
+    if !standby.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "待機中のリレーのアドレスやポートが変わります",
+                "切り替えのとき、GOAWAY は公開名へ案内します。DNS が前のアドレスのままだと、クライアントは移れません。",
+                "適用した後に、公開名の DNS を新しいアドレスへ向けます。",
+            )
+            .because(standby)
+            .documented_in(README_RELAYS);
+    }
+}
+
+fn evidence(target: &str, field: &FieldChange) -> String {
+    format!(
+        "{target}: {} {} → {}",
+        field.path,
+        field.before.as_deref().unwrap_or("なし"),
+        field.after.as_deref().unwrap_or("なし")
+    )
 }
 
 fn standby_gets_clients(context: &Context, report: &mut Report) {
@@ -565,6 +686,23 @@ fn certificate(context: &Context, report: &mut Report) {
         .map(|group| group.name.as_str())
         .collect();
     if self_signed.is_empty() {
+        return;
+    }
+    let replaced: Vec<&str> = context
+        .kept()
+        .filter(|(old, new)| !old.self_signed && new.self_signed)
+        .map(|(old, _)| old.name.as_str())
+        .collect();
+    if !replaced.is_empty() {
+        report
+            .add(
+                Level::Stop,
+                "リレーの証明書が、自己署名に変わります",
+                "ブラウザは接続できなくなります。",
+                "relay.tls.secretName を、今の証明書の Secret に戻します。",
+            )
+            .because([format!("対象: {}", join(replaced))])
+            .documented_in(README_INSTALL);
         return;
     }
     report
@@ -1150,4 +1288,131 @@ fn services(context: &Context, report: &mut Report) {
                 .because(evidence);
         }
     }
+}
+
+/// The Secrets the Pods cannot start without, each with who needs it.
+pub(crate) fn needed_secrets(after: &ManifestSet) -> BTreeMap<String, ObjectId> {
+    let mut needed = BTreeMap::new();
+    for (id, object) in after.iter() {
+        if object.pointer("/spec/replicas") == Some(&0.into()) {
+            continue;
+        }
+        let pod = &object["spec"]["template"]["spec"];
+        let list = |value: &Value, name: &str| value[name].as_array().cloned().unwrap_or_default();
+        let volumes = list(pod, "volumes");
+        let containers: Vec<Value> = ["initContainers", "containers"]
+            .iter()
+            .flat_map(|name| list(pod, name))
+            .collect();
+        let mounted = volumes
+            .iter()
+            .map(|volume| (&volume["secret"], "secretName"));
+        let projected: Vec<Value> = volumes
+            .iter()
+            .flat_map(|volume| list(&volume["projected"], "sources"))
+            .collect();
+        let projected = projected.iter().map(|source| (&source["secret"], "name"));
+        let variables: Vec<Value> = containers
+            .iter()
+            .flat_map(|container| list(container, "env"))
+            .collect();
+        let variables = variables
+            .iter()
+            .map(|variable| (&variable["valueFrom"]["secretKeyRef"], "name"));
+        let whole: Vec<Value> = containers
+            .iter()
+            .flat_map(|container| list(container, "envFrom"))
+            .collect();
+        let whole = whole.iter().map(|source| (&source["secretRef"], "name"));
+        for (reference, name) in mounted.chain(projected).chain(variables).chain(whole) {
+            if let Some(name) = reference[name].as_str()
+                && reference["optional"] != true
+                && after.get("Secret", name).is_none()
+            {
+                needed.entry(name.to_owned()).or_insert_with(|| id.clone());
+            }
+        }
+    }
+    needed
+}
+
+fn missing_secrets(context: &Context, report: &mut Report) {
+    let needed = needed_secrets(context.input.after);
+    if needed.is_empty() {
+        return;
+    }
+    let show = |(name, user): (&String, &ObjectId)| format!("{user}: Secret/{name}");
+    match context.input.secrets {
+        Fetched::Known(existing) => {
+            let missing: Vec<String> = needed
+                .iter()
+                .filter(|(name, _)| !existing.contains(*name))
+                .map(show)
+                .collect();
+            if missing.is_empty() {
+                report.pass("必要な Secret はすべてクラスタにある");
+                return;
+            }
+            report
+                .add(
+                    Level::Stop,
+                    "必要な Secret がクラスタにありません",
+                    "Pod が起動できません。1 台ずつ入れ替わるリレーは、最初の 1 台が止まったまま進まなくなります。",
+                    "先に Secret を作るか、values の名前を直します。",
+                )
+                .because(missing)
+                .documented_in(KUBERNETES);
+        }
+        Fetched::Unavailable(reason) => {
+            report
+                .add(
+                    Level::Unknown,
+                    "必要な Secret があるかを確かめていません",
+                    "ない場合、Pod が起動できません。",
+                    "kubectl get secrets で、名前があることを確かめます。",
+                )
+                .because(needed.iter().map(show))
+                .because([reason.clone()]);
+        }
+    }
+}
+
+/// What no other rule looks at must not pass as harmless.
+fn unexplained(context: &Context, report: &mut Report) {
+    let mut unknown = Vec::new();
+    for change in context.changes {
+        // Rejected as a whole, which `rejected-update` says.
+        if change.effect == Effect::Rejected {
+            continue;
+        }
+        if change.fields.is_empty() && change.effect == Effect::Unexplained {
+            let verb = if change.action == Action::Delete {
+                "削除"
+            } else {
+                "作成"
+            };
+            unknown.push(format!("{} を{verb}", change.id));
+        }
+        unknown.extend(
+            change
+                .fields
+                .iter()
+                .filter(|field| !is_explained(&change.id.kind, &field.path))
+                .map(|field| evidence(&change.id.to_string(), field)),
+        );
+    }
+    if unknown.is_empty() {
+        if !context.changes.is_empty() {
+            report.pass("すべての変更の影響が分かっている");
+        }
+        return;
+    }
+    report
+        .add(
+            Level::Unknown,
+            "Cutover が影響を知らない変更があります",
+            "止まるもの、つながらなくなるものがあるかどうかを判断できません。",
+            "それぞれの公式ドキュメントで、動いているものへの影響を確かめます。",
+        )
+        .because(unknown);
 }

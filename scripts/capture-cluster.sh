@@ -10,6 +10,7 @@ helm=(helm --kube-context "$context" -n moqt)
 of=(-l app.kubernetes.io/instance=moqt -o json)
 "${kube[@]}" get statefulsets.apps,deployments.apps,services,persistentvolumeclaims "${of[@]}" >"$to/workloads.json"
 "${kube[@]}" get pods "${of[@]}" >"$to/pods.json"
+"${kube[@]}" get secrets -o name >"$to/secrets.txt"
 "${kube[@]}" get nodes -o json | jq -c 'del(.items[].status.images)' >"$to/nodes.json"
 redis=$("${kube[@]}" get pods -o name | grep -- -redis-)
 # The keys that Cutover's own script returns, in the same shape.

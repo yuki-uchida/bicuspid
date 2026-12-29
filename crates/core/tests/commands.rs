@@ -2,8 +2,11 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
+use std::path::PathBuf;
+
 use cutover_core::{
-    collect::{Change, Snapshot},
+    collect::{Change, InputDigest, Snapshot},
+    config::Terraform,
     live::Fetched,
     record::{self, Acknowledged, Record, open_point},
     recording::Recording,
@@ -11,23 +14,36 @@ use cutover_core::{
     review::Review,
 };
 
-fn cutover(set: &[&str], installed: bool) -> Review {
-    let recording = Recording::parse(include_str!("recordings/moved.jsonl")).unwrap();
-    let mut snapshot: Snapshot = recording.review.unwrap();
-    // The chart and the values are not on this machine.
-    snapshot.digests.clear();
-    snapshot.change = Change::Upgrade {
-        chart: "/work/chart dir".into(),
-        values: vec!["/work/values.yaml".into()],
-        set: set.iter().map(ToString::to_string).collect(),
-    };
-    if !installed {
-        let Fetched::Known(live) = &mut snapshot.live else {
-            panic!("the cluster is in the recording")
-        };
-        live.release.revision = 0;
+/// A cutover whose chart and values are files of this machine.
+struct Desk(tempfile::TempDir);
+
+impl Desk {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new().prefix("a desk").tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("chart")).unwrap();
+        std::fs::write(dir.path().join("chart/Chart.yaml"), "name: x").unwrap();
+        std::fs::write(dir.path().join("values.yaml"), "a: 1").unwrap();
+        Self(dir)
     }
-    snapshot.review()
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn snapshot(&self, set: &[&str]) -> Snapshot {
+        let recording = Recording::parse(include_str!("recordings/moved.jsonl")).unwrap();
+        let mut snapshot = recording.review.unwrap();
+        let (chart, values) = (self.path("chart"), self.path("values.yaml"));
+        snapshot.digests = [&chart, &values]
+            .map(|path| InputDigest::of(path).unwrap())
+            .into();
+        snapshot.change = Change::Upgrade {
+            chart,
+            values: vec![values],
+            set: set.iter().map(ToString::to_string).collect(),
+        };
+        snapshot
+    }
 }
 
 fn approve(review: &Review) -> Result<Record, String> {
@@ -40,33 +56,94 @@ fn approve(review: &Review) -> Result<Record, String> {
 
 #[test]
 fn an_upgrade_names_everything_that_was_reviewed() {
+    let desk = Desk::new();
+    let command = approve(&desk.snapshot(&["relay.replicas=2"]).review())
+        .unwrap()
+        .command;
+    let dir = desk.0.path().display();
     assert_eq!(
-        approve(&cutover(&["relay.replicas=2"], true))
-            .unwrap()
-            .command,
-        "helm upgrade moqt '/work/chart dir' --kube-context kind-cutover-e2e --namespace moqt \
-         --reset-values --values /work/values.yaml --set relay.replicas=2"
+        command,
+        format!(
+            "helm upgrade moqt '{dir}/chart' --kube-context kind-cutover-e2e --namespace moqt \
+             --reset-values --values '{dir}/values.yaml' --set relay.replicas=2"
+        )
     );
 }
 
 #[test]
 fn a_first_release_is_installed() {
-    let command = approve(&cutover(&[], false)).unwrap().command;
+    let desk = Desk::new();
+    let mut snapshot = desk.snapshot(&[]);
+    let Fetched::Known(live) = &mut snapshot.live else {
+        panic!("the cluster is in the recording")
+    };
+    live.release.revision = 0;
+    let command = approve(&snapshot.review()).unwrap().command;
     assert!(command.starts_with("helm install moqt "), "{command}");
     assert!(!command.contains("--reset-values"), "{command}");
 }
 
 #[test]
 fn a_secret_that_was_not_kept_cannot_be_applied() {
-    let review = cutover(&["auth.token=‹非表示›"], true);
+    let desk = Desk::new();
+    let review = desk.snapshot(&["auth.token=‹非表示›"]).review();
     let reason = open_point(&review, &Acknowledged::default(), "").unwrap();
     assert!(reason.contains("--set の秘密"), "{reason}");
     assert_eq!(approve(&review).unwrap_err(), reason);
 }
 
+/// A review somebody sent, with other files than the ones that were judged.
+#[test]
+fn files_nobody_reviewed_are_not_applied() {
+    let desk = Desk::new();
+    std::fs::write(desk.path("other.yaml"), "a: 2").unwrap();
+    let mut snapshot = desk.snapshot(&[]);
+    let Change::Upgrade { values, .. } = &mut snapshot.change else {
+        panic!("it is an upgrade")
+    };
+    values.push(desk.path("other.yaml"));
+    let reason = approve(&snapshot.review()).unwrap_err();
+    assert!(reason.contains("合っていない"), "{reason}");
+}
+
+#[test]
+fn a_file_that_changed_since_is_not_applied() {
+    let desk = Desk::new();
+    let review = desk.snapshot(&[]).review();
+    std::fs::write(desk.path("values.yaml"), "a: 2").unwrap();
+    let reason = approve(&review).unwrap_err();
+    assert!(reason.contains("values.yaml が変わりました"), "{reason}");
+}
+
+/// The plan would also apply what this review does not show.
+#[test]
+fn the_release_of_a_larger_plan_is_not_applied_alone() {
+    let desk = Desk::new();
+    let plan = desk.path("tfplan");
+    std::fs::write(&plan, "plan").unwrap();
+    let mut snapshot = desk.snapshot(&[]);
+    snapshot.digests.push(InputDigest::of(&plan).unwrap());
+    snapshot.change = Change::Terraform {
+        settings: Terraform {
+            dir: "/infra".into(),
+            plan: None,
+            log: None,
+        },
+        plan: plan.clone(),
+    };
+    assert_eq!(
+        approve(&snapshot.review()).unwrap().command,
+        format!("terraform -chdir=/infra apply '{}'", plan.display())
+    );
+    snapshot.plan_has_more = true;
+    let reason = approve(&snapshot.review()).unwrap_err();
+    assert!(reason.contains("リリースのほかも変えます"), "{reason}");
+}
+
 #[test]
 fn a_record_says_who_when_and_what() {
-    let review = cutover(&[], true);
+    let desk = Desk::new();
+    let review = desk.snapshot(&[]).review();
     let mut record = approve(&review).unwrap();
     record.reviewed_at = "2026-07-02T12:00:00Z".parse().unwrap();
     for text in [

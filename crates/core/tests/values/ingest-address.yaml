@@ -1,0 +1,1 @@
+ingestGateway: {service: {loadBalancerIP: 198.51.100.20}}

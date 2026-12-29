@@ -1,7 +1,7 @@
 //! Reads one environment through `exec` into the types the rest works on.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    assess::{Assessment, Input, assess},
+    assess::{Assessment, Input, assess, needed_secrets},
     config::{Environment, SessionSource, Terraform},
     exec::{Query, Target, Tools},
     live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release, parse_presence},
@@ -63,6 +63,7 @@ struct Rendering {
     values: Vec<PathBuf>,
     set: Vec<(&'static str, String)>,
     inputs: Vec<InputDigest>,
+    plan_has_more: bool,
     _files: Option<ReleaseInputs>,
 }
 
@@ -80,6 +81,15 @@ pub struct Snapshot {
     pub after: ManifestSet,
     pub live: Fetched<LiveState>,
     pub endpoints: BTreeMap<String, Fetched<Endpoint>>,
+    #[serde(default = "no_secret_names")]
+    pub secrets: Fetched<BTreeSet<String>>,
+    /// The Terraform plan changes something besides the release.
+    #[serde(default)]
+    pub plan_has_more: bool,
+}
+
+fn no_secret_names() -> Fetched<BTreeSet<String>> {
+    Fetched::Unavailable("この確認には Secret の名前が入っていません".to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,6 +118,7 @@ impl Snapshot {
             after: &self.after,
             live: &self.live,
             endpoints: &self.endpoints,
+            secrets: &self.secrets,
         })
     }
 
@@ -120,13 +131,34 @@ impl Snapshot {
         Ok(snapshot)
     }
 
+    /// Whether the digests vouch for all of `files`. A saved review that was
+    /// edited by hand may name others.
+    fn covers<'a>(&self, files: impl IntoIterator<Item = &'a PathBuf>) -> bool {
+        files
+            .into_iter()
+            .all(|file| self.digests.iter().any(|digest| digest.path == *file))
+    }
+
     /// The command that applies exactly what was reviewed.
     fn command(&self) -> Result<String, &'static str> {
         let place = &self.place;
         let (chart, values, set) = match &self.change {
             Change::Upgrade { chart, values, set } => (chart, values, set),
-            Change::Terraform { settings, plan } => return settings.apply_command(plan),
+            Change::Terraform { .. } if self.plan_has_more => {
+                return Err(
+                    "この plan はリリースのほかも変えます。適用のコマンドは「Terraform（インフラ全体）」の確認で出します",
+                );
+            }
+            Change::Terraform { settings, plan } => {
+                if !self.covers([plan]) {
+                    return Err(NOT_COVERED);
+                }
+                return settings.apply_command(plan);
+            }
         };
+        if !self.covers(std::iter::once(chart).chain(values)) {
+            return Err(NOT_COVERED);
+        }
         if set
             .iter()
             .any(|assignment| assignment.contains(HIDDEN_VALUE))
@@ -203,6 +235,14 @@ impl Snapshot {
                         }
                     },
                 ),
+                (
+                    "読んだファイル",
+                    self.digests
+                        .iter()
+                        .map(|digest| digest.path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("、"),
+                ),
                 ("現在の revision", revision),
                 ("確認した時刻", review::time(self.taken_at)),
             ],
@@ -231,7 +271,7 @@ impl Place {
 }
 
 impl InputDigest {
-    pub(crate) fn of(path: &Path) -> Result<Self> {
+    pub fn of(path: &Path) -> Result<Self> {
         Ok(Self {
             path: path.to_owned(),
             sha256: digest(path)?,
@@ -393,6 +433,7 @@ impl Reader<'_> {
                     .iter()
                     .map(|assignment| ("--set", assignment.clone()))
                     .collect(),
+                plan_has_more: false,
                 _files: None,
             }),
             Change::Terraform { settings, plan } => {
@@ -409,6 +450,7 @@ impl Reader<'_> {
                     chart: release.chart.clone(),
                     values: release.values.clone(),
                     set: release.set.clone(),
+                    plan_has_more: release.plan_has_more,
                     _files: Some(release),
                 })
             }
@@ -439,6 +481,19 @@ impl Reader<'_> {
             (before, join(after))
         });
         let (before, after) = (before?, after?);
+        let needed = needed_secrets(&after);
+        let secrets = if needed.is_empty() {
+            Ok(BTreeSet::new())
+        } else {
+            self.ask(&Query::SecretNames).map(|names| {
+                names
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("secret/"))
+                    .filter(|name| needed.contains_key(*name))
+                    .map(str::to_owned)
+                    .collect()
+            })
+        };
         let (old, new) = (
             Topology::from_manifests(&before),
             Topology::from_manifests(&after),
@@ -481,19 +536,42 @@ impl Reader<'_> {
             after,
             live: Fetched::Known(live),
             endpoints: probe::probe_all(hosts),
+            secrets: Fetched::from_result(secrets),
+            plan_has_more: rendering.plan_has_more,
         })
     }
 }
 
 const HIDDEN_VALUE: &str = "‹非表示";
+const NOT_COVERED: &str =
+    "確認した内容と適用するファイルが合っていないため、この確認からは適用できません";
 
-fn hide_assignment(assignment: &str) -> String {
-    match assignment.split_once('=') {
-        Some((name, _)) if crate::object::is_sensitive_name(name) => {
-            format!("{name}={HIDDEN_VALUE}›")
+/// `--set` takes several assignments, `a=1,b=2`, and lists, `a={1,2}`.
+fn hide_assignment(assignments: &str) -> String {
+    let mut parts = vec![String::new()];
+    let mut escaped = false;
+    for c in assignments.chars() {
+        if c == ',' && !escaped {
+            parts.push(String::new());
+        } else if let Some(part) = parts.last_mut() {
+            part.push(c);
         }
-        _ => crate::object::hide_text(assignment),
+        escaped = c == '\\' && !escaped;
     }
+    let mut hiding = false;
+    let mut shown = Vec::new();
+    for part in parts {
+        if let Some((name, _)) = part.split_once('=') {
+            hiding = crate::object::is_sensitive_name(name);
+            if hiding {
+                shown.push(format!("{name}={HIDDEN_VALUE}›"));
+            }
+        }
+        if !hiding {
+            shown.push(crate::object::hide_text(&part));
+        }
+    }
+    shown.join(",")
 }
 
 fn join<T>(thread: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
@@ -520,6 +598,28 @@ mod tests {
                 .output()
                 .unwrap();
             assert_eq!(String::from_utf8(output.stdout).unwrap(), word);
+        }
+    }
+
+    #[test]
+    fn no_secret_of_a_set_flag_survives() {
+        for (given, kept) in [
+            ("a.replicas=1", "a.replicas=1"),
+            ("qdrant.apiKey=hunter2", "qdrant.apiKey=‹非表示›"),
+            (
+                "a=1,temporaryApps.signingKey=hunter2,b=2",
+                "a=1,temporaryApps.signingKey=‹非表示›,b=2",
+            ),
+            (
+                r"env.TOKEN=hunter2\,hunter2,b=x\,y",
+                r"env.TOKEN=‹非表示›,b=x\,y",
+            ),
+            (
+                "tokens={hunter2,hunter2},b={1,2}",
+                "tokens=‹非表示›,b={1,2}",
+            ),
+        ] {
+            assert_eq!(hide_assignment(given), kept);
         }
     }
 

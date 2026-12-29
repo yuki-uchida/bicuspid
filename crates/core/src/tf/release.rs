@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// What `helm template` needs to render what Terraform would apply. The files
 /// may hold secrets: they are only for the owner, and go with this value.
@@ -16,6 +16,8 @@ pub(crate) struct ReleaseInputs {
     pub chart: PathBuf,
     pub values: Vec<PathBuf>,
     pub set: Vec<(&'static str, String)>,
+    /// The plan changes something besides this release.
+    pub plan_has_more: bool,
     _files: tempfile::TempDir,
 }
 
@@ -23,10 +25,17 @@ pub(crate) struct ReleaseInputs {
 pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Result<ReleaseInputs> {
     let plan: Value =
         serde_json::from_str(text).context("terraform show の出力を JSON として読めません")?;
-    let change = plan["resource_changes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let changing = || {
+        plan["resource_changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|change| {
+                let actions = &change["change"]["actions"];
+                *actions != json!(["no-op"]) && *actions != json!(["read"])
+            })
+    };
+    let change = changing()
         .find(|change| {
             let release = |side: &str| {
                 let values = &change["change"][side];
@@ -141,6 +150,7 @@ pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Res
         chart: dir.join(chart),
         values,
         set,
+        plan_has_more: changing().count() > 1,
         _files: files,
     })
 }
