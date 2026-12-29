@@ -1,0 +1,1 @@
+relay: {diskCache: {bytes: 10737418240, storageClassName: fast}}

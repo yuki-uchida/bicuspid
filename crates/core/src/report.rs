@@ -18,6 +18,7 @@ impl Effect {
             Self::Restarted => "再起動",
             Self::Closed => "入口がなくなる",
             Self::Redirected => "接続先が変わる",
+            Self::Filtered => "通す通信が変わる",
             Self::Scaled => "台数が変わる",
             Self::Started => "新しく動く",
             Self::Unexplained => "影響不明",

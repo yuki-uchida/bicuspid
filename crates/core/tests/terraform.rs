@@ -9,6 +9,7 @@ use cutover_core::{
     config::Terraform,
     diff::Effect,
     live::{Fetched, LiveState},
+    record::{Acknowledged, open_point},
     review::Review,
     tf::{self, Plan, Snapshot},
 };
@@ -63,6 +64,7 @@ fn snapshot(plan: Plan, live: Fetched<LiveState>) -> Snapshot {
         plan,
         live,
         is_latest: Fetched::Known(true),
+        is_fresh: true,
     }
 }
 
@@ -241,6 +243,54 @@ fn node_pool_updates() {
         Level::Caution,
         "台数",
     );
+    // Two relays run on the four nodes of the pool, in one zone.
+    let sizes = |after: Value| {
+        only("google_container_node_pool.relay", |change| {
+            change["actions"] = json!(["update"]);
+            change["before"]["node_locations"] = json!(["a"]);
+            change["after"] = change["before"].clone();
+            for (field, value) in after.as_object().unwrap() {
+                change["after"][field] = value.clone();
+            }
+            change["after_unknown"] = json!({});
+        })
+    };
+    for lost in [
+        json!({"node_count": 0}),
+        json!({"node_count": 1}),
+        json!({"autoscaling": [{"min_node_count": 0, "max_node_count": 1}]}),
+        json!({"autoscaling": [{"total_max_node_count": 1}]}),
+    ] {
+        let review = review(&sizes(lost));
+        assert_only(&review, "node-pool", Level::Stop, "リレーより少なく");
+        assert_eq!(review.changes[0].effect, Effect::Stopped);
+    }
+    let elsewhere = Fetched::Unavailable("つながりません".to_owned());
+    assert_only(
+        &review_with(&sizes(json!({"node_count": 0})), elsewhere),
+        "node-pool",
+        Level::Unknown,
+        "0 台",
+    );
+    // Without the zones in the plan, the nodes that run now tell how many.
+    let mut unnamed = sizes(json!({"node_count": 1}));
+    for side in ["before", "after"] {
+        let change = &mut unnamed["resource_changes"][0]["change"];
+        change[side]
+            .as_object_mut()
+            .unwrap()
+            .remove("node_locations");
+        change["before"]["node_count"] = 2.into();
+    }
+    assert_only(
+        &review(&unnamed),
+        "node-pool",
+        Level::Stop,
+        "リレーより少なく",
+    );
+    // Two zones with a node each are enough.
+    let spread = json!({"node_count": 1, "node_locations": ["a", "b"]});
+    assert_only(&review(&sizes(spread)), "node-pool", Level::Caution, "台数");
     assert_only(
         &update("/node_config/0/labels", json!({}), json!({"a": "b"})),
         "node-pool",
@@ -392,6 +442,24 @@ fn access_and_exposure() {
         Level::Caution,
         "権限がなくなります",
     );
+    let granted = |role: &str| {
+        let after = json!({"role": role, "member": "user:someone@example.org"});
+        review(&made_up(
+            "google_project_iam_member",
+            &["create"],
+            Value::Null,
+            after,
+        ))
+    };
+    for (role, level, title) in [
+        ("roles/owner", Level::Caution, "強い権限"),
+        ("roles/iam.securityAdmin", Level::Caution, "強い権限"),
+        ("roles/cloudsql.admin", Level::Note, "管理者の権限"),
+        ("roles/storage.objectAdmin", Level::Note, "管理者の権限"),
+    ] {
+        assert_only(&granted(role), "access", level, title);
+    }
+    assert_eq!(granted("roles/viewer").verdict, Verdict::Clear);
     let open = |direction: &str| {
         let after = json!({"name": "f", "direction": direction, "allow": [{"protocol": "udp"}], "source_ranges": ["0.0.0.0/0"]});
         review(&made_up(
@@ -586,9 +654,14 @@ fn an_old_plan_is_not_trusted() {
     let mut snapshot = snapshot(plan, Fetched::Known(live()));
     snapshot.taken_at = planned_at + jiff::SignedDuration::from_hours(30);
     assert_says(&snapshot.review(), "plan-age", Level::Caution, "30 時間前");
-    // A saved review gives the same verdict when it is opened again.
+    // A saved review gives the same verdict when it is opened again, but
+    // hands out no command.
+    snapshot.is_fresh = false;
     let saved = serde_json::to_string(&snapshot).unwrap();
-    assert_eq!(Snapshot::parse(&saved).unwrap().review(), snapshot.review());
+    let opened = Snapshot::parse(&saved).unwrap().review();
+    assert_eq!(opened, snapshot.review());
+    let reason = open_point(&opened, &Acknowledged::default(), "").unwrap();
+    assert!(reason.contains("保存した確認"), "{reason}");
     snapshot.plan.planned_at = None;
     assert_says(
         &snapshot.review(),

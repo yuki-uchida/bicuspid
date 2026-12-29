@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::{
     assess::Finding,
-    collect::{InputDigest, Reader},
+    collect::{InputDigest, Reader, SAVED},
     config::{Environment, Terraform},
     diff::{Action, FieldChange, compare},
     exec::{Query, Tools},
@@ -593,6 +593,9 @@ pub struct Snapshot {
     /// Whether the plan was made on the state as it is now.
     #[serde(default = "not_compared")]
     pub is_latest: Fetched<bool>,
+    /// Read just now, not opened from a file that anyone may have edited.
+    #[serde(skip)]
+    pub is_fresh: bool,
 }
 
 /// For reviews saved before this was compared.
@@ -722,7 +725,11 @@ impl Snapshot {
             relays: Vec::new(),
             changes,
             inputs: vec![self.digest.clone()],
-            command: self.settings.apply_command(&self.digest.path),
+            command: if self.is_fresh {
+                self.settings.apply_command(&self.digest.path)
+            } else {
+                Err(SAVED)
+            },
         }
     }
 }
@@ -850,6 +857,7 @@ impl Reader<'_> {
             plan: plan?,
             live,
             is_latest,
+            is_fresh: true,
         })
     }
 }

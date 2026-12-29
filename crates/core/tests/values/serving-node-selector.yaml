@@ -1,0 +1,1 @@
+relay: {nodeSelector: {cloud.google.com/gke-nodepool: relay-pool-v2}}

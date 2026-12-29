@@ -3,9 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::object::{ManifestSet, component};
+use crate::{
+    live::Resources,
+    object::{ManifestSet, component},
+};
 
 const GROUP_LABEL: &str = "moq-wasm.io/relay-group";
 /// The relay's own default of `RELAY_DRAIN_TIMEOUT_SECS`.
@@ -34,6 +37,7 @@ pub struct RelayGroup {
     pub grace_secs: u64,
     pub headless: String,
     pub min_zones: Option<u64>,
+    pub requests: Resources,
     /// A disk cache volume is deleted with its Pod.
     pub disk_cache: bool,
     pub self_signed: bool,
@@ -69,6 +73,17 @@ impl RelayGroup {
                 .map(|ordinal| host.replace("$(POD_INDEX)", &ordinal.to_string()))
                 .collect()
         })
+    }
+
+    /// The kinds of disk its relays ask for.
+    pub fn storage_classes(&self) -> BTreeSet<&str> {
+        self.template["spec"]["volumes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|volume| volume.pointer("/ephemeral/volumeClaimTemplate/spec"))
+            .map(|claim| claim["storageClassName"].as_str().unwrap_or("既定"))
+            .collect()
     }
 
     /// The longest a relay of this group takes to stop.
@@ -217,11 +232,29 @@ fn relay_group(stateful_set: &str, value: &Value) -> RelayGroup {
             .unwrap_or_default()
             .to_owned(),
         min_zones: pod["topologySpreadConstraints"][0]["minDomains"].as_u64(),
+        requests: requests(pod),
         disk_cache: env("RELAY_DISK_CACHE_DIR").is_some(),
         self_signed: volume_secret("tls").is_some()
             && volume_secret("tls") == volume_secret("inner-tls"),
         template,
     }
+}
+
+/// What the scheduler looks for on a node. A container that only has a limit
+/// asks for as much.
+fn requests(pod: &Value) -> Resources {
+    let mut sum = Resources::default();
+    for container in pod["containers"].as_array().into_iter().flatten() {
+        let resources = &container["resources"];
+        let asked = |name: &str| match &resources["requests"][name] {
+            Value::Null => resources["limits"][name].clone(),
+            asked => asked.clone(),
+        };
+        let asked = Resources::parse(&json!({"cpu": asked("cpu"), "memory": asked("memory")}));
+        sum.cpu_millis += asked.cpu_millis;
+        sum.memory += asked.memory;
+    }
+    sum
 }
 
 /// The Service over all relays, or over all relays of one group. The Services

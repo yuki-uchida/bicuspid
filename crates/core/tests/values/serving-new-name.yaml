@@ -1,0 +1,1 @@
+relay: {publicHost: "relay-$(POD_INDEX).new.example.net:443"}

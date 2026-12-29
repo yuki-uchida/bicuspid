@@ -393,10 +393,7 @@ pub fn places(live: &LiveState) -> Fetched<Vec<Place>> {
                     ready: node.ready,
                     schedulable: node.schedulable,
                     free: relays.is_empty()
-                        && topology
-                            .groups
-                            .values()
-                            .any(|group| node.accepts(&group.node_selector)),
+                        && topology.groups.values().any(|group| node.accepts(group)),
                     relays,
                 }
             })

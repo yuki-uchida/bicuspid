@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use regex_lite::Regex;
+use regex_lite::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -83,7 +83,7 @@ impl ManifestSet {
                         value.get("kind")?.as_str()?,
                         value.pointer("/metadata/name")?.as_str()?,
                     );
-                    hide_secrets(&id.kind, &mut value);
+                    hide_secrets(&mut value);
                     Some((id, value))
                 })
                 .collect(),
@@ -154,7 +154,7 @@ fn regex(pattern: &str) -> Regex {
 
 static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)(secret|token|passw(or)?d|passphrase|credential|(private|api|access|stream|signing|encryption|session|master|license|hmac|jwt|service[-_]?account)[-_]?key|[-_]key$|authorization|webhook|cookie|[-_]dsn$)",
+        r"(?i)(secret|token|passw(or)?d|passphrase|pass$|(^|[-_.])pass[-_.]|pwd|credential|[-_]creds?$|(private|api|access|stream|signing|encryption|session|master|license|hmac|jwt|service[-_]?account)[-_]?key|[-_](key|auth|dsn|pat|sas|salt|pin)$|connection[-_]?string|authorization|webhook|cookie)",
     )
 });
 /// Names that match `SENSITIVE_NAME` but hold a reference, a path or a number.
@@ -162,7 +162,14 @@ static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// an `AUTH_SECRET` in the environment is a secret.
 static HARMLESS_NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(^|\.)(secretName|secretRef|secretKeyRef|existingSecret|authSecret|envFromSecret|automountServiceAccountToken|asr-identity-token)$|(?i:token[-_]?(ttl|expir|file|path)|ttl|_file$|_path$|tls[-_]key$)",
+        r"(^|\.)(secretName|secretRef|secretKeyRef|existingSecret|authSecret|envFromSecret|automountServiceAccountToken|asr-identity-token)$|(?i:([-_.]|token)(ttl|expir[a-z]*)([-_]?(in|at|ms|secs?|seconds|minutes|hours|days))?$|token[-_]?(file|path)$|_file$|_path$|tls[-_]key$)",
+    )
+});
+/// Environment variables hold whatever a team puts there, under any name. Only
+/// what these names end in is known to be a setting; the rest stays hidden.
+static SETTING_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)(^|[-_.])(host|hostname|port|url|uri|endpoint|addr|address|dir|path|file|bucket|database|db|table|topic|queue|cluster|project|region|zones?|env|environment|name|namespace|user|username|id|index|version|tag|level|log|mode|format|type|types|kind|sources|connections|features?|origins?|enabled?|disabled?|management|timeout|interval|period|delay|ttl|ms|secs?|seconds|minutes|hours|days|bytes|kb|mb|gb|size|count|limit|min|max|hops|retries|concurrency|workers|threads|replicas|rate|ratio|bitrate|fps|width|height|codec|lang|language|locale|model|tz|debug|verbose|backtrace)$",
     )
 });
 /// What well-known services hand out, wherever it turns up.
@@ -177,6 +184,9 @@ static JWT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"));
 static URL_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| regex(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@"));
+/// `NAME=value` and `name: value`, in a URL, a script or a message.
+static ASSIGNMENT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r#"([A-Za-z0-9_.-]+)(["']?(?:=|: ?)["']?)([^\s"'&;,]+)"#));
 static PEM: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
 });
@@ -185,7 +195,79 @@ pub(crate) fn is_sensitive_name(name: &str) -> bool {
     SENSITIVE_NAME.is_match(name) && !HARMLESS_NAME.is_match(name)
 }
 
-fn hide_secrets(kind: &str, value: &mut Value) {
+/// The same for a name that may be a path, as `--set` takes it.
+pub(crate) fn hides(name: &str) -> bool {
+    let is_variable = name.split('.').rev().skip(1).any(is_environment);
+    is_sensitive_name(name) || is_variable && !SETTING_NAME.is_match(name)
+}
+
+fn is_environment(key: &str) -> bool {
+    matches!(
+        key,
+        "env"
+            | "extraEnv"
+            | "env_variables"
+            | "environment_variables"
+            | "build_environment_variables"
+    )
+}
+
+fn hide_environment(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (name, entry) in map.iter_mut() {
+                hide_variable(name, entry);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                let name = item["name"].as_str().map(str::to_owned);
+                match (name, item.get_mut("value")) {
+                    (Some(name), Some(entry)) => hide_variable(&name, entry),
+                    _ => hide_in(item),
+                }
+            }
+        }
+        other => hide_in(other),
+    }
+}
+
+fn hide_variable(name: &str, value: &mut Value) {
+    let text = match value {
+        Value::Null | Value::Bool(_) => return,
+        Value::Array(_) | Value::Object(_) => return hide_in(value),
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+    };
+    let says_nothing = matches!(text.as_str(), "" | "true" | "false" | "on" | "off");
+    if is_sensitive_name(name) && !text.is_empty() {
+        *value = Value::String(mark(&text));
+    } else if says_nothing || SETTING_NAME.is_match(name) {
+        hide_in(value);
+    } else {
+        *value = Value::String(only_where(&text));
+    }
+}
+
+/// Where a URL leads is what the rules and the operator need. The rest of it,
+/// and any other text, may be a secret.
+fn only_where(text: &str) -> String {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return mark(text);
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((user, host)) => (format!("{}@", mark(user)), host),
+        None => (String::new(), authority),
+    };
+    match path.strip_prefix('/').unwrap_or(path) {
+        "" => format!("{scheme}://{user}{host}{path}"),
+        path => format!("{scheme}://{user}{host}/{}", mark(path)),
+    }
+}
+
+fn hide_secrets(value: &mut Value) {
     if let Some(annotations) = value
         .pointer_mut("/metadata/annotations")
         .and_then(Value::as_object_mut)
@@ -195,15 +277,6 @@ fn hide_secrets(kind: &str, value: &mut Value) {
     }
     if let Some(metadata) = value.get_mut("metadata").and_then(Value::as_object_mut) {
         metadata.remove("managedFields");
-    }
-    if kind == "Secret" {
-        for field in ["data", "stringData"] {
-            if let Some(entries) = value.get_mut(field).and_then(Value::as_object_mut) {
-                for (_, entry) in entries.iter_mut() {
-                    hide_value(entry);
-                }
-            }
-        }
     }
     hide_in(value);
 }
@@ -229,16 +302,34 @@ pub(crate) fn hide_in(value: &mut Value) {
     match value {
         Value::Object(map) => {
             // `{name: X_TOKEN, value: …}`, the shape of a container's env.
-            let named_secret = map
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(is_sensitive_name);
+            let named_secret = map.get("name").and_then(Value::as_str).is_some_and(hides);
+            let is_secret = map.get("kind").is_some_and(|kind| kind == "Secret");
             for (key, entry) in map.iter_mut() {
+                if is_secret
+                    && matches!(key.as_str(), "data" | "stringData")
+                    && let Value::Object(entries) = entry
+                {
+                    entries.values_mut().for_each(hide_value);
+                    continue;
+                }
+                if is_environment(key) {
+                    hide_environment(entry);
+                    continue;
+                }
                 let hide = (named_secret && key == "value") || is_sensitive_name(key);
                 match entry {
                     Value::String(text) if hide && !text.is_empty() => *text = mark(text),
                     Value::Number(number) if hide => {
                         *entry = Value::String(mark(&number.to_string()))
+                    }
+                    Value::Array(items) if hide => {
+                        for item in items {
+                            if item.is_string() || item.is_number() {
+                                hide_value(item);
+                            } else {
+                                hide_in(item);
+                            }
+                        }
                     }
                     _ => hide_in(entry),
                 }
@@ -277,6 +368,7 @@ pub(crate) fn hide_in(value: &mut Value) {
     }
 }
 
+/// Hides what looks like a secret in a text, which may itself be JSON or YAML.
 pub(crate) fn hide_text(text: &str) -> String {
     let trimmed = text.trim_start();
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
@@ -285,17 +377,50 @@ pub(crate) fn hide_text(text: &str) -> String {
         hide_in(&mut nested);
         return nested.to_string();
     }
-    let text = PEM.replace_all(text, |found: &regex_lite::Captures| mark(&found[0]));
-    let text = JWT.replace_all(&text, |found: &regex_lite::Captures| mark(&found[0]));
-    let text = KNOWN_TOKEN.replace_all(&text, |found: &regex_lite::Captures| mark(&found[0]));
-    let text = BEARER.replace_all(&text, |found: &regex_lite::Captures| {
+    if text.trim_end().contains('\n')
+        && text.contains(':')
+        && let Ok(nested) = serde_saphyr::from_str::<Value>(text)
+        && nested.is_object()
+    {
+        let mut hidden = nested.clone();
+        hide_in(&mut hidden);
+        if hidden != nested {
+            // Without the comments, which may repeat the secret.
+            return serde_saphyr::to_string(&hidden).unwrap_or_else(|_| hidden.to_string());
+        }
+    }
+    // Most texts hold none of these, and the patterns are slow.
+    let mut text = text.to_owned();
+    let mut replace = |sign: &[&str], pattern: &Regex, hide: fn(&Captures) -> String| {
+        if sign.iter().any(|sign| text.contains(sign)) {
+            text = pattern.replace_all(&text, hide).into_owned();
+        }
+    };
+    replace(&["-----BEGIN"], &PEM, |found| mark(&found[0]));
+    replace(&["eyJ"], &JWT, |found| mark(&found[0]));
+    replace(
+        &["_", "-", "AKIA", "AIza", "hooks"],
+        &KNOWN_TOKEN,
+        |found| mark(&found[0]),
+    );
+    replace(&[" "], &BEARER, |found| {
         format!("{} {}", &found[1], mark(&found[2]))
     });
-    URL_PASSWORD
-        .replace_all(&text, |found: &regex_lite::Captures| {
-            format!("{}{}:{}@", &found[1], &found[2], mark(&found[3]))
-        })
-        .into_owned()
+    replace(&["://"], &URL_PASSWORD, |found| {
+        format!("{}{}:{}@", &found[1], &found[2], mark(&found[3]))
+    });
+    replace(&["=", ":"], &ASSIGNMENT, |found| {
+        let name = found[1].to_ascii_lowercase();
+        let hides =
+            is_sensitive_name(&found[1]) || name.ends_with("sig") || name.ends_with("signature");
+        // Another pattern has been here, or it is a URL.
+        if hides && !found[3].contains(HIDDEN) && !found[3].starts_with("//") {
+            format!("{}{}{}", &found[1], &found[2], mark(&found[3]))
+        } else {
+            found[0].to_owned()
+        }
+    });
+    text
 }
 
 #[cfg(test)]
@@ -343,6 +468,31 @@ data:
         assert!(
             shown.contains("/tmp/x") && shown.contains("8080") && shown.contains("redis://user:")
         );
+    }
+
+    /// Chart values travel as YAML in a plan, and settings files in a ConfigMap.
+    #[test]
+    fn no_secret_survives_in_a_text() {
+        for text in [
+            "auth:\n  password: hunter2\nvts:\n  env:\n    PARTNER_CODE: hunter2\n    LOG_LEVEL: debug\n",
+            "# LOG_LEVEL: debug\napiTokens:\n  - hunter2\n  - hunter2\n# password: hunter2\nLOG_LEVEL: debug\n",
+            "apiVersion: v1\nkind: Secret\ndata:\n  LOG_LEVEL: debug\n  a: hunter2\n",
+            "{{ template }}\npassword: hunter2\nLOG_LEVEL: debug\n",
+            "API_TOKEN=hunter2 DB_PASS='hunter2' ./start --log LOG_LEVEL=debug",
+            "error: bad request https://x.example/a?LOG_LEVEL=debug&token=hunter2",
+        ] {
+            let shown = hide_text(text);
+            assert!(!shown.contains("hunter2"), "{shown}");
+            assert!(shown.contains("LOG_LEVEL"), "{shown}");
+            assert_eq!(hide_text(&shown), shown);
+        }
+        // Without a secret nothing is rewritten.
+        for text in [
+            "# a comment\na:   1\nb: x\n",
+            "couldn't find key token in Secret moqt/x",
+        ] {
+            assert_eq!(hide_text(text), text);
+        }
     }
 
     #[test]
@@ -398,5 +548,52 @@ data:
         ] {
             assert!(is_sensitive_name(name), "{name}");
         }
+    }
+
+    /// Nobody can list every name a team gives its secrets.
+    #[test]
+    fn a_variable_is_only_shown_when_its_name_says_it_is_a_setting() {
+        let yaml = r#"
+kind: Deployment
+metadata: {name: d}
+spec:
+  template:
+    spec:
+      containers:
+        - env:
+            - {name: SETTLEMENT_API_KEY, value: hunter1}
+            - {name: SHUTTLE_TOKEN, value: hunter2}
+            - {name: DB_PASS, value: hunter3}
+            - {name: MYSQL_PWD, value: hunter4}
+            - {name: PARTNER_CODE, value: hunter5}
+            - {name: NOTIFY, value: "https://user:hunter6@hooks.example.com/hunter7?x=hunter8"}
+            - {name: UPLOAD_URL, value: "https://store.example.com/a?part=b&X-Api-Key=hunter9&X-Goog-Signature=hunter10"}
+            - {name: BOT_RELAY, value: "https://relay-0.example.com:443"}
+            - {name: LOG_LEVEL, value: debug}
+            - {name: RELAY_PUBLIC_HOST, value: "relay-$(POD_INDEX).example.com:443"}
+            - {name: RELAY_DRAIN_TIMEOUT_SECS, value: "30"}
+            - {name: AUTH_MAX_TOKEN_TTL_SECONDS, value: "3600"}
+            - {name: FEATURE_X, value: "true"}
+            - {name: FROM, valueFrom: {secretKeyRef: {name: shared, key: a}}}
+"#;
+        let set = ManifestSet::parse_yaml(yaml).unwrap();
+        let shown = serde_json::to_string(&set).unwrap();
+        assert!(!shown.contains("hunter"), "{shown}");
+        for kept in [
+            "@hooks.example.com/",
+            r#""https://relay-0.example.com:443""#,
+            "part=b",
+            "debug",
+            "relay-$(POD_INDEX).example.com:443",
+            r#""30""#,
+            "3600",
+            r#""true""#,
+            "shared",
+        ] {
+            assert!(shown.contains(kept), "{kept}: {shown}");
+        }
+        assert_eq!(serde_json::from_str::<ManifestSet>(&shown).unwrap(), set);
+        assert!(hides("vts.env.PARTNER_CODE") && hides("vts.env.DB_PASS"));
+        assert!(!hides("vts.env.LOG_LEVEL") && !hides("vts.replicas"));
     }
 }

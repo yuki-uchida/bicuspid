@@ -34,6 +34,7 @@ impl Desk {
     fn snapshot(&self, set: &[&str]) -> Snapshot {
         let recording = Recording::parse(include_str!("recordings/moved.jsonl")).unwrap();
         let mut snapshot = recording.review.unwrap();
+        snapshot.is_fresh = true;
         let (chart, values) = (self.path("chart"), self.path("values.yaml"));
         snapshot.digests = [&chart, &values]
             .map(|path| InputDigest::of(path).unwrap())
@@ -93,18 +94,12 @@ fn a_secret_that_was_not_kept_cannot_be_applied() {
     assert_eq!(approve(&review).unwrap_err(), reason);
 }
 
-/// A review somebody sent, with other files than the ones that were judged.
+/// Anyone may have edited the file, and its digests with it.
 #[test]
-fn files_nobody_reviewed_are_not_applied() {
-    let desk = Desk::new();
-    std::fs::write(desk.path("other.yaml"), "a: 2").unwrap();
-    let mut snapshot = desk.snapshot(&[]);
-    let Change::Upgrade { values, .. } = &mut snapshot.change else {
-        panic!("it is an upgrade")
-    };
-    values.push(desk.path("other.yaml"));
-    let reason = approve(&snapshot.review()).unwrap_err();
-    assert!(reason.contains("合っていない"), "{reason}");
+fn a_saved_review_is_not_applied() {
+    let saved = serde_json::to_string(&Desk::new().snapshot(&[])).unwrap();
+    let reason = approve(&Snapshot::parse(&saved).unwrap().review()).unwrap_err();
+    assert!(reason.contains("保存した確認"), "{reason}");
 }
 
 #[test]

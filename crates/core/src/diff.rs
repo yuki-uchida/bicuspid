@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::object::{ManifestSet, ObjectId, component};
 
@@ -42,6 +42,8 @@ pub enum Effect {
     Closed,
     /// An address leads to other Pods.
     Redirected,
+    /// Another set of senders gets through.
+    Filtered,
     /// Only the number of Pods changes.
     Scaled,
     /// New Pods start.
@@ -156,9 +158,17 @@ fn update_effect(
     }
     if is_address(kind)
         && fields.iter().any(|field| {
-            ["spec.selector", "spec.rules", "spec.defaultBackend"]
-                .iter()
-                .any(|prefix| field.path.starts_with(prefix))
+            [
+                "spec.selector",
+                "spec.rules",
+                "spec.defaultBackend",
+                "spec.loadBalancerIP",
+                "spec.ports",
+                "spec.type",
+            ]
+            .iter()
+            .any(|prefix| under(&field.path, prefix))
+                || LOAD_BALANCER_KINDS.contains(&field.path.as_str())
         })
     {
         return Effect::Redirected;
@@ -190,6 +200,13 @@ fn update_effect(
     }
     quiet
 }
+
+/// What decides how GKE builds the load balancer of a Service.
+pub(crate) const LOAD_BALANCER_KINDS: &[&str] = &[
+    "metadata.annotations.cloud.google.com/l4-rbs",
+    "metadata.annotations.cloud.google.com/load-balancer-type",
+    "metadata.annotations.networking.gke.io/load-balancer-type",
+];
 
 fn is_address(kind: &str) -> bool {
     matches!(kind, "Service" | "Ingress")
@@ -248,6 +265,7 @@ pub(crate) fn is_explained(kind: &str, path: &str) -> bool {
         _ => &["metadata.labels"],
     };
     known.iter().any(|prefix| under(path, prefix))
+        || kind == "Service" && LOAD_BALANCER_KINDS.contains(&path)
 }
 
 /// Fields the API server never lets an update change.
@@ -321,8 +339,22 @@ fn pair(path: &str, before: Option<&Value>, after: Option<&Value>, out: &mut Vec
     match (before, after) {
         (Some(before), Some(after)) => compare(path, before, after, out),
         (None, None) => {}
+        // The rules know a map such as the annotations by its keys, so it is
+        // read key by key when all of it comes or goes too.
+        (Some(map), None) if is_plain_map(map) => compare(path, map, &json!({}), out),
+        (None, Some(map)) if is_plain_map(map) => compare(path, &json!({}), map, out),
         (before, after) => out.push(change(path, before, after)),
     }
+}
+
+fn is_plain_map(value: &Value) -> bool {
+    value.as_object().is_some_and(|map| {
+        !map.is_empty()
+            && !map.contains_key("name")
+            && !map
+                .values()
+                .any(|entry| entry.is_object() || entry.is_array())
+    })
 }
 
 fn by_name(list: &[Value]) -> Option<Vec<(&str, &Value)>> {
@@ -374,14 +406,14 @@ mod tests {
     #[test]
     fn a_new_env_entry_is_one_change_with_a_restart() {
         let before = deployment(1, "a:1", "{name: A, value: x}");
-        let after = deployment(1, "a:1", "{name: NEW, value: z}, {name: A, value: x}");
+        let after = deployment(1, "a:1", "{name: NEW_MODE, value: z}, {name: A, value: x}");
         let changes = diff(&before, &after);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].effect, Effect::Restarted);
         assert_eq!(
             changes[0].fields,
             [FieldChange {
-                path: "spec.template.spec.containers[c].env[NEW]".into(),
+                path: "spec.template.spec.containers[c].env[NEW_MODE]".into(),
                 before: None,
                 after: Some("z".into()),
             }]

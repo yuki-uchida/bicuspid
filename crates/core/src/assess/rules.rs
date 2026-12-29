@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::{Input, Level, Report};
 use crate::{
-    diff::{Action, Effect, FieldChange, ObjectChange, is_explained},
-    live::{Fetched, LiveState},
+    diff::{Action, Effect, FieldChange, LOAD_BALANCER_KINDS, ObjectChange, is_explained},
+    live::{Fetched, LiveState, Node, Resources},
     object::{ManifestSet, ObjectId},
     phase::Phase,
     relay::{RelayGroup, Topology, host_of, image_tag},
@@ -49,6 +49,7 @@ const RULES: &[(&str, Rule)] = &[
     ("production-restart", production_restart),
     ("affinity", affinity),
     ("nodes", nodes),
+    ("new-demands", new_demands),
     ("capacity", capacity),
     ("stop-time", stop_time),
     ("image", image),
@@ -81,6 +82,16 @@ impl Context<'_> {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// The nodes the relays of a group run on now.
+    fn nodes_of(&self, group: &str) -> BTreeSet<&str> {
+        self.live()
+            .into_iter()
+            .flat_map(|live| &live.pods)
+            .filter(|pod| pod.relay_group.as_deref() == Some(group) && !pod.finished)
+            .filter_map(|pod| pod.node.as_deref())
+            .collect()
     }
 
     /// Groups that run before and after.
@@ -329,7 +340,7 @@ fn addresses(context: &Context, report: &mut Report) {
     }
     let serving = context.before.serving();
     let shared = context.before.shared.as_ref().map(|shared| &shared.service);
-    let (mut cut, mut standby) = (Vec::new(), Vec::new());
+    let (mut cut, mut standby, mut rebuilt) = (Vec::new(), Vec::new(), Vec::new());
     for change in context.changes.iter().filter(|change| {
         matches!(change.id.kind.as_str(), "Service" | "Ingress")
             && matches!(change.action, Action::Update | Action::Delete)
@@ -363,7 +374,18 @@ fn addresses(context: &Context, report: &mut Report) {
                 })
                 .map(|field| evidence(&change.id.to_string(), field))
                 .collect();
-            if group.is_none_or(|group| serving.contains(&*group.name)) {
+            let is_used = group.is_none_or(|group| serving.contains(&*group.name));
+            let kind_of_balancer = change
+                .fields
+                .iter()
+                .filter(|field| LOAD_BALANCER_KINDS.contains(&field.path.as_str()))
+                .map(|field| evidence(&change.id.to_string(), field));
+            if is_used {
+                rebuilt.extend(kind_of_balancer);
+            } else {
+                standby.extend(kind_of_balancer);
+            }
+            if is_used {
                 cut.extend(moved);
             } else {
                 standby.extend(moved);
@@ -400,6 +422,17 @@ fn addresses(context: &Context, report: &mut Report) {
                 )
                 .because(spec);
         }
+    }
+    if !rebuilt.is_empty() {
+        report
+            .add(
+                Level::Stop,
+                "現用のリレーのロードバランサーの種類が変わります",
+                "l4-rbs がないと、GKE は 1 つのポートで UDP と TCP の両方を受けられません。Internal にすると、インターネットから届かなくなります。",
+                "現用のグループでは変えません。必要なら relay.groups に足すグループに付け、BG 手順で切り替えます。",
+            )
+            .because(rebuilt)
+            .documented_in(README_RELAYS);
     }
     if !cut.is_empty() {
         report
@@ -597,7 +630,6 @@ fn public_host(context: &Context, report: &mut Report) {
     }
 }
 
-/// Clients follow GOAWAY to the public names, so DNS and TLS must work there.
 /// Names that public DNS never knows.
 fn is_internal(host: &str) -> bool {
     [".cluster.local", ".internal", ".local"]
@@ -605,8 +637,41 @@ fn is_internal(host: &str) -> bool {
         .any(|suffix| host.ends_with(suffix))
 }
 
+/// Clients follow GOAWAY to the public names of these groups, so DNS and TLS
+/// must work there: the ones a switch sends them to, and the ones whose relays
+/// restart one after another. The relays run already, so their addresses exist.
+pub(crate) fn named_in_goaway<'a>(
+    before: &Topology,
+    after: &'a Topology,
+    phase: &Phase,
+) -> Vec<&'a RelayGroup> {
+    let mut named: BTreeSet<&str> = match phase {
+        Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => {
+            to.iter().map(String::as_str).collect()
+        }
+        _ => BTreeSet::new(),
+    };
+    let serving = before.serving();
+    named.extend(
+        before
+            .running()
+            .filter(|old| serving.contains(old.name.as_str()))
+            .filter(|old| {
+                after
+                    .groups
+                    .get(&old.name)
+                    .is_some_and(|new| new.replicas > 0 && new.template != old.template)
+            })
+            .map(|old| old.name.as_str()),
+    );
+    named
+        .into_iter()
+        .filter_map(|name| after.groups.get(name))
+        .collect()
+}
+
 fn endpoint(context: &Context, report: &mut Report) {
-    for target in context.targets() {
+    for target in named_in_goaway(context.before, context.after, context.phase) {
         let mut wrong = Vec::new();
         let mut unknown = Vec::new();
         for (pod, host) in target.pods().zip(target.public_hosts()) {
@@ -662,7 +727,7 @@ fn endpoint(context: &Context, report: &mut Report) {
                 .add(
                     Level::Unknown,
                     format!("{} の公開名を確かめていません", target.name),
-                    "DNS や証明書が違うと、GOAWAY を受けたクライアントが新リレーへ移れません。",
+                    "DNS や証明書が違うと、GOAWAY を受けたクライアントが、案内された先へ移れません。",
                     "各公開名の DNS と証明書を手元で確かめます。",
                 )
                 .because(unknown)
@@ -844,14 +909,22 @@ fn production_restart(context: &Context, report: &mut Report) {
         }
         restarted = true;
         let relays = old.replicas.min(new.replicas);
+        let secs = old.stop_secs();
+        let alone = served
+            .iter()
+            .filter_map(|name| context.before.groups.get(*name))
+            .map(|group| group.replicas)
+            .sum::<u32>()
+            == 1;
         report
             .add(
                 Level::Caution,
                 format!("現用のリレー {} が再起動します", old.name),
-                format!(
-                    "{relays} 台が 1 台ずつ止まり、接続中のクライアントがそのたびに移ります。1 台につき最大約 {} 秒かかります。",
-                    old.stop_secs()
-                ),
+                if alone {
+                    format!("現用はこの 1 台だけです。接続中のクライアントはすべて切れ、最大約 {secs} 秒で止まった後、次が Ready になるまで新しい接続もできません。")
+                } else {
+                    format!("{relays} 台が 1 台ずつ止まり、接続中のクライアントがそのたびに移ります。1 台につき最大約 {secs} 秒かかります。")
+                },
                 "イメージの更新なら、relay.groups に新しいグループを足す BG 手順にすると、現用のリレーに触れずに確認できます。",
             )
             .because(template_changes(context, old))
@@ -914,20 +987,83 @@ fn affinity(context: &Context, report: &mut Report) {
     }
 }
 
-/// Each relay needs a node of its own, the relays about to stop included.
-fn nodes(context: &Context, report: &mut Report) {
-    let mut needed: Vec<(&RelayGroup, u32)> = Vec::new();
-    for group in context.after.running() {
-        let old = context
-            .before
-            .groups
-            .get(&group.name)
-            .map_or(0, |old| old.replicas);
-        if group.replicas > old {
-            needed.push((group, group.replicas - old));
-        }
+/// How many relays of a group fit on these nodes: one on each, and spread as
+/// `minZones` asks.
+/// ponytail: relays of the other groups count towards the spread too; that only
+/// matters when the zones have an uneven number of nodes.
+fn places(group: &RelayGroup, nodes: &[&Node]) -> usize {
+    let Some(min_zones) = group.min_zones else {
+        return nodes.len();
+    };
+    let mut zones: BTreeMap<&str, usize> = BTreeMap::new();
+    for zone in nodes.iter().filter_map(|node| node.zone.as_deref()) {
+        *zones.entry(zone).or_default() += 1;
     }
-    if needed.is_empty() {
+    let fewest = if (zones.len() as u64) < min_zones {
+        0
+    } else {
+        zones.values().min().copied().unwrap_or(0)
+    };
+    zones.values().map(|count| (*count).min(fewest + 1)).sum()
+}
+
+/// What a node must have to take a relay of this group.
+fn conditions(group: &RelayGroup) -> String {
+    let mut conditions: Vec<String> = group
+        .node_selector
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    if group.requests != Resources::default() {
+        conditions.push(group.requests.to_string());
+    }
+    if let Some(zones) = group.min_zones {
+        conditions.push(format!("{zones} ゾーン以上に分散"));
+    }
+    if conditions.is_empty() {
+        "条件なし".to_owned()
+    } else {
+        conditions.join("、")
+    }
+}
+
+/// Each relay needs a node of its own, the relays about to stop included. A
+/// relay that restarts gives its node back first, and needs one that fits.
+fn nodes(context: &Context, report: &mut Report) {
+    struct Need<'a> {
+        group: &'a RelayGroup,
+        count: usize,
+        /// The nodes of its own relays, when they restart.
+        own: BTreeSet<&'a str>,
+    }
+    let restarted: BTreeSet<&str> = context
+        .kept()
+        .filter(|(old, new)| old.template != new.template)
+        .map(|(_, new)| new.name.as_str())
+        .collect();
+    let mut needs: Vec<Need> = context
+        .after
+        .running()
+        .filter_map(|group| {
+            let old = context.before.groups.get(&group.name);
+            let restarts = restarted.contains(group.name.as_str());
+            let runs = if restarts {
+                0
+            } else {
+                old.map_or(0, |old| old.replicas)
+            };
+            (group.replicas > runs).then(|| Need {
+                group,
+                count: (group.replicas - runs) as usize,
+                own: if restarts {
+                    context.nodes_of(&group.name)
+                } else {
+                    BTreeSet::new()
+                },
+            })
+        })
+        .collect();
+    if needs.is_empty() {
         return;
     }
     let Some(live) = context.live() else { return };
@@ -938,7 +1074,7 @@ fn nodes(context: &Context, report: &mut Report) {
                 .add(
                     Level::Unknown,
                     "ノードの空きを確かめていません",
-                    "リレーは 1 ノードに 1 台なので、ノードが足りないと新しいリレーが Pending になります。",
+                    "リレーは 1 ノードに 1 台なので、合うノードが足りないと、起動するリレーが Pending になります。",
                     "ノードを見られる人に、空きを確認してもらいます。",
                 )
                 .because([reason.clone()])
@@ -957,44 +1093,134 @@ fn nodes(context: &Context, report: &mut Report) {
         .map(|node| node.name.as_str())
         .filter(|name| !taken.contains(name))
         .collect();
-    let mut short = Vec::new();
+    let (mut stranded, mut short) = (Vec::new(), Vec::new());
+    let mut can_be_made = false;
+    let serving = context.before.serving();
     // The group with the fewest choices picks first.
-    needed.sort_by_key(|(group, _)| {
-        nodes
+    needs.sort_by_key(|need| nodes.iter().filter(|node| node.accepts(need.group)).count());
+    for Need { group, count, own } in needs {
+        let mut fitting: Vec<&Node> = nodes
             .iter()
-            .filter(|node| node.accepts(&group.node_selector))
-            .count()
-    });
-    for (group, count) in needed {
-        let fitting: Vec<&str> = nodes
-            .iter()
-            .filter(|node| node.accepts(&group.node_selector) && free.contains(node.name.as_str()))
-            .map(|node| node.name.as_str())
-            .take(count as usize)
+            .filter(|node| {
+                let name = node.name.as_str();
+                node.accepts(group) && (own.contains(name) || free.contains(name))
+            })
             .collect();
-        if fitting.len() < count as usize {
-            short.push(format!(
-                "{}: 必要 {count} ノード、空き {}",
+        fitting.sort_by_key(|node| !own.contains(node.name.as_str()));
+        let fits = places(group, &fitting);
+        if fits < count {
+            let line = format!(
+                "{}: 必要 {count} ノード、置けるノード {fits}（条件: {}）",
                 group.name,
-                fitting.len()
-            ));
+                conditions(group)
+            );
+            // Fewer than run now: the change itself takes the place away.
+            if fits < own.len().min(count) && serving.contains(group.name.as_str()) {
+                can_be_made |= makes_nodes(group);
+                stranded.push(line);
+            } else {
+                short.push(line);
+            }
         }
-        for node in fitting {
-            free.remove(node);
+        for node in fitting.into_iter().take(count) {
+            free.remove(node.name.as_str());
         }
     }
-    if short.is_empty() {
-        report.pass("新しいリレーを置くノードが足りている");
+    if stranded.is_empty() && short.is_empty() {
+        report.pass("リレーを置けるノードの数が足りている");
+    }
+    if !stranded.is_empty() {
+        let (level, title, action) = if can_be_made {
+            (
+                Level::Unknown,
+                "再起動する現用のリレーを置けるノードが、いまはありません",
+                "GKE が条件に合うノードを自動で作れることを確かめます。relay.groups に新しいグループを足す BG 手順なら、現用を止めずに確かめられます。",
+            )
+        } else {
+            (
+                Level::Stop,
+                "再起動する現用のリレーを、置けるノードがありません",
+                "合うノードを先に用意するか、relay.groups に新しいグループを足す BG 手順にします。",
+            )
+        };
+        report
+            .add(
+                level,
+                title,
+                "リレーは番号の大きいほうから 1 台ずつ作り直されます。止まった 1 台が Pending のまま戻らず、更新はそこで止まります。現用が 1 台なら、全員がつながらなくなります。",
+                action,
+            )
+            .because(stranded)
+            .documented_in(README_RELAYS);
+    }
+    if !short.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "リレーを置くノードが足りません",
+                "リレーは 1 ノードに 1 台です。ノードが自動で増えないと Pending のまま起動しません。",
+                "ノードプールの自動スケールの上限を確かめるか、先にノードを増やします。",
+            )
+            .because(short)
+            .documented_in(README_RELAYS);
+    }
+}
+
+/// GKE makes nodes for a compute class when a Pod asks for one, and what the
+/// template tolerates is more than `Node::accepts` knows.
+fn makes_nodes(group: &RelayGroup) -> bool {
+    group
+        .node_selector
+        .contains_key("cloud.google.com/compute-class")
+        || group.template["spec"]["tolerations"].is_array()
+}
+
+/// What a relay needs to come back after its restart, where nobody can tell from
+/// here whether it gets it.
+fn new_demands(context: &Context, report: &mut Report) {
+    let serving = context.before.serving();
+    let used: BTreeSet<&str> = context
+        .before
+        .running()
+        .flat_map(RelayGroup::storage_classes)
+        .collect();
+    let mut demands = Vec::new();
+    for (old, new) in context.kept() {
+        if !serving.contains(new.name.as_str()) {
+            continue;
+        }
+        if !old.requests.holds(&new.requests) {
+            demands.push(format!(
+                "{}: 要求が {} → {}",
+                new.name, old.requests, new.requests
+            ));
+        }
+        let runs_somewhere = context.live().is_some_and(|live| {
+            live.pods
+                .iter()
+                .any(|pod| pod.ready && pod.image == new.image)
+        });
+        if old.image != new.image && !runs_somewhere {
+            demands.push(format!(
+                "{}: まだ動いたことのないイメージ {}",
+                new.name, new.image
+            ));
+        }
+        for class in new.storage_classes().difference(&used) {
+            demands.push(format!("{}: ディスクの StorageClass {class}", new.name));
+        }
+    }
+    if demands.is_empty() {
         return;
     }
     report
         .add(
-            Level::Caution,
-            "新しいリレーを置くノードが足りません",
-            "リレーは 1 ノードに 1 台です。ノードが自動で増えないと Pending のまま起動しません。",
-            "ノードプールの自動スケールの上限を確かめるか、先にノードを増やします。",
+            Level::Unknown,
+            "再起動した現用のリレーが起動できるかを、確かめきれていません",
+            "起動できないと、止まった 1 台が戻らず、更新はそこで止まります。",
+            "イメージがレジストリにあること、ノードの残りの容量、StorageClass の名前を確かめます。新しいグループを足す BG 手順なら、現用を止めずに確かめられます。",
         )
-        .because(short)
+        .because(demands)
         .documented_in(README_RELAYS);
 }
 
@@ -1162,7 +1388,11 @@ fn sessions(context: &Context, report: &mut Report) {
         .map(|group| Some((*group, live.group_sessions(group)?)))
         .collect();
     let advice = "クライアントの少ない時間に適用します。";
-    let effect = "切り替え後の約 10 秒は、共有アドレスへの新しい接続に数秒かかるか、失敗します。";
+    let effect = if context.targets().is_empty() {
+        "リレーが止まるたびに、そのリレーのセッションが移るか、切れます。"
+    } else {
+        "切り替え後の約 10 秒は、共有アドレスへの新しい接続に数秒かかるか、失敗します。"
+    };
     match counts {
         Some(counts) => {
             let total: u64 = counts.iter().map(|(_, count)| count).sum();
@@ -1315,8 +1545,8 @@ fn services(context: &Context, report: &mut Report) {
 }
 
 /// The Secrets the Pods cannot start without, each with who needs it.
-pub(crate) fn needed_secrets(after: &ManifestSet) -> BTreeMap<String, ObjectId> {
-    let mut needed = BTreeMap::new();
+pub(crate) fn needed_secrets(after: &ManifestSet) -> BTreeMap<String, BTreeSet<&ObjectId>> {
+    let mut needed: BTreeMap<String, BTreeSet<&ObjectId>> = BTreeMap::new();
     for (id, object) in after.iter() {
         if object.pointer("/spec/replicas") == Some(&0.into()) {
             continue;
@@ -1355,7 +1585,7 @@ pub(crate) fn needed_secrets(after: &ManifestSet) -> BTreeMap<String, ObjectId> 
                 && reference["optional"] != true
                 && after.get("Secret", name).is_none()
             {
-                needed.entry(name.to_owned()).or_insert_with(|| id.clone());
+                needed.entry(name.to_owned()).or_default().insert(id);
             }
         }
     }
@@ -1367,9 +1597,12 @@ fn missing_secrets(context: &Context, report: &mut Report) {
     if needed.is_empty() {
         return;
     }
-    let show = |(name, user): (&String, &ObjectId)| match name.as_str() {
-        "" => format!("{user}: Secret の名前が空"),
-        name => format!("{user}: Secret/{name}"),
+    let show = |(name, users): (&String, &BTreeSet<&ObjectId>)| {
+        let users: Vec<String> = users.iter().map(ToString::to_string).collect();
+        match name.as_str() {
+            "" => format!("名前が空の Secret（使うもの: {}）", users.join("・")),
+            name => format!("Secret/{name}（使うもの: {}）", users.join("・")),
+        }
     };
     match context.input.secrets {
         Fetched::Known(existing) => {

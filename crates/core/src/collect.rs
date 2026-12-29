@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    assess::{Assessment, Input, assess, needed_secrets},
+    assess::{Assessment, Input, assess, named_in_goaway, needed_secrets},
     config::{Environment, SessionSource, Terraform},
     exec::{Query, Target, Tools},
     live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release, parse_presence},
@@ -92,6 +92,9 @@ pub struct Snapshot {
     pub plan_has_more: bool,
     #[serde(default)]
     pub plan_is_latest: Option<Fetched<bool>>,
+    /// Read just now, not opened from a file that anyone may have edited.
+    #[serde(skip)]
+    pub is_fresh: bool,
 }
 
 fn no_secret_names() -> Fetched<BTreeSet<String>> {
@@ -142,16 +145,11 @@ impl Snapshot {
         Ok(snapshot)
     }
 
-    /// Whether the digests vouch for all of `files`. A saved review that was
-    /// edited by hand may name others.
-    fn covers<'a>(&self, files: impl IntoIterator<Item = &'a PathBuf>) -> bool {
-        files
-            .into_iter()
-            .all(|file| self.digests.iter().any(|digest| digest.path == *file))
-    }
-
     /// The command that applies exactly what was reviewed.
     fn command(&self) -> Result<String, &'static str> {
+        if !self.is_fresh {
+            return Err(SAVED);
+        }
         let place = &self.place;
         let (chart, values, set) = match &self.change {
             Change::Upgrade { chart, values, set } => (chart, values, set),
@@ -160,16 +158,8 @@ impl Snapshot {
                     "この plan はリリースのほかも変えます。適用のコマンドは「Terraform（インフラ全体）」の確認で出します",
                 );
             }
-            Change::Terraform { settings, plan } => {
-                if !self.covers([plan]) {
-                    return Err(NOT_COVERED);
-                }
-                return settings.apply_command(plan);
-            }
+            Change::Terraform { settings, plan } => return settings.apply_command(plan),
         };
-        if !self.covers(std::iter::once(chart).chain(values)) {
-            return Err(NOT_COVERED);
-        }
         if set
             .iter()
             .any(|assignment| assignment.contains(HIDDEN_VALUE))
@@ -511,15 +501,10 @@ impl Reader<'_> {
             Topology::from_manifests(&before),
             Topology::from_manifests(&after),
         );
-        // Only these relays exist already and are about to take clients.
-        let hosts = match Phase::classify(&old, &new) {
-            Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => to
-                .iter()
-                .filter_map(|name| new.groups.get(name))
-                .flat_map(|group| group.public_hosts())
-                .collect(),
-            _ => Vec::new(),
-        };
+        let hosts = named_in_goaway(&old, &new, &Phase::classify(&old, &new))
+            .into_iter()
+            .flat_map(|group| group.public_hosts())
+            .collect();
         Ok(Snapshot {
             schema: SNAPSHOT_SCHEMA,
             taken_at: Timestamp::now(),
@@ -552,13 +537,13 @@ impl Reader<'_> {
             secrets: Fetched::from_result(secrets),
             plan_has_more: rendering.plan_has_more,
             plan_is_latest: rendering.plan_is_latest,
+            is_fresh: true,
         })
     }
 }
 
 const HIDDEN_VALUE: &str = "‹非表示";
-const NOT_COVERED: &str =
-    "確認した内容と適用するファイルが合っていないため、この確認からは適用できません";
+pub(crate) const SAVED: &str = "保存した確認からは適用できません。環境を選んで確認し直してください";
 
 /// `--set` takes several assignments, `a=1,b=2`, and lists, `a={1,2}`.
 fn hide_assignment(assignments: &str) -> String {
@@ -576,7 +561,7 @@ fn hide_assignment(assignments: &str) -> String {
     let mut shown = Vec::new();
     for part in parts {
         if let Some((name, _)) = part.split_once('=') {
-            hiding = crate::object::is_sensitive_name(name);
+            hiding = crate::object::hides(name);
             if hiding {
                 shown.push(format!("{name}={HIDDEN_VALUE}›"));
             }

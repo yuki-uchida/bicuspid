@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cutover_core::{
     assess::{Assessment, Fate, Input, Level, Verdict, assess},
-    live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release},
+    live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release, Resources},
     object::ManifestSet,
     phase::Phase,
     relay::Topology,
@@ -71,6 +71,10 @@ fn healthy(name: &str, spare: usize) -> LiveState {
                 "relay-pool".to_owned(),
             )]
             .into(),
+            allocatable: Some(Resources {
+                cpu_millis: 8000,
+                memory: 32 << 30,
+            }),
         })
         .collect();
     // The load balancers have their addresses.
@@ -448,6 +452,146 @@ fn nodes_for_the_new_relays() {
     expect_none(&judge("steady", "prepared"), "nodes");
 }
 
+/// A restart puts every relay through the scheduler again.
+#[test]
+fn a_restart_needs_nodes_that_take_the_relays() {
+    let level = |after: &str, change: fn(&mut LiveState)| {
+        let assessment = judge_with("steady", after, change, BTreeMap::new());
+        let found = assessment
+            .findings
+            .into_iter()
+            .find(|finding| finding.rule == "nodes");
+        found.map(|finding| (finding.level, finding.evidence.join("")))
+    };
+    // No node has the label, the CPU, or a zone.
+    for (after, condition) in [
+        ("serving-node-selector", "relay-pool-v2"),
+        ("serving-more-cpu", "64000m"),
+        ("serving-zones", "3 ゾーン"),
+    ] {
+        let (level, evidence) = level(after, |_| {}).unwrap();
+        assert_eq!(level, Level::Stop, "{after}");
+        assert!(evidence.contains(condition), "{evidence}");
+    }
+    let in_zones = |live: &mut LiveState| {
+        if let Fetched::Known(nodes) = &mut live.nodes {
+            for (index, node) in nodes.iter_mut().enumerate() {
+                node.zone = Some(format!("zone-{}", index % 3));
+            }
+        }
+    };
+    assert_eq!(level("serving-zones", in_zones), None);
+    // GKE may make the nodes of a compute class.
+    let (found, _) = level("serving-compute-class", |_| {}).unwrap();
+    assert_eq!(found, Level::Unknown);
+    // Three nodes for three relays: each one gets its own back.
+    let full = |live: &mut LiveState| {
+        if let Fetched::Known(nodes) = &mut live.nodes {
+            nodes.truncate(3);
+        }
+    };
+    assert_eq!(level("in-place-image", full), None);
+    // A relay that waits already is not lost by the change.
+    let waiting = |live: &mut LiveState| {
+        if let Fetched::Known(nodes) = &mut live.nodes {
+            nodes.truncate(2);
+        }
+        live.pods[2].node = None;
+    };
+    let (found, _) = level("in-place-image", waiting).unwrap();
+    assert_eq!(found, Level::Caution);
+}
+
+#[test]
+fn a_restart_that_asks_for_more_is_unknown() {
+    expect(
+        &judge("steady", "serving-disk"),
+        "new-demands",
+        Level::Unknown,
+    );
+    expect(
+        &judge("steady", "serving-more-cpu"),
+        "new-demands",
+        Level::Unknown,
+    );
+    expect(
+        &judge("steady", "in-place-image"),
+        "new-demands",
+        Level::Unknown,
+    );
+    // The new image runs already, in a group of its own.
+    let runs = |live: &mut LiveState| {
+        let image = &mut live.pods[2].image;
+        *image = image.replace('1', "2");
+    };
+    expect_none(
+        &judge_with("steady", "in-place-image", runs, BTreeMap::new()),
+        "new-demands",
+    );
+    expect_none(&judge("steady", "prepared"), "new-demands");
+    expect_none(&judge("steady", "serving-new-name"), "new-demands");
+}
+
+/// Relays that restart one after another send their clients to these names.
+#[test]
+fn the_names_of_restarting_relays_are_checked() {
+    let named = |domain: &str| -> BTreeMap<String, Fetched<Endpoint>> {
+        (0..3)
+            .map(|ordinal| {
+                let found = Endpoint {
+                    addresses: vec![format!("203.0.113.{}", 10 + ordinal).parse().unwrap()],
+                    tls: Fetched::Known(()),
+                };
+                (
+                    format!("relay-{ordinal}.{domain}:443"),
+                    Fetched::Known(found),
+                )
+            })
+            .collect()
+    };
+    let judge = |after, endpoints| judge_with("steady", after, |_| {}, endpoints);
+    let unchecked = judge("serving-new-name", named("example.com"));
+    expect(&unchecked, "endpoint", Level::Unknown);
+    let missing = ["relay-0", "relay-1", "relay-2"]
+        .map(|relay| {
+            (
+                format!("{relay}.new.example.net:443"),
+                Fetched::Unavailable("DNS に登録がありません".to_owned()),
+            )
+        })
+        .into();
+    expect(&judge("serving-new-name", missing), "endpoint", Level::Stop);
+    expect_none(
+        &judge("serving-new-name", named("new.example.net")),
+        "endpoint",
+    );
+    expect_none(&judge("in-place-image", named("example.com")), "endpoint");
+}
+
+#[test]
+fn the_only_relay_has_nowhere_to_send_its_clients() {
+    let restart = |before: &str| {
+        let after = serde_json::to_string(&manifests(before))
+            .unwrap()
+            .replace("relay:1111111", "relay:2222222");
+        let assessment = assess(&Input {
+            before: &manifests(before),
+            after: &serde_json::from_str(&after).unwrap(),
+            live: &Fetched::Known(healthy(before, 3)),
+            endpoints: &BTreeMap::new(),
+            secrets: &secrets(),
+            plan_is_latest: None,
+        });
+        let mut findings = assessment.findings.into_iter();
+        findings
+            .find(|finding| finding.rule == "production-restart")
+            .unwrap()
+            .impact
+    };
+    assert!(restart("single").contains("すべて切れ"));
+    assert!(restart("steady").contains("1 台ずつ"));
+}
+
 #[test]
 fn smaller_findings() {
     expect(
@@ -556,6 +700,8 @@ fn the_addresses_clients_use_do_not_move() {
         ("new-addresses", "loadBalancerIP"),
         ("new-port", "8443"),
         ("no-shared-address", "Service/moqt-relay を削除"),
+        ("no-l4-annotation", "cloud.google.com/l4-rbs enabled → なし"),
+        ("internal-balancer", "なし → Internal"),
     ] {
         let assessment = judge("steady", after);
         let finding = assessment
@@ -618,15 +764,13 @@ fn a_chart_that_drops_the_affinity_or_a_selector_is_stopped() {
 
 #[test]
 fn what_no_rule_looks_at_is_unknown() {
-    let assessment = judge("steady", "no-l4-annotation");
-    expect(&assessment, "unexplained", Level::Unknown);
-    assert_eq!(assessment.verdict, Verdict::Review);
     // A kind the chart does not have.
     let mut after: Vec<serde_json::Value> =
         serde_json::from_value(json!(manifests("steady"))).unwrap();
     after.push(json!({"kind": "NetworkPolicy", "metadata": {"name": "deny"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}));
     let assessment = judge_edited(&json!(after).to_string());
     expect(&assessment, "unexplained", Level::Unknown);
+    assert_eq!(assessment.verdict, Verdict::Review);
 }
 
 #[test]
@@ -635,10 +779,11 @@ fn a_secret_that_is_not_there_is_stopped() {
     expect(&assessment, "missing-secrets", Level::Stop);
     assert!(assessment.findings.iter().any(|finding| {
         finding.rule == "missing-secrets"
-            && finding
-                .evidence
-                .iter()
-                .any(|line| line.ends_with(": Secret/relay-tls-2026"))
+            && finding.evidence.iter().any(|line| {
+                line.starts_with("Secret/relay-tls-2026")
+                    && line.contains("StatefulSet/moqt-relay")
+                    && line.contains("Deployment/moqt-ingest-gateway")
+            })
     }));
     expect(
         &judge("steady", "no-auth-secret"),

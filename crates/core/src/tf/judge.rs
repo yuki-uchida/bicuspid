@@ -341,7 +341,9 @@ fn outside_changes(case: &mut Case, report: &mut Report) {
         })
         .collect();
     if evidence.is_empty() {
-        report.pass("Terraform の外で変えられたものは見つからない");
+        report.pass(
+            "Terraform の外で変えられたものは、plan に出ていない（-refresh=false の plan には出ません）",
+        );
         return;
     }
     report
@@ -669,7 +671,7 @@ impl OnPool {
                 self.nodes, self.others
             ),
             relays => format!(
-                "ノード {} 台で、リレー {} が動いている",
+                "ノード {} 台で、リレー {}が動いている",
                 self.nodes,
                 relays.join("・")
             ),
@@ -679,7 +681,7 @@ impl OnPool {
 
 fn node_pool(case: &mut Case, report: &mut Report) {
     const KIND: &[&str] = &["google_container_node_pool"];
-    const RECREATES: &[&str] = &["node_config", "version", "node_locations"];
+    const RECREATES: &[&str] = &["node_config", "version"];
     let live = case.live;
     let unread = || "このプールで今何が動いているかは読めていない".to_owned();
     let mut lost = (Vec::new(), Vec::new(), Vec::new());
@@ -743,7 +745,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
     taints(case, report);
     let mut recreated = Vec::new();
     let mut relays = false;
-    let mut resized = Vec::new();
+    let (mut resized, mut too_few, mut unread_empty) = (Vec::new(), Vec::new(), Vec::new());
     for item in case.of(KIND) {
         let lines = item.claim_fields(RECREATES, Effect::Restarted);
         if !lines.is_empty() {
@@ -752,10 +754,33 @@ fn node_pool(case: &mut Case, report: &mut Report) {
             relays |= now.as_ref().is_none_or(|now| !now.relays.is_empty());
             recreated.push(now.map_or_else(unread, |now| now.describe()));
         }
-        resized.extend(item.claim_fields(
-            &["node_count", "initial_node_count", "autoscaling"],
+        let mut sizes = item.claim_fields(
+            &[
+                "node_count",
+                "initial_node_count",
+                "autoscaling",
+                // GKE adds and removes the nodes of a zone.
+                "node_locations",
+            ],
             Effect::Scaled,
-        ));
+        );
+        if !sizes.is_empty() {
+            let now = on_pool(live, item.change.name());
+            let most = most_nodes(item, now.as_ref());
+            if let Some(most) = most {
+                sizes.push(format!("変更後のノードは最大 {most} 台"));
+            }
+            sizes.push(now.as_ref().map_or_else(unread, OnPool::describe));
+            match (most, &now) {
+                (Some(most), Some(now)) if most < now.relays.len() as u64 => {
+                    item.explain(Effect::Stopped);
+                    &mut too_few
+                }
+                (Some(0), None) => &mut unread_empty,
+                _ => &mut resized,
+            }
+            .extend(sizes);
+        }
         item.claim_fields(
             &["upgrade_settings", "management", "node_drain_config"],
             Effect::Settings,
@@ -776,6 +801,24 @@ fn node_pool(case: &mut Case, report: &mut Report) {
     );
     say(
         report,
+        too_few,
+        Level::Stop,
+        "ノードの台数が、動いているリレーより少なくなります",
+        "リレーは 1 ノードに 1 台だけ置かれます。なくなったノードのリレーは止まり、置けるノードがないので戻れません。",
+        "リレーを別のノードプールへ移すか、リレーの台数を減らしてから、ノードを減らします。",
+        NODE_POOLS,
+    );
+    say(
+        report,
+        unread_empty,
+        Level::Unknown,
+        "ノードプールのノードが 0 台になります",
+        "このプールの Pod はすべて止まります。リレーが動いているかどうかを、Cutover は確かめられていません。",
+        "このプールで動いている Pod を調べ、ほかのプールに空きがあることを確かめます。",
+        NODE_POOLS,
+    );
+    say(
+        report,
         resized,
         Level::Caution,
         "ノードの台数が変わります",
@@ -783,6 +826,35 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         "変更後のノードの数が、リレーの数と切り替えのときに足す数に足りることを確かめます。リージョンクラスタの台数はゾーンごとの数です。",
         NODE_POOLS,
     );
+}
+
+/// The most nodes a pool can have after the change, when the plan tells.
+fn most_nodes(item: &Item, now: Option<&OnPool>) -> Option<u64> {
+    let scaling = item.becomes("/autoscaling/0");
+    let number = |name: &str| scaling[name].as_u64();
+    if let Some(total) = number("total_max_node_count").filter(|total| *total > 0) {
+        return Some(total);
+    }
+    let in_a_zone = if scaling.is_object() {
+        number("max_node_count")?
+    } else {
+        item.becomes("/node_count").as_u64()?
+    };
+    if in_a_zone == 0 {
+        return Some(0);
+    }
+    let zones = match item.becomes("/node_locations").as_array() {
+        Some(zones) if !zones.is_empty() => zones.len() as u64,
+        // As many as the nodes that run now say.
+        _ => {
+            let before = item
+                .was("/node_count")
+                .as_u64()
+                .filter(|count| *count > 0)?;
+            (now?.nodes as u64).div_ceil(before)
+        }
+    };
+    Some(in_a_zone * zones)
 }
 
 /// GKE changes taints on the running nodes, and NoExecute throws Pods out at
@@ -1210,12 +1282,47 @@ fn exposure(case: &mut Case, report: &mut Report) {
     );
 }
 
+/// How much a role gives away: the whole project, or all of one service.
+fn weight(role: &str) -> Option<Level> {
+    let name = role.rsplit(['/', '.']).next().unwrap_or(role);
+    match name {
+        "owner"
+        | "editor"
+        | "projectIamAdmin"
+        | "securityAdmin"
+        | "serviceAccountAdmin"
+        | "serviceAccountKeyAdmin"
+        | "serviceAccountTokenCreator" => Some(Level::Caution),
+        _ => name
+            .to_ascii_lowercase()
+            .ends_with("admin")
+            .then_some(Level::Note),
+    }
+}
+
 fn access(case: &mut Case, report: &mut Report) {
     let mut whole_list = Vec::new();
     let mut lost = Vec::new();
+    let (mut strong, mut admins) = (Vec::new(), Vec::new());
     for item in &mut case.items {
         let kind = item.change.kind.as_str();
         let list = kind.ends_with("_iam_policy") || kind.ends_with("_iam_binding");
+        let role = item.becomes("/role").as_str().unwrap_or_default();
+        if let Some(weight) = weight(role)
+            && kind.contains("_iam_")
+            && item.was("/role") != role
+        {
+            let whom = match item.becomes("/member") {
+                Value::String(member) => member.clone(),
+                _ => item.becomes("/members").to_string(),
+            };
+            let line = format!("{}: {role} を {whom} に", item.label());
+            if weight == Level::Caution {
+                strong.push(line);
+            } else {
+                admins.push(line);
+            }
+        }
         if !list && !kind.ends_with("_iam_member") && kind != "google_service_account" {
             continue;
         }
@@ -1228,6 +1335,24 @@ fn access(case: &mut Case, report: &mut Report) {
         }
         if list { &mut whole_list } else { &mut lost }.extend(lines);
     }
+    say(
+        report,
+        strong,
+        Level::Caution,
+        "強い権限を渡します",
+        "渡した相手は、動いているものを止めたり、データを読んだり消したりできます。",
+        "渡す相手が正しく、もっと狭い役割では足りないことを確かめます。",
+        PROVIDER,
+    );
+    say(
+        report,
+        admins,
+        Level::Note,
+        "サービスの管理者の権限を渡します",
+        "渡した相手は、そのサービスのものを変えたり消したりできます。",
+        "渡す相手が正しいことを確かめます。",
+        PROVIDER,
+    );
     say(
         report,
         whole_list,
@@ -1300,7 +1425,7 @@ fn network(case: &mut Case, report: &mut Report) {
     let mut rules = case.whole(
         &["google_compute_firewall"],
         |item| deletes(item) || denies(item),
-        Effect::Settings,
+        Effect::Closed,
     );
     rules.extend(case.fields(
         &["google_compute_firewall"],
@@ -1317,7 +1442,7 @@ fn network(case: &mut Case, report: &mut Report) {
             "source_service_accounts",
             "target_service_accounts",
         ],
-        Effect::Settings,
+        Effect::Filtered,
     ));
     say(
         report,

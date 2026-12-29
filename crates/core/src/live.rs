@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::object::ManifestSet;
+use crate::{object::ManifestSet, relay::RelayGroup};
 
 /// Something Cutover asked for. What it could not read stays visible as such:
 /// a rule must handle `Unavailable`, and may never read it as "fine".
@@ -115,6 +115,66 @@ pub struct Node {
     /// Not cordoned, and without a taint that keeps ordinary Pods away.
     pub schedulable: bool,
     pub labels: BTreeMap<String, String>,
+    /// All that Pods can ask of it, whoever uses it now.
+    #[serde(default)]
+    pub allocatable: Option<Resources>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resources {
+    pub cpu_millis: u64,
+    pub memory: u64,
+}
+
+impl Resources {
+    /// `cpu` and `memory` as Kubernetes writes them, such as `500m` and `2Gi`.
+    pub fn parse(value: &Value) -> Self {
+        let read = |name: &str| match &value[name] {
+            Value::String(text) => quantity(text),
+            Value::Number(number) => number.as_f64(),
+            _ => None,
+        };
+        Self {
+            cpu_millis: (read("cpu").unwrap_or_default() * 1000.0) as u64,
+            memory: read("memory").unwrap_or_default() as u64,
+        }
+    }
+
+    pub fn holds(&self, other: &Self) -> bool {
+        self.cpu_millis >= other.cpu_millis && self.memory >= other.memory
+    }
+}
+
+impl std::fmt::Display for Resources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "CPU {}m・メモリ {} MiB",
+            self.cpu_millis,
+            self.memory.div_ceil(1 << 20)
+        )
+    }
+}
+
+fn quantity(text: &str) -> Option<f64> {
+    let digits = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let factor = match unit {
+        "" => 1.0,
+        "m" => 0.001,
+        "k" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        "Ki" => 1024.0,
+        "Mi" => 1_048_576.0,
+        "Gi" => 1_073_741_824.0,
+        "Ti" => 1_099_511_627_776.0,
+        _ => return None,
+    };
+    Some(number.parse::<f64>().ok()? * factor)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -256,13 +316,19 @@ impl Node {
             ready: is_true(condition(value, "Ready")),
             schedulable: value["spec"]["unschedulable"] != true && !repelled,
             labels,
+            allocatable: value.pointer("/status/allocatable").map(Resources::parse),
         }
     }
 
-    pub fn accepts(&self, selector: &BTreeMap<String, String>) -> bool {
+    /// Whether a relay of `group` can run here once the node is free.
+    pub fn accepts(&self, group: &RelayGroup) -> bool {
         self.ready
             && self.schedulable
-            && selector
+            && self
+                .allocatable
+                .is_none_or(|allocatable| allocatable.holds(&group.requests))
+            && group
+                .node_selector
                 .iter()
                 .all(|(key, value)| self.labels.get(key) == Some(value))
     }

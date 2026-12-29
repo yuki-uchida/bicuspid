@@ -3,7 +3,7 @@
 
 mod rules;
 
-pub(crate) use rules::needed_secrets;
+pub(crate) use rules::{named_in_goaway, needed_secrets};
 
 use std::collections::{BTreeMap, BTreeSet};
 

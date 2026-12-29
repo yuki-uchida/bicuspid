@@ -425,12 +425,6 @@ impl Space {
         let Load::Ready(reviewed) = &mut self.reviewed else {
             return;
         };
-        if matches!(self.source, Source::File(_)) {
-            reviewed.refused = Some(
-                "保存した確認からは適用できません。環境を選んで確認し直してください".to_owned(),
-            );
-            return;
-        }
         if let Some(stale) = &reviewed.stale {
             reviewed.refused = Some(format!("{stale}。確認し直してください"));
             return;
