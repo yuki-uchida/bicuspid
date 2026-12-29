@@ -667,8 +667,6 @@ impl OnPool {
 fn node_pool(case: &mut Case, report: &mut Report) {
     const KIND: &[&str] = &["google_container_node_pool"];
     const RECREATES: &[&str] = &["node_config", "version", "node_locations"];
-    // GKE changes these on the running nodes.
-    const IN_PLACE: &[&str] = &["node_config.labels", "node_config.tags"];
     let live = case.live;
     let unread = || "このプールで今何が動いているかは読めていない".to_owned();
     let mut lost = (Vec::new(), Vec::new(), Vec::new());
@@ -710,13 +708,23 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         "移る先のノードに空きがあることを確かめます。",
         NODE_POOLS,
     );
+    // GKE changes these on the running nodes.
     say(
         report,
-        case.fields(KIND, IN_PLACE, Effect::Settings),
+        case.fields(KIND, &["node_config.labels"], Effect::Settings),
         Level::Note,
-        "ノードのラベルやタグが変わります",
+        "ノードのラベルが変わります",
         "ノードは入れ替わりません。nodeSelector が合わなくなった Pod は、次に起動するときに置き場所がなくなります。",
         "リレーの nodeSelector と合っていることを確かめます。",
+        NODE_POOLS,
+    );
+    say(
+        report,
+        case.fields(KIND, &["node_config.tags"], Effect::Settings),
+        Level::Caution,
+        "ノードのネットワークタグが変わります",
+        "タグを宛先にしたファイアウォールの規則は、タグが外れたノードにはすぐに効かなくなります。許可の規則なら、リレーへの UDP も届かなくなります。",
+        "ファイアウォールの target_tags と、変更後のタグが合っていることを確かめます。",
         NODE_POOLS,
     );
     taints(case, report);
@@ -1494,7 +1502,38 @@ fn is_apart(kind: &str) -> bool {
         )
 }
 
-fn harmless(case: &mut Case, _report: &mut Report) {
+fn harmless(case: &mut Case, report: &mut Report) {
+    // Nothing goes yet, but the next plan can delete it.
+    let mut unprotected = Vec::new();
+    for item in case.items.iter_mut() {
+        for (path, pointer, danger) in [
+            ("deletion_protection", "/deletion_protection", false),
+            (
+                "settings.deletion_protection_enabled",
+                "/settings/0/deletion_protection_enabled",
+                false,
+            ),
+            ("force_destroy", "/force_destroy", true),
+            (
+                "delete_contents_on_destroy",
+                "/delete_contents_on_destroy",
+                true,
+            ),
+        ] {
+            if *item.becomes(pointer) == danger {
+                unprotected.extend(item.claim_fields(&[path], Effect::Settings));
+            }
+        }
+    }
+    say(
+        report,
+        unprotected,
+        Level::Note,
+        "削除の保護が外れます",
+        "この適用では何も消えません。次に削除や作り直しの plan を適用すると、止められずに消えます。",
+        "消すための準備でなければ、保護を付けたままにします。",
+        PROVIDER,
+    );
     const FIELDS: &[&str] = &[
         "description",
         "display_name",

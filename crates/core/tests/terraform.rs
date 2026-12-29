@@ -244,7 +244,7 @@ fn node_pool_updates() {
         &update("/node_config/0/labels", json!({}), json!({"a": "b"})),
         "node-pool",
         Level::Note,
-        "ラベルやタグ",
+        "ノードのラベル",
     );
     assert_only(
         &update("/version", json!("1.34"), json!("1.35")),
@@ -788,4 +788,38 @@ fn every_way_to_open_a_resource_is_seen() {
         let review = review(&made_up(kind, &["create"], Value::Null, after));
         assert_says(&review, "exposure", Level::Caution, "インターネット全体");
     }
+}
+
+#[test]
+fn quiet_updates_that_matter_later_are_mentioned() {
+    let update = |kind: &str, before: Value, after: Value| {
+        review(&made_up(kind, &["update"], before, after))
+    };
+    assert_only(
+        &update(
+            "google_sql_database_instance",
+            json!({"deletion_protection": true}),
+            json!({"deletion_protection": false}),
+        ),
+        "harmless",
+        Level::Note,
+        "保護が外れます",
+    );
+    let back_on = update(
+        "google_sql_database_instance",
+        json!({"deletion_protection": false}),
+        json!({"deletion_protection": true}),
+    );
+    assert!(back_on.findings.is_empty(), "{:#?}", back_on.findings);
+    // The firewall lets clients in by this tag.
+    assert_only(
+        &update(
+            "google_container_node_pool",
+            json!({"name": "relay-pool", "node_config": [{"tags": ["relay"]}]}),
+            json!({"name": "relay-pool", "node_config": [{"tags": []}]}),
+        ),
+        "node-pool",
+        Level::Caution,
+        "ネットワークタグ",
+    );
 }
