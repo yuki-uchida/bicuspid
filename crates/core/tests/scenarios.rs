@@ -637,4 +637,9 @@ fn a_secret_that_is_not_there_is_stopped() {
                 .iter()
                 .any(|line| line.ends_with(": Secret/relay-tls-2026"))
     }));
+    expect(
+        &judge("steady", "no-auth-secret"),
+        "missing-secrets",
+        Level::Stop,
+    );
 }

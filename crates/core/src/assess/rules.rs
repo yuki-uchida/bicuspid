@@ -1342,7 +1342,9 @@ pub(crate) fn needed_secrets(after: &ManifestSet) -> BTreeMap<String, ObjectId> 
             .collect();
         let whole = whole.iter().map(|source| (&source["secretRef"], "name"));
         for (reference, name) in mounted.chain(projected).chain(variables).chain(whole) {
-            if let Some(name) = reference[name].as_str()
+            // An empty value in the chart leaves an empty name.
+            let name = reference[name].as_str().unwrap_or_default();
+            if reference.is_object()
                 && reference["optional"] != true
                 && after.get("Secret", name).is_none()
             {
@@ -1358,7 +1360,10 @@ fn missing_secrets(context: &Context, report: &mut Report) {
     if needed.is_empty() {
         return;
     }
-    let show = |(name, user): (&String, &ObjectId)| format!("{user}: Secret/{name}");
+    let show = |(name, user): (&String, &ObjectId)| match name.as_str() {
+        "" => format!("{user}: Secret の名前が空"),
+        name => format!("{user}: Secret/{name}"),
+    };
     match context.input.secrets {
         Fetched::Known(existing) => {
             let missing: Vec<String> = needed
