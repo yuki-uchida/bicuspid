@@ -249,6 +249,7 @@ fn sessions(
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Step {
+    pub kind: StepKind,
     pub title: String,
     pub state: StepState,
     pub detail: String,
@@ -265,6 +266,20 @@ pub enum StepState {
     /// Cannot tell, which is not the same as done.
     Unknown,
     Problem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Apply,
+    /// A change nobody reviewed.
+    Stranger,
+    Start,
+    Leave,
+    Stop,
+    Arrive,
+    /// One resource of Terraform.
+    Resource,
 }
 
 /// The sessions of each relay group at one moment, for the chart.
@@ -598,8 +613,9 @@ impl Watch {
         };
         let live = &self.last;
         let mut steps = Vec::new();
-        let mut add = |title: String, state, detail: String| {
+        let mut add = |kind, title: String, state, detail: String| {
             steps.push(Step {
+                kind,
                 title,
                 state,
                 detail,
@@ -626,7 +642,7 @@ impl Watch {
             ),
             (None, ..) => (StepState::Waiting, "適用を待っています".to_owned()),
         };
-        add("変更を適用".to_owned(), state, detail);
+        add(StepKind::Apply, "変更を適用".to_owned(), state, detail);
         let earlier: Vec<String> = self
             .strangers
             .iter()
@@ -635,6 +651,7 @@ impl Watch {
             .collect();
         if !earlier.is_empty() {
             add(
+                StepKind::Stranger,
                 "確認していない適用".to_owned(),
                 StepState::DoneBadly,
                 format!(
@@ -653,6 +670,7 @@ impl Watch {
             // The relays there now are those of another change.
             if self.is_as_reviewed() == Some(false) && !applied && !done {
                 add(
+                    StepKind::Start,
                     format!("{} が全台 Ready", group.name),
                     StepState::Unknown,
                     "いまのリレーは、確認した変更のものではないので比べられません".to_owned(),
@@ -660,6 +678,7 @@ impl Watch {
                 continue;
             }
             add(
+                StepKind::Start,
                 format!("{} が全台 Ready", group.name),
                 match (done, &problem) {
                     (true, _) => StepState::Done,
@@ -704,8 +723,14 @@ impl Watch {
                     ),
                 }
             };
-            add(format!("{name} のクライアントが移動"), state, detail);
             add(
+                StepKind::Leave,
+                format!("{name} のクライアントが移動"),
+                state,
+                detail,
+            );
+            add(
+                StepKind::Stop,
                 format!("{name} が停止"),
                 if pods == 0 { StepState::Done } else { working },
                 format!("残り {pods} 台"),
@@ -716,6 +741,7 @@ impl Watch {
             let title = format!("クライアントが {to} に接続");
             match (now, was) {
                 (Some(now), Some(was)) => add(
+                    StepKind::Arrive,
                     title,
                     if self.arrived {
                         StepState::Done
@@ -725,6 +751,7 @@ impl Watch {
                     format!("{now} セッション（切り替え前は {was}）"),
                 ),
                 _ => add(
+                    StepKind::Arrive,
                     title,
                     StepState::Unknown,
                     "セッション数を読めません".to_owned(),

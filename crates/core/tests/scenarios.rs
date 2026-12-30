@@ -13,7 +13,7 @@ use cutover_core::{
     phase::Phase,
     recording::Recording,
     relay::Topology,
-    scene::{Beat, Key, Mark, Scene, story},
+    scene::{Beat, Key, Mark, Scene, When, story},
 };
 use serde_json::json;
 
@@ -965,15 +965,10 @@ fn every_change_is_in_the_picture_or_counted() {
 #[test]
 fn the_story_of_a_cutover_moves_every_session() {
     let (_, story) = pictures("prepared", "cutover");
-    let titles: Vec<&str> = story.iter().map(|beat| beat.title).collect();
+    let moments: Vec<When> = story.iter().map(|beat| beat.when).collect();
     assert_eq!(
-        titles,
-        [
-            "いま",
-            "変わるところ",
-            "適用した直後",
-            "落ち着いた後（予想）"
-        ]
+        moments,
+        [When::Now, When::Difference, When::Applied, When::Settled]
     );
     let total = |beat: &Beat| -> Option<u64> {
         sessions(beat)

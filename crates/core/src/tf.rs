@@ -1,5 +1,6 @@
 //! What Terraform knows about the infrastructure, and what a plan does to it.
 
+pub mod estate;
 mod judge;
 pub mod progress;
 pub(crate) mod release;
@@ -555,6 +556,17 @@ impl Area {
 pub fn parent<'a>(resource: &Resource, all: &'a [Resource]) -> Option<&'a Resource> {
     let (field, kind) = match resource.kind.as_str() {
         "google_container_node_pool" => ("/cluster", "google_container_cluster"),
+        "google_container_cluster" if resource.values["subnetwork"].is_string() => {
+            ("/subnetwork", "google_compute_subnetwork")
+        }
+        // Terraform installs it into the cluster its provider is set to, which
+        // no resource says. With one cluster there is no doubt.
+        "helm_release" => {
+            let mut clusters = all
+                .iter()
+                .filter(|candidate| candidate.kind == "google_container_cluster");
+            return clusters.next().filter(|_| clusters.next().is_none());
+        }
         "google_container_cluster"
         | "google_compute_firewall"
         | "google_compute_router"
@@ -568,6 +580,8 @@ pub fn parent<'a>(resource: &Resource, all: &'a [Resource]) -> Option<&'a Resour
         "google_cloud_run_v2_service_iam_member" | "google_cloud_run_v2_service_iam_binding" => {
             ("/name", "google_cloud_run_v2_service")
         }
+        "google_compute_router_nat" => ("/router", "google_compute_router"),
+        "google_dns_record_set" => ("/managed_zone", "google_dns_managed_zone"),
         _ => return None,
     };
     let last = |text: &str| text.rsplit('/').next().unwrap_or_default().to_owned();

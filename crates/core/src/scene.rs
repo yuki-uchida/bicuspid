@@ -27,6 +27,7 @@ pub enum Key {
     /// Another workload, by component.
     Part(String),
     Node(String),
+    Zone(String),
 }
 
 /// What a change does to a thing, the most striking first.
@@ -76,12 +77,40 @@ pub struct Scene {
     pub marks: BTreeMap<Key, Vec<(Mark, String)>>,
     /// Changed objects that have no place in the picture.
     pub elsewhere: Vec<String>,
+    /// The group the shared address turns away from.
+    pub turns_from: Option<String>,
+}
+
+/// The moments of a change, in the order in which they come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum When {
+    Now,
+    /// Before and after in one picture.
+    Difference,
+    Applied,
+    Settled,
+}
+
+impl When {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Now => "いま",
+            Self::Difference => "変わるところ",
+            Self::Applied => "適用した直後",
+            Self::Settled => "落ち着いた後",
+        }
+    }
+
+    /// Whether Cutover expects this, and nobody has seen it.
+    pub fn is_expected(self) -> bool {
+        matches!(self, Self::Applied | Self::Settled)
+    }
 }
 
 /// One stage of what a change does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Beat {
-    pub title: &'static str,
+    pub when: When,
     pub text: String,
     pub scene: Scene,
 }
@@ -95,6 +124,7 @@ impl Scene {
             nodes: places(live),
             marks: BTreeMap::new(),
             elsewhere: Vec::new(),
+            turns_from: None,
         }
     }
 
@@ -114,7 +144,14 @@ impl Scene {
         let (marks, elsewhere) = marks(review, &map);
         let mut links = links(&review.after);
         links.extend(self::links(&review.before));
+        let target = |objects| {
+            Topology::from_manifests(objects)
+                .shared
+                .and_then(|shared| shared.group)
+        };
+        let (from, to) = (target(&review.before), target(&review.after));
         Self {
+            turns_from: from.filter(|from| to.as_ref() != Some(from)),
             map,
             parts,
             links,
@@ -144,7 +181,8 @@ impl Scene {
         .unwrap_or_default()
     }
 
-    fn named_in(&self, text: &str) -> Vec<Key> {
+    /// The things a text names.
+    pub fn named_in(&self, text: &str) -> Vec<Key> {
         let words: BTreeSet<&str> = text
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
             .filter(|word| !word.is_empty())
@@ -352,7 +390,7 @@ pub fn story(review: &Snapshot) -> Vec<Beat> {
     let mut beats = Vec::new();
     if let Fetched::Known(live) = &review.live {
         beats.push(Beat {
-            title: "いま",
+            when: When::Now,
             text: Map::now(live).summary(),
             scene: Scene {
                 // The settings the cluster does not list.
@@ -364,7 +402,7 @@ pub fn story(review: &Snapshot) -> Vec<Beat> {
     let changed = !overlay.marks.is_empty() || !overlay.elsewhere.is_empty();
     let after = after(review, &overlay);
     beats.push(Beat {
-        title: "変わるところ",
+        when: When::Difference,
         text: if changed {
             "色の付いた所が変わります。灰色の所は変わりません。".to_owned()
         } else {
@@ -386,6 +424,7 @@ fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
     let still = |scene: Scene| Scene {
         marks: BTreeMap::new(),
         elsewhere: Vec::new(),
+        turns_from: None,
         links: links(&review.after),
         ..scene
     };
@@ -482,12 +521,12 @@ fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
     }
     [
         Beat {
-            title: "適用した直後",
+            when: When::Applied,
             text: text.concat(),
             scene: at_once,
         },
         Beat {
-            title: "落ち着いた後（予想）",
+            when: When::Settled,
             text: match (moves, total) {
                 (true, None) => {
                     "いまのセッション数が分からないので、移った後の数も分かりません。".to_owned()

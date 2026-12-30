@@ -753,7 +753,7 @@ fn the_state_knows_what_sits_in_what() {
     );
     assert_eq!(
         parent("google_container_cluster.moq"),
-        Some("google_compute_network.moq")
+        Some("google_compute_subnetwork.relay")
     );
     assert_eq!(
         parent("google_bigquery_table.sessions"),
@@ -764,6 +764,49 @@ fn the_state_knows_what_sits_in_what() {
         Some("google_compute_subnetwork.relay")
     );
     assert_eq!(parent("google_storage_bucket.recordings"), None);
+}
+
+#[test]
+fn the_estate_has_every_resource_once() {
+    let plan = Plan::parse(PLAN).unwrap();
+    let sites = tf::estate::estate(&plan.resources, &plan.changes);
+    let all: Vec<_> = sites.iter().flat_map(|site| site.all()).collect();
+    let mut addresses: Vec<&str> = all
+        .iter()
+        .map(|site| site.resource.address.as_str())
+        .collect();
+    addresses.sort_unstable();
+    let mut expected: Vec<&str> = plan
+        .resources
+        .iter()
+        .map(|resource| resource.address.as_str())
+        .chain(plan.changes.iter().map(|change| change.address.as_str()))
+        .collect();
+    expected.sort_unstable();
+    expected.dedup();
+    assert_eq!(addresses, expected);
+    // Every change is on its resource.
+    assert_eq!(
+        all.iter().filter(|site| site.change.is_some()).count(),
+        plan.changes.len()
+    );
+    let vpc = sites
+        .iter()
+        .find(|site| site.resource.kind == "google_compute_network")
+        .unwrap();
+    let pool = vpc
+        .all()
+        .into_iter()
+        .find(|site| site.resource.address == "google_container_node_pool.relay")
+        .expect("the node pool is in the cluster, in the subnet, in the network");
+    assert_eq!(pool.resource.nodes(), Some((4, None)));
+    // Nothing that stops the apply is without a place in the picture.
+    let review = snapshot(plan, Fetched::Known(live())).review();
+    for finding in &review.findings {
+        if finding.level == Level::Stop {
+            assert!(all.iter().any(|site| site.is_in(finding)), "{finding:?}");
+        }
+    }
 }
 
 /// A firewall policy rule as the provider plans it.

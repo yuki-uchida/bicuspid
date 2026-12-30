@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
     object::hide_text,
-    watch::{Event, EventKind, Step, StepState},
+    watch::{Event, EventKind, Step, StepKind, StepState},
 };
 
 /// Terraform reports on whatever is in progress every 10 s, so a longer
@@ -187,6 +187,7 @@ impl Progress {
             .filter_map(|address| {
                 let resource = resources.remove(&address)?;
                 let step = Step {
+                    kind: StepKind::Resource,
                     title: format!("{address} を{}", action(&resource.planned)),
                     state: resource.state,
                     detail: resource.detail,
