@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "cutover-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "cutover-core",
@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "cutover-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "cutover-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
