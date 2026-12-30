@@ -10,8 +10,8 @@ use crate::{
     assess::{Fate, Finding},
     collect::Snapshot,
     diff::{Action, Effect, ObjectChange, diff},
-    live::{Fetched, LiveState, Pod},
-    map::{Map, Place, Role, Service, State, places, services_of},
+    live::{Fetched, LiveState},
+    map::{Map, Place, Relay, Role, Service, State, places, services_of, shared},
     object::{ManifestSet, component},
     relay::{Topology, host_of},
 };
@@ -140,7 +140,20 @@ impl Scene {
             }
         }
         parts.sort_by(|a, b| a.name.cmp(&b.name));
-        let map = Map::planned(review);
+        let mut map = Map::planned(review);
+        // An address that goes is in the picture until it is gone.
+        if map.shared.is_none() {
+            map.shared = shared(&Topology::from_manifests(&review.before));
+        }
+        // A relay is on its node until it stops there.
+        for relay in map.groups.iter_mut().flat_map(|group| &mut group.relays) {
+            if relay.state == State::Planned(Fate::Restarts) {
+                relay.node = pods
+                    .iter()
+                    .find(|pod| pod.name == relay.name)
+                    .and_then(|pod| pod.node.clone());
+            }
+        }
         let (marks, elsewhere) = marks(review, &map);
         let mut links = links(&review.after);
         links.extend(self::links(&review.before));
@@ -219,7 +232,8 @@ impl Scene {
             .shared
             .as_ref()
             .is_some_and(|shared| words.contains(shared.service.as_str()));
-        if is_shared && keys.is_empty() || text.contains("共有アドレス") {
+        let is_told = self.map.shared.is_some() && text.contains("共有アドレス");
+        if is_shared && keys.is_empty() || is_told {
             keys.push(Key::Address);
         }
         keys.extend(
@@ -416,19 +430,26 @@ pub fn story(review: &Snapshot) -> Vec<Beat> {
     beats
 }
 
-fn is_up(state: State) -> bool {
-    matches!(state, State::Ready)
+fn is_up(relay: &Relay) -> bool {
+    matches!(relay.state, State::Ready | State::Planned(Fate::Keeps))
+}
+
+fn relays(map: &Map) -> impl Iterator<Item = &Relay> {
+    map.groups.iter().flat_map(|group| &group.relays)
 }
 
 fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
-    let still = |scene: Scene| Scene {
+    let is_known = review.live.known().is_some();
+    let mut at_once = Scene {
         marks: BTreeMap::new(),
         elsewhere: Vec::new(),
         turns_from: None,
         links: links(&review.after),
-        ..scene
+        ..overlay.clone()
     };
-    let mut at_once = still(overlay.clone());
+    if overlay.mark(&Key::Address) == Some(Mark::Removes) {
+        at_once.map.shared = None;
+    }
     for group in &mut at_once.map.groups {
         // A StatefulSet restarts its Pods one by one, the last one first.
         let first = group
@@ -440,10 +461,12 @@ fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
                 State::Planned(Fate::Starts) => State::Starting,
                 State::Planned(Fate::Drains) => State::Draining,
                 State::Planned(Fate::Restarts) if Some(index) == first => State::Draining,
-                State::Planned(_) => State::Ready,
+                State::Planned(Fate::Restarts) => State::Ready,
+                // Nobody saw it run when the cluster could not be read.
+                State::Planned(Fate::Keeps) if is_known => State::Ready,
                 state => state,
             };
-            if relay.state == State::Starting {
+            if relay.state == State::Starting && relay.sessions.is_none() {
                 relay.sessions = Some(0);
             }
         }
@@ -456,37 +479,34 @@ fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
     });
 
     let mut settled = at_once.clone();
-    let total: Option<u64> = overlay
-        .map
-        .groups
-        .iter()
-        .flat_map(|group| &group.relays)
-        .filter(|relay| relay.state != State::Planned(Fate::Starts))
+    let had = |name: &str| {
+        relays(&overlay.map)
+            .find(|relay| relay.name == name)
+            .map(|relay| relay.state)
+    };
+    // The clients that are told to go somewhere else, `None` when unknown.
+    let moving: Option<u64> = relays(&overlay.map)
+        .filter(|relay| relay.state.is_leaving() || relay.state == State::Planned(Fate::Restarts))
         .map(|relay| relay.sessions)
         .sum();
     for group in &mut settled.map.groups {
-        let goes = |name: &String| {
-            overlay
-                .map
-                .groups
-                .iter()
-                .flat_map(|group| &group.relays)
-                .any(|relay| relay.name == *name && relay.state == State::Planned(Fate::Drains))
-        };
-        group.relays.retain(|relay| !goes(&relay.name));
+        group
+            .relays
+            .retain(|relay| had(&relay.name) != Some(State::Planned(Fate::Drains)));
         for relay in &mut group.relays {
-            relay.state = State::Ready;
+            match had(&relay.name) {
+                // It may come back on another node.
+                Some(State::Planned(Fate::Restarts) | State::Draining) => {
+                    relay.node = None;
+                    relay.sessions = Some(0);
+                    relay.state = State::Ready;
+                }
+                _ if relay.state == State::Starting => relay.state = State::Ready,
+                _ => {}
+            }
         }
     }
-    let moves = at_once
-        .map
-        .groups
-        .iter()
-        .flat_map(|group| &group.relays)
-        .any(|relay| relay.state == State::Draining);
-    if moves {
-        spread(&mut settled.map, total);
-    }
+    spread(&mut settled.map, moving);
     for scene in [&mut at_once, &mut settled] {
         for group in &mut scene.map.groups {
             group.sessions = group.relays.iter().map(|relay| relay.sessions).sum();
@@ -498,12 +518,8 @@ fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
         .iter()
         .filter(|group| group.role == Role::Serving)
         .flat_map(|group| &group.relays)
-        .any(|relay| is_up(relay.state));
-    let leaving: u64 = at_once
-        .map
-        .groups
-        .iter()
-        .flat_map(|group| &group.relays)
+        .any(is_up);
+    let leaving: u64 = relays(&at_once.map)
         .filter(|relay| relay.state == State::Draining)
         .filter_map(|relay| relay.sessions)
         .sum();
@@ -519,6 +535,24 @@ fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
     if text.is_empty() {
         text.push("いまの接続には触れません。".to_owned());
     }
+    let mut end = vec![match moving {
+        None => "いまのセッション数が分からないので、移った後の数も分かりません。".to_owned(),
+        Some(1..) if serving(&settled.map) == 0 => {
+            "つなぎ直す先がなく、セッションは切れたままになります。".to_owned()
+        }
+        Some(1..) => {
+            "移るセッションが均等に分かれた場合の図です。実際の数はライブで確かめます。".to_owned()
+        }
+        Some(0) => "起動するリレーが、すべて起動した後の図です。".to_owned(),
+    }];
+    let broken = relays(&settled.map)
+        .filter(|relay| matches!(relay.state, State::Problem | State::Missing))
+        .count();
+    if broken > 0 {
+        let note = format!("いま動いていない {broken} 台には、この変更は触れません。");
+        text.push(note.clone());
+        end.push(note);
+    }
     [
         Beat {
             when: When::Applied,
@@ -527,53 +561,35 @@ fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
         },
         Beat {
             when: When::Settled,
-            text: match (moves, total) {
-                (true, None) => {
-                    "いまのセッション数が分からないので、移った後の数も分かりません。".to_owned()
-                }
-                (true, Some(1..)) if serving(&settled.map) == 0 => {
-                    "つなぎ直す先がなく、セッションは切れたままになります。".to_owned()
-                }
-                (true, Some(1..)) => {
-                    "セッションが均等に分かれた場合の図です。実際の数はライブで確かめます。"
-                        .to_owned()
-                }
-                _ => "すべてのリレーが起動した後の図です。".to_owned(),
-            },
+            text: end.concat(),
             scene: settled,
         },
     ]
 }
 
+/// The relays that take the clients of others.
 fn serving(map: &Map) -> usize {
     map.groups
         .iter()
         .filter(|group| group.role == Role::Serving)
-        .map(|group| group.relays.len())
-        .sum()
+        .flat_map(|group| &group.relays)
+        .filter(|relay| is_up(relay))
+        .count()
 }
 
-/// Moves the clients to the relays that take new ones.
-fn spread(map: &mut Map, total: Option<u64>) {
-    let relays = serving(map) as u64;
-    let mut index = 0;
-    for group in &mut map.groups {
-        let serves = group.role == Role::Serving;
-        for relay in &mut group.relays {
-            relay.sessions = if serves {
-                let share = total.map(|total| total / relays + u64::from(index < total % relays));
-                index += 1;
-                share
-            } else {
-                Some(0)
-            };
-        }
-    }
-}
-
-impl Service {
-    /// The nodes its Pods run on.
-    pub(crate) fn nodes_of(pods: &[&Pod]) -> Vec<String> {
-        pods.iter().filter_map(|pod| pod.node.clone()).collect()
+/// Hands the clients that move to the relays that take new ones.
+fn spread(map: &mut Map, moving: Option<u64>) {
+    let count = serving(map) as u64;
+    let taking = map
+        .groups
+        .iter_mut()
+        .filter(|group| group.role == Role::Serving)
+        .flat_map(|group| &mut group.relays)
+        .filter(|relay| is_up(relay));
+    for (index, relay) in (0..).zip(taking) {
+        relay.sessions = relay
+            .sessions
+            .zip(moving)
+            .map(|(own, moving)| own + moving / count + u64::from(index < moving % count));
     }
 }

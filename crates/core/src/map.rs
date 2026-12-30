@@ -107,6 +107,21 @@ impl State {
     }
 }
 
+impl State {
+    /// Not there yet.
+    pub fn is_coming(self) -> bool {
+        matches!(
+            self,
+            Self::Starting | Self::Missing | Self::Planned(Fate::Starts)
+        )
+    }
+
+    /// Will not be there any more.
+    pub fn is_leaving(self) -> bool {
+        matches!(self, Self::Draining | Self::Planned(Fate::Drains))
+    }
+}
+
 fn state(pod: &Pod) -> State {
     match pod {
         Pod {
@@ -128,7 +143,7 @@ fn role(group: &RelayGroup, serving: &BTreeSet<&str>) -> Role {
     }
 }
 
-fn shared(topology: &Topology) -> Option<Shared> {
+pub(crate) fn shared(topology: &Topology) -> Option<Shared> {
     topology.shared.as_ref().map(|shared| Shared {
         service: shared.service.clone(),
         port: shared.port,
@@ -227,10 +242,16 @@ impl Map {
                             live.relay_pods(name).find(|pod| pod.name == fate.pod)
                         });
                         let stops = fate.fate == Fate::Drains;
+                        // What the change leaves alone stays as it is, also
+                        // when it is broken.
+                        let left = live
+                            .filter(|_| fate.fate == Fate::Keeps)
+                            .map(|_| pod.map_or(State::Missing, state))
+                            .filter(|state| *state != State::Ready);
                         Relay {
                             host: hosts.get(&fate.pod).cloned(),
                             name: fate.pod.clone(),
-                            state: State::Planned(fate.fate),
+                            state: left.unwrap_or(State::Planned(fate.fate)),
                             tag: if stops { old.unwrap_or(group) } else { group }
                                 .tag()
                                 .to_owned(),
@@ -240,7 +261,9 @@ impl Map {
                                 .and_then(|pod| pod.node.clone()),
                             addresses: None,
                             sessions: live.zip(pod).and_then(|(live, pod)| live.sessions_of(pod)),
-                            problem: None,
+                            problem: pod
+                                .filter(|_| left.is_some())
+                                .and_then(|pod| pod.problem.clone()),
                         }
                     })
                     .collect();
@@ -381,7 +404,7 @@ pub(crate) fn services_of(objects: &ManifestSet, pods: &[Pod]) -> Vec<Service> {
                     service["spec"]["type"] == "LoadBalancer"
                         && service["spec"]["selector"]["app.kubernetes.io/name"] == what
                 }),
-                nodes: Service::nodes_of(&pods),
+                nodes: pods.iter().filter_map(|pod| pod.node.clone()).collect(),
                 tag: image_tag(
                     value
                         .pointer("/spec/template/spec/containers/0/image")

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use cutover_core::{
     assess::Finding,
     diff::Action,
+    tf::PlannedAction,
+    tf::estate::Nodes,
     tf::{Area, estate::Site, progress::Progress},
     watch::StepState,
 };
@@ -358,7 +360,7 @@ impl Workspace {
                 tile.opacity(0.55)
             })
             .child(self.head(site, view, cx))
-            .children(site.resource.nodes().map(|nodes| lamps(nodes, cx)))
+            .children(lamps(site, cx))
             .children(news)
             .when(more > 0, |tile| {
                 tile.child(muted(format!("ほかに {more} か所"), cx).text_xs())
@@ -452,29 +454,59 @@ impl Workspace {
     }
 }
 
-/// A light for every node of a pool.
-fn lamps((each, zones): (u64, Option<usize>), cx: &App) -> Div {
-    let all = each * zones.unwrap_or(1) as u64;
-    let text = match zones {
-        Some(zones) => format!("ノード {all}（{zones} ゾーンに {each} ずつ）"),
-        None => format!("ノード {each}（ゾーンごと）"),
+/// A light for every node of a pool: those that stay, come and go.
+fn lamps(site: &Site, cx: &App) -> Option<Div> {
+    let theme = cx.theme();
+    let [now, after] = site.nodes();
+    let count = |nodes: Option<Nodes>| nodes.map_or(0, Nodes::all);
+    let is_gone = site
+        .change
+        .as_ref()
+        .is_some_and(|change| change.action == PlannedAction::Delete);
+    // What the plan leaves open is not drawn as if the nodes went away.
+    let then = if after.is_none() && !is_gone {
+        count(now)
+    } else {
+        count(after)
     };
-    v_flex()
-        .gap_1()
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_1()
-                .children((0..all.min(LAMPS)).map(|_| {
-                    Icon::new(IconName::Server)
-                        .size_3p5()
-                        .text_color(cx.theme().info)
-                }))
-                .when(all > LAMPS, |row| {
-                    row.child(div().text_xs().child(format!("+{}", all - LAMPS)))
-                }),
-        )
-        .child(muted(text, cx).text_xs())
+    let (stay, all) = (count(now).min(then), count(now).max(then));
+    let other = if then > count(now) {
+        theme.success
+    } else {
+        theme.danger
+    };
+    let zones = after.or(now)?.zones;
+    let number = match (now, after) {
+        (Some(now), Some(after)) if now.all() != after.all() => {
+            format!("{} → {}", now.all(), after.all())
+        }
+        (Some(now), None) if is_gone => format!("{} → 0", now.all()),
+        (Some(now), None) => format!("{} → 不明", now.all()),
+        (_, Some(nodes)) => nodes.all().to_string(),
+        (None, None) => return None,
+    };
+    let text = match zones {
+        Some(zones) => format!("ノード {number}（{zones} ゾーン）"),
+        None => format!("ノード {number}（ゾーンごと）"),
+    };
+    Some(
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children((0..all.min(LAMPS)).map(|index| {
+                        Icon::new(IconName::Server)
+                            .size_3p5()
+                            .text_color(if index < stay { theme.info } else { other })
+                    }))
+                    .when(all > LAMPS, |row| {
+                        row.child(div().text_xs().child(format!("+{}", all - LAMPS)))
+                    }),
+            )
+            .child(muted(text, cx).text_xs()),
+    )
 }
 
 /// The round sign on what a plan touches.

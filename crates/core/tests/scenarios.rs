@@ -1032,6 +1032,95 @@ fn the_story_does_not_invent_a_count() {
     assert!(last.text.contains("分かりません"), "{}", last.text);
 }
 
+/// The recorded review with another change, on a cluster somebody edited.
+fn story_with(before: &str, after: &str, edit: impl FnOnce(&mut LiveState)) -> Vec<Beat> {
+    let recording = Recording::parse(include_str!("recordings/moved.jsonl")).unwrap();
+    let mut review = recording.review.unwrap();
+    let mut live = healthy(before, 3);
+    edit(&mut live);
+    review.before = manifests(before);
+    review.after = manifests(after);
+    review.live = Fetched::Known(live);
+    story(&review)
+}
+
+/// A change that does not touch a broken relay does not repair it.
+#[test]
+fn what_is_broken_now_is_still_broken_afterwards() {
+    let story = story_with("steady", "ingest-image", |live| {
+        let pod = live
+            .pods
+            .iter_mut()
+            .find(|pod| pod.name == "moqt-relay-0")
+            .unwrap();
+        pod.ready = false;
+        pod.problem = Some("CrashLoopBackOff".into());
+    });
+    for beat in &story {
+        let relays = &beat.scene.map.groups[0].relays;
+        assert_eq!(relays[0].state, State::Problem, "{:?}", beat.when);
+        assert_eq!(relays[0].problem.as_deref(), Some("CrashLoopBackOff"));
+        assert_ne!(relays[1].state, State::Problem);
+    }
+    for beat in &story[2..] {
+        assert!(beat.text.contains("動いていない 1 台"), "{}", beat.text);
+    }
+}
+
+/// Only who is told to go goes. Who stays keeps its clients.
+#[test]
+fn clients_nobody_moves_stay_where_they_are() {
+    for (before, after) in [("prepared", "prepared-fewer"), ("prepared", "cutover")] {
+        let story = story_with(before, after, |_| {});
+        let count = |beat: &Beat, name: &str| {
+            sessions(beat)
+                .into_iter()
+                .find(|(relay, _, _)| relay == name)
+                .and_then(|(_, _, sessions)| sessions)
+        };
+        for (name, state, _) in sessions(&story[1]) {
+            if state == State::Planned(Fate::Keeps) {
+                let (was, will) = (count(&story[0], &name), count(&story[3], &name));
+                assert!(will >= was, "{after}: {name} goes from {was:?} to {will:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_address_that_goes_is_in_the_picture_until_then() {
+    let (scene, story) = pictures("cutover", "no-shared-address");
+    assert_eq!(scene.mark(&Key::Address), Some(Mark::Removes));
+    let has = |beat: &Beat| beat.scene.map.shared.is_some();
+    assert_eq!(
+        story.iter().map(has).collect::<Vec<_>>(),
+        [true, true, false, false]
+    );
+}
+
+/// Until it stops, a relay takes up the node it is on.
+#[test]
+fn a_restarting_relay_is_on_its_node() {
+    let (scene, story) = pictures("steady", "in-place-image");
+    let relays = |scene: &Scene| scene.map.groups[0].relays.clone();
+    assert!(
+        relays(&scene)
+            .iter()
+            .all(|relay| relay.state == State::Planned(Fate::Restarts) && relay.node.is_some())
+    );
+    assert!(
+        relays(&story[2].scene)
+            .iter()
+            .all(|relay| relay.node.is_some())
+    );
+    // Kubernetes decides where it comes back.
+    assert!(
+        relays(&story[3].scene)
+            .iter()
+            .all(|relay| relay.node.is_none())
+    );
+}
+
 #[test]
 fn a_finding_points_at_what_it_is_about() {
     let (before, after) = ("prepared", "cutover");

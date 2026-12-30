@@ -11,7 +11,7 @@ use cutover_core::{
     live::{Fetched, LiveState},
     record::{Acknowledged, open_point},
     review::Review,
-    tf::{self, Plan, Snapshot},
+    tf::{self, Plan, Snapshot, estate::Nodes},
 };
 use serde_json::{Value, json};
 
@@ -799,7 +799,8 @@ fn the_estate_has_every_resource_once() {
         .into_iter()
         .find(|site| site.resource.address == "google_container_node_pool.relay")
         .expect("the node pool is in the cluster, in the subnet, in the network");
-    assert_eq!(pool.resource.nodes(), Some((4, None)));
+    let nodes = |each| Some(Nodes { each, zones: None });
+    assert_eq!(pool.nodes(), [nodes(4), nodes(4)]);
     // Nothing that stops the apply is without a place in the picture.
     let review = snapshot(plan, Fetched::Known(live())).review();
     for finding in &review.findings {
@@ -807,6 +808,36 @@ fn the_estate_has_every_resource_once() {
             assert!(all.iter().any(|site| site.is_in(finding)), "{finding:?}");
         }
     }
+}
+
+/// A pool that grows is drawn with the nodes it will have, too.
+#[test]
+fn the_estate_knows_the_nodes_after_the_plan() {
+    let address = "google_container_node_pool.relay";
+    let pool = |edit: fn(&mut Value)| {
+        let plan = Plan::parse(&only(address, edit).to_string()).unwrap();
+        tf::estate::estate(&plan.resources, &plan.changes)
+            .iter()
+            .flat_map(tf::estate::Site::all)
+            .find(|site| site.resource.address == address)
+            .unwrap()
+            .nodes()
+            .map(|nodes| nodes.map(Nodes::all))
+    };
+    assert_eq!(
+        pool(|change| change["after"]["node_count"] = json!(6)),
+        [Some(4), Some(6)]
+    );
+    assert_eq!(
+        pool(|change| {
+            change["after"]["node_locations"] = json!(["a", "b", "c"]);
+        }),
+        [Some(4), Some(12)]
+    );
+    assert_eq!(
+        pool(|change| change["actions"] = json!(["delete"])),
+        [Some(4), None]
+    );
 }
 
 /// A firewall policy rule as the provider plans it.

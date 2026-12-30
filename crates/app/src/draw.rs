@@ -234,8 +234,7 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
     let theme = cx.theme();
     let color = relay_color(relay.state, cx);
     let planned = matches!(relay.state, State::Planned(_));
-    let leaving = matches!(relay.state, State::Draining | State::Planned(Fate::Drains));
-    let coming = matches!(relay.state, State::Missing | State::Planned(Fate::Starts));
+    let (coming, leaving) = (relay.state.is_coming(), relay.state.is_leaving());
     let count = match (relay.sessions, relay.state) {
         (_, State::Missing | State::Planned(Fate::Starts)) => None,
         (Some(count @ 1..), State::Planned(Fate::Drains | Fate::Restarts)) => {

@@ -740,8 +740,20 @@ async fn the_moments_of_a_change_follow_each_other(cx: &mut TestAppContext) {
     click(window, "welcome-exercise", cx);
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| workspace.turn_to(Page::Change, cx));
-    click(window, ("beat", 2usize), cx);
-    workspace.read_with(cx, |workspace, _| assert_eq!(workspace.beat, Some(2)));
+    // Only what nobody has seen yet calls itself expected.
+    for (beat, is_expected) in [(0usize, false), (1, false), (3, true), (2, true)] {
+        click(window, ("beat", beat), cx);
+        workspace.read_with(cx, |workspace, _| assert_eq!(workspace.beat, Some(beat)));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            for id in [r#"Relay("moqt-relay-0")"#, "Clients"] {
+                let part = window.find(id);
+                let label = part.label().unwrap();
+                assert_eq!(label.contains("（予想）"), is_expected, "{beat} {label}");
+            }
+        })
+        .unwrap();
+    }
 
     click(window, "tour", cx);
     let mut seen = Vec::new();

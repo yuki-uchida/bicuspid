@@ -5,7 +5,6 @@
 use std::{collections::BTreeSet, f32::consts::PI};
 
 use cutover_core::{
-    assess::Fate,
     map::{Role, State},
     scene::{Key, Mark, Scene},
 };
@@ -17,7 +16,7 @@ use gpui_kit::*;
 use super::{
     Frame, Shot, at, badge,
     ink::{At, Curve, Pen, Rect, heap},
-    mark_color, sign, state_color, takes, tile, top_of,
+    mark_color, number, sessions, sign, state_color, takes, tile, top_of,
 };
 use crate::draw::{chip, mono, short};
 
@@ -382,11 +381,7 @@ pub fn vessel(shot: &Shot, key: &Key, rect: Rect, state: State, hue: Hsla, pen: 
     let Key::Relay(name) = key else { return };
     let alpha = shot.alpha(key);
     pen.plate(rect, 9., ink.paper.opacity(alpha.max(0.6)));
-    let coming = matches!(
-        state,
-        State::Starting | State::Missing | State::Planned(Fate::Starts)
-    );
-    let leaving = matches!(state, State::Draining | State::Planned(Fate::Drains));
+    let (coming, leaving) = (state.is_coming(), state.is_leaving());
     let count = shot.count(name);
     if let Some(count) = count {
         let phase = if shot.is_still {
@@ -647,8 +642,7 @@ fn lane_head(shot: &Shot, name: &str, rect: Rect, cx: &App) -> Option<AnyElement
     let serves = group.role == Role::Serving;
     let count = match shot.counted(name) {
         _ if group.relays.is_empty() => String::new(),
-        Some(count) => format!("{count} セッション"),
-        None => "セッション数は不明".to_owned(),
+        count => sessions(count),
     };
     Some(
         at(Rect::new(rect.x, rect.y, rect.w, rect.h))
@@ -696,15 +690,16 @@ pub fn vessel_label(shot: &Shot, name: &str, rect: Rect, cx: &App) -> Option<Any
     let ink = &shot.ink;
     let key = Key::Relay(name.to_owned());
     let (_, relay) = shot.relay(name)?;
-    let count = match (relay.sessions, relay.state) {
-        (_, State::Missing | State::Planned(Fate::Starts)) => "–".to_owned(),
-        (Some(count), _) => count.to_string(),
-        (None, _) => "?".to_owned(),
-    };
-    let node = relay
-        .node
-        .clone()
-        .unwrap_or_else(|| "ノード未定".to_owned());
+    let count = number(relay);
+    let is_open = relay.state.is_coming() || shot.scene.nodes.known().is_some();
+    let node = relay.node.clone().unwrap_or_else(|| {
+        if is_open {
+            "ノード未定"
+        } else {
+            "ノード不明"
+        }
+        .to_owned()
+    });
     let small = rect.w < 90.;
     // As large as the number fits.
     let digits = count.chars().count().max(1) as f32;

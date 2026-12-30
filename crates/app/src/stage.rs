@@ -89,12 +89,14 @@ pub struct Frame {
 /// What the stage is about to show.
 pub struct Picture {
     /// Things keep their identity as long as this stays the same.
-    pub about: (u64, usize),
+    pub about: (u64, i128),
     /// Another one of the same `about` is the next moment.
     pub moment: i128,
     pub scene: Scene,
     /// Greys out what a change leaves alone.
     pub is_overlay: bool,
+    /// Cutover expects this, and nobody has seen it.
+    pub is_expected: bool,
     pub review: Option<Arc<Review>>,
     pub events: Vec<Event>,
 }
@@ -115,12 +117,13 @@ struct Move {
 
 pub struct Stage {
     look: Look,
-    about: Option<(u64, usize)>,
+    about: Option<(u64, i128)>,
     moment: i128,
     scene: Rc<Scene>,
     /// What was there before, to draw what is on its way out.
     old: Rc<Scene>,
     is_overlay: bool,
+    is_expected: bool,
     review: Option<Arc<Review>>,
     pins: BTreeMap<Key, Vec<(usize, Level)>>,
     from: Shown,
@@ -307,8 +310,14 @@ impl Shot {
                         || group.relays.iter().any(|relay| self.is_marked(relay))
                 }),
                 Key::Clients | Key::Zone(_) => false,
-                Key::Node(name) => !relays(&self.scene)
-                    .any(|(_, relay)| relay.node.as_ref() == Some(name) && self.is_marked(relay)),
+                Key::Node(name) => {
+                    let mut relays = relays(&self.scene);
+                    let mut parts = place::parts_on(&self.scene, name);
+                    !relays.any(|(_, relay)| {
+                        relay.node.as_ref() == Some(name) && self.is_marked(relay)
+                    }) && !parts
+                        .any(|part| self.scene.mark(&Key::Part(part.name.clone())).is_some())
+                }
                 _ => true,
             }
     }
@@ -333,6 +342,7 @@ impl Shot {
             .map
             .groups
             .iter()
+            .filter(|group| self.scene.turns_from.as_ref() != Some(&group.name))
             .filter(|group| {
                 group.role == Role::Serving
                     || self
@@ -423,6 +433,7 @@ impl Stage {
             scene: nothing.clone(),
             old: nothing,
             is_overlay: false,
+            is_expected: false,
             review: None,
             pins: BTreeMap::new(),
             from: Shown::default(),
@@ -437,7 +448,7 @@ impl Stage {
         }
     }
 
-    pub fn shows(&self, about: (u64, usize), moment: i128) -> bool {
+    pub fn shows(&self, about: (u64, i128), moment: i128) -> bool {
         self.about == Some(about) && self.moment == moment
     }
 
@@ -464,6 +475,7 @@ impl Stage {
         self.about = Some(picture.about);
         self.moment = picture.moment;
         self.is_overlay = picture.is_overlay;
+        self.is_expected = picture.is_expected;
         let now = Instant::now();
         if is_next && self.events <= picture.events.len() {
             for event in &picture.events[self.events..] {
@@ -706,6 +718,22 @@ fn moves(before: &Scene, after: &Scene) -> Vec<Move> {
     moves
 }
 
+pub fn sessions(count: Option<u64>) -> String {
+    count.map_or_else(
+        || "セッション数は不明".to_owned(),
+        |count| format!("{count} セッション"),
+    )
+}
+
+/// The clients of a relay as a bare number.
+pub fn number(relay: &Relay) -> String {
+    match (relay.sessions, relay.state) {
+        (_, State::Missing | State::Planned(Fate::Starts)) => "–".to_owned(),
+        (Some(count), _) => count.to_string(),
+        (None, _) => "?".to_owned(),
+    }
+}
+
 /// Something of the overlay at its place in the picture.
 pub fn at(rect: Rect) -> Div {
     div()
@@ -858,8 +886,10 @@ impl Render for Stage {
             .iter()
             .filter_map(|(key, pins)| {
                 let rect = shot.rect(key)?;
+                // Above a small sign, which it would hide.
+                let up = if rect.h > place::SIGN { 9. } else { 17. };
                 Some(
-                    at(Rect::new(rect.x - 7., rect.y - 9., 80., 20.))
+                    at(Rect::new(rect.x - 7., rect.y - up, 80., 20.))
                         .flex()
                         .gap_0p5()
                         .children(pins.iter().take(4).map(|(number, level)| {
@@ -925,7 +955,10 @@ impl Render for Stage {
                 )
             })
             .collect();
-        let panel = self.selected.clone().and_then(|key| self.panel(&key, cx));
+        let panel = self
+            .selected
+            .clone()
+            .and_then(|key| self.panel(&key, &shot, cx));
         div()
             .id("stage")
             .relative()
@@ -964,7 +997,17 @@ impl Stage {
         let selected = self.selected.as_ref() == Some(key);
         let color = cx.theme().ring;
         let chosen = key.clone();
-        let label: SharedString = format!("{title} {text}").trim().to_owned().into();
+        // All that the picture says with colours, marks and numbers.
+        let marks = shot.scene.marks.get(key).into_iter().flatten();
+        let findings = self.pins.get(key).map_or(0, Vec::len);
+        let label: SharedString = [title, text]
+            .into_iter()
+            .chain(marks.map(|(mark, _)| mark.label().to_owned()))
+            .chain((findings > 0).then(|| format!("注意 {findings} 件")))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into();
         at(rect)
             .id(ElementId::Name(format!("{key:?}").into()))
             .rounded_lg()
@@ -987,52 +1030,67 @@ impl Stage {
 
     /// The name of a thing, and how it is.
     fn about(&self, key: &Key, shot: &Shot) -> (String, String) {
-        match key {
-            Key::Clients => (
-                "クライアント".to_owned(),
-                match shot.counted_all() {
-                    Some(total) => format!("{total} セッション"),
-                    None => "セッション数は分かりません".to_owned(),
-                },
-            ),
-            Key::Address => (
-                "共有アドレス".to_owned(),
-                shot.scene
-                    .map
-                    .shared
-                    .as_ref()
-                    .map_or_else(String::new, |shared| {
-                        format!("{}:{}", shared.service, shared.port)
-                    }),
-            ),
-            Key::Group(name) => (
-                name.clone(),
-                shot.group(name)
-                    .map_or("", |group| group.role.label())
-                    .to_owned(),
-            ),
-            Key::Relay(name) => (
-                name.clone(),
-                shot.relay(name)
-                    .map_or("", |(_, relay)| relay.state.label())
-                    .to_owned(),
-            ),
-            Key::Part(name) => (
-                name.clone(),
-                shot.part(name).map_or_else(String::new, |part| {
-                    format!("{} / {} 台", part.ready, part.wanted)
-                }),
-            ),
-            Key::Node(name) => (name.clone(), "ノード".to_owned()),
+        let scene = &shot.scene;
+        let (title, text) = match key {
+            Key::Clients => ("クライアント".to_owned(), sessions(shot.counted_all())),
+            Key::Address => {
+                let shared = scene.map.shared.as_ref();
+                let text = shared.map(|shared| format!("{}:{}", shared.service, shared.port));
+                ("共有アドレス".to_owned(), text.unwrap_or_default())
+            }
+            Key::Group(name) => {
+                let text = shot.group(name).map(|group| {
+                    let count = sessions(group.sessions);
+                    format!("{} {count}", group.role.label())
+                });
+                (name.clone(), text.unwrap_or_default())
+            }
+            Key::Relay(name) => {
+                let text = shot.relay(name).map(|(_, relay)| {
+                    let state = relay.state.label();
+                    if relay.state.is_coming() && relay.sessions.is_none() {
+                        state.to_owned()
+                    } else {
+                        format!("{state} {}", sessions(relay.sessions))
+                    }
+                });
+                (name.clone(), text.unwrap_or_default())
+            }
+            Key::Part(name) => {
+                let text = shot
+                    .part(name)
+                    .map(|part| format!("{} / {} 台", part.ready, part.wanted));
+                (name.clone(), text.unwrap_or_default())
+            }
+            Key::Node(name) => {
+                let mut nodes = scene.nodes.known().into_iter().flatten();
+                let text = nodes.find(|node| node.node == *name).map(|node| {
+                    let ready = if node.ready {
+                        ""
+                    } else {
+                        "（Ready ではない）"
+                    };
+                    format!("ノード{ready} {}", place::holds(scene, node))
+                });
+                (name.clone(), text.unwrap_or_default())
+            }
             Key::Zone(name) => (name.clone(), "ゾーン".to_owned()),
-        }
+        };
+        let is_guess = self.is_expected && !text.is_empty() && !matches!(key, Key::Zone(_));
+        (
+            title,
+            if is_guess {
+                format!("{text}（予想）")
+            } else {
+                text
+            },
+        )
     }
 
     /// Everything known about one thing, beside the picture.
-    fn panel(&self, key: &Key, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shot = self.shot(cx);
+    fn panel(&self, key: &Key, shot: &Shot, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ink = shot.ink;
-        let (title, text) = self.about(key, &shot);
+        let (title, text) = self.about(key, shot);
         let scene = &self.scene;
         let mut facts: Vec<(&'static str, String)> = Vec::new();
         let sessions =
@@ -1130,14 +1188,7 @@ impl Stage {
                     }
                     .to_owned(),
                 ));
-                facts.push((
-                    "リレー",
-                    match (node.relays.first(), node.free) {
-                        (Some((relay, _)), _) => relay.clone(),
-                        (None, true) => "置ける（空き）".to_owned(),
-                        (None, false) => "置けない".to_owned(),
-                    },
-                ));
+                facts.push(("リレー", place::holds(scene, node)));
             }
             Key::Zone(_) => return None,
         }
@@ -1145,7 +1196,7 @@ impl Stage {
             .links
             .iter()
             .filter(|(from, _)| from == key)
-            .map(|(_, to)| self.about(to, &shot).0)
+            .map(|(_, to)| self.about(to, shot).0)
             .collect();
         if !calls.is_empty() {
             facts.push(("呼び出す先", calls.join(", ")));
@@ -1154,7 +1205,7 @@ impl Stage {
             .links
             .iter()
             .filter(|(_, to)| to == key)
-            .map(|(from, _)| self.about(from, &shot).0)
+            .map(|(from, _)| self.about(from, shot).0)
             .collect();
         if !called.is_empty() {
             facts.push(("呼び出す側", called.join(", ")));
@@ -1299,7 +1350,8 @@ pub fn thumb(scene: &Scene, cx: &App) -> impl IntoElement + use<> {
     let frame = flow::arrange(scene, WIDE);
     let most = scene.map.most_sessions().max(1) as f32;
     let is_overlay = !scene.marks.is_empty();
-    let boxes: Vec<(Rect, f32, Hsla, Hsla, bool)> = frame
+    // A level, or `None` when nobody could count.
+    let boxes: Vec<(Rect, Option<f32>, Hsla, Hsla, bool)> = frame
         .boxes
         .iter()
         .filter_map(|(key, rect)| {
@@ -1314,12 +1366,15 @@ pub fn thumb(scene: &Scene, cx: &App) -> impl IntoElement + use<> {
                     } else {
                         ink.group(&group.name)
                     };
-                    let level = relay.sessions.map_or(0., |count| count as f32 / most);
+                    let level = match relay.sessions {
+                        None if relay.state.is_coming() => Some(0.),
+                        count => count.map(|count| count as f32 / most),
+                    };
                     let edge = if is_marked { edge } else { hue };
                     (*rect, level, hue, edge, is_marked)
                 }
-                Key::Group(_) => (*rect, 0., ink.fill, ink.line, false),
-                Key::Address | Key::Part(_) => (*rect, 0., ink.fill, edge, is_marked),
+                Key::Group(_) => (*rect, Some(0.), ink.fill, ink.line, false),
+                Key::Address | Key::Part(_) => (*rect, Some(0.), ink.fill, edge, is_marked),
                 _ => return None,
             })
         })
@@ -1380,12 +1435,14 @@ pub fn thumb(scene: &Scene, cx: &App) -> impl IntoElement + use<> {
             for (rect, level, color, edge, is_marked) in &boxes {
                 let rect = small(*rect);
                 pen.plate(rect, 2., ink.paper);
-                let high = rect.h * level;
-                pen.plate(
-                    Rect::new(rect.x, rect.bottom() - high, rect.w, high),
-                    2.,
-                    color.opacity(0.6),
-                );
+                if let Some(level) = level {
+                    let high = rect.h * level;
+                    let filled = Rect::new(rect.x, rect.bottom() - high, rect.w, high);
+                    pen.plate(filled, 2., color.opacity(0.6));
+                } else {
+                    let nobody = pattern_slash(ink.unknown.opacity(0.7), 1.5, 5.);
+                    pen.plate(rect, 2., nobody);
+                }
                 pen.frame(rect, 2., if *is_marked { 2. } else { 1. }, *edge, false);
             }
             if let Some((rect, dots)) = &crowd {
@@ -1467,12 +1524,20 @@ mod tests {
                 for width in [780., 1100., 2200.] {
                     let frame = look.arrange(&scene, width);
                     let case = format!("{} with {count} relays at {width}", look.label());
-                    for relay in scene.map.groups.iter().flat_map(|group| &group.relays) {
-                        assert!(
-                            frame.boxes.contains_key(&Key::Relay(relay.name.clone())),
-                            "{case}: {} is missing",
-                            relay.name
-                        );
+                    // Whatever a change can mark, so that no mark gets lost.
+                    let names = relays(&scene)
+                        .map(|(_, relay)| Key::Relay(relay.name.clone()))
+                        .chain(scene.parts.iter().map(|part| Key::Part(part.name.clone())))
+                        .chain(
+                            scene
+                                .map
+                                .groups
+                                .iter()
+                                .map(|group| Key::Group(group.name.clone())),
+                        )
+                        .chain([Key::Address, Key::Clients]);
+                    for key in names {
+                        assert!(frame.boxes.contains_key(&key), "{case}: no {key:?}");
                     }
                     for (key, rect) in &frame.boxes {
                         assert!(
@@ -1527,6 +1592,7 @@ mod tests {
             moment: moment as i128,
             scene: Scene::now(&recording.states[moment]),
             is_overlay: false,
+            is_expected: false,
             review: None,
             events: Vec::new(),
         };

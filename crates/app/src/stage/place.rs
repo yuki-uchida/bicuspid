@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use cutover_core::{
     assess::Fate,
-    map::{Place, Role, State},
+    map::{Place, Role, Service, State},
     scene::{Key, Scene},
 };
 use gpui_kit::assets::IconName;
@@ -14,32 +14,39 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{
-    Frame, Shot, at,
+    Frame, Shot, at, badge,
     flow::{address, clients_label, corner, is_target, per_dot},
     ink::{At, Curve, Pen, Rect, heap},
-    mark_color, sign, state_color, top_of,
+    mark_color, sessions, sign, state_color, tile, top_of,
 };
 use crate::{
     draw::{chip, mono, short},
     icons,
 };
 
-/// Relays that no node has yet.
-pub const NOWHERE: &str = "置き場所はこれから決まる";
 const UNKNOWN: &str = "ゾーン不明";
 const OTHER: &str = "リレーを置かないノード";
+const UNREAD: &str = "ノードを読めていません";
+/// Relays that no node has yet.
+const NOWHERE: &str = "置き場所はこれから決まる";
+const PARTS: &str = "ほかのサービス";
 const TOP: f32 = 158.;
+/// Another workload is a sign on its node, or a tile when it has none.
+pub const SIGN: f32 = 20.;
+pub const TILE: f32 = 48.;
 
-/// What stands in one zone: nodes, and relays without one.
+/// What stands in one zone: nodes, and what has none that is known.
+#[derive(Default)]
 pub struct Zone<'a> {
     pub name: String,
     pub nodes: Vec<&'a Place>,
-    pub loose: Vec<&'a str>,
+    pub loose: Vec<Key>,
 }
 
 pub fn zones(scene: &Scene) -> Vec<Zone<'_>> {
     let known: &[Place] = scene.nodes.known().map_or(&[], Vec::as_slice);
-    let mut zones: BTreeMap<(u8, &str), Vec<&Place>> = BTreeMap::new();
+    let is_known = |node: &String| known.iter().any(|known| known.node == *node);
+    let mut zones: BTreeMap<(u8, &str), Zone> = BTreeMap::new();
     for node in known {
         let is_used = node.free
             || !node.relays.is_empty()
@@ -52,37 +59,102 @@ pub fn zones(scene: &Scene) -> Vec<Zone<'_>> {
             (None, true) => (1, UNKNOWN),
             (None, false) => (2, OTHER),
         };
-        zones.entry(key).or_default().push(node);
+        zones.entry(key).or_default().nodes.push(node);
     }
-    let mut zones: Vec<Zone> = zones
-        .into_iter()
-        .map(|((_, name), nodes)| Zone {
-            name: name.to_owned(),
-            nodes,
-            loose: Vec::new(),
-        })
-        .collect();
-    let loose: Vec<&str> = scene
-        .map
-        .groups
-        .iter()
-        .flat_map(|group| &group.relays)
-        .filter(|relay| {
-            relay
-                .node
-                .as_ref()
-                .is_none_or(|node| known.iter().all(|known| known.node != *node))
-        })
-        .map(|relay| relay.name.as_str())
-        .collect();
-    if !loose.is_empty() {
-        zones.push(Zone {
-            name: NOWHERE.to_owned(),
-            nodes: Vec::new(),
-            loose,
-        });
+    let is_read = scene.nodes.known().is_some();
+    for relay in scene.map.groups.iter().flat_map(|group| &group.relays) {
+        let key = match &relay.node {
+            Some(node) if is_known(node) => continue,
+            None if is_read || relay.state.is_coming() => (4, NOWHERE),
+            _ if !is_read => (3, UNREAD),
+            _ => (1, UNKNOWN),
+        };
+        let loose = &mut zones.entry(key).or_default().loose;
+        loose.push(Key::Relay(relay.name.clone()));
+    }
+    for part in &scene.parts {
+        if !part.nodes.iter().any(is_known) {
+            let loose = &mut zones.entry((5, PARTS)).or_default().loose;
+            loose.push(Key::Part(part.name.clone()));
+        }
     }
     zones
+        .into_iter()
+        .map(|((_, name), zone)| Zone {
+            name: name.to_owned(),
+            ..zone
+        })
+        .collect()
+}
+
+/// The workloads other than relays on a node.
+pub fn parts_on<'a>(scene: &'a Scene, node: &'a str) -> impl Iterator<Item = &'a Service> {
+    scene
+        .parts
+        .iter()
+        .filter(move |part| part.nodes.iter().any(|on| on == node))
+}
+
+/// How wide the sign of a workload is: next to it goes the mark of a change.
+pub fn slot(scene: &Scene, part: &Service) -> f32 {
+    let is_marked = scene.mark(&Key::Part(part.name.clone())).is_some();
+    if is_marked { SIGN * 2. } else { SIGN }
+}
+
+/// The signs of the workloads on a node. One may be on several nodes.
+pub fn signs(shot: &Shot, node: &str) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .children(parts_on(&shot.scene, node).map(|part| {
+            div()
+                .w(px(slot(&shot.scene, part)))
+                .h(px(SIGN))
+                .p(px(3.))
+                .child(Icon::new(icons::part(&part.name)).size_3p5())
+        }))
+}
+
+/// What a node without a relay is to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Free,
+    /// Its relay restarts, and nobody knows where it comes back.
+    Left,
+    Closed,
+}
+
+impl Room {
+    pub fn of(scene: &Scene, node: &Place) -> Self {
+        let is_there = |name: &String| {
+            let mut relays = scene.map.groups.iter().flat_map(|group| &group.relays);
+            relays.any(|relay| relay.name == *name)
+        };
+        if node.relays.iter().any(|(relay, _)| is_there(relay)) {
+            Self::Left
+        } else if node.free || !node.relays.is_empty() && node.ready && node.schedulable {
+            Self::Free
+        } else {
+            Self::Closed
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Free => "空き",
+            Self::Left => "再起動の前にいた所",
+            Self::Closed => "リレーは置けない",
+        }
+    }
+}
+
+/// What a node holds, in words.
+pub fn holds(scene: &Scene, node: &Place) -> String {
+    let relays = on_node(scene, &node.node);
+    if relays.is_empty() {
+        Room::of(scene, node).label().to_owned()
+    } else {
+        relays.join(", ")
+    }
 }
 
 /// The relays on a node, in this scene and not when it was read.
@@ -144,12 +216,26 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
                         ),
                     );
                 }
+                // The signs at the right end of its name.
+                let parts = parts_on(scene, &node.node);
+                let wide: f32 = parts.map(|part| slot(scene, part)).sum();
+                let mut x = tile.right() - 8. - wide;
+                for part in parts_on(scene, &node.node) {
+                    let place = Rect::new(x, tile.y + 4., slot(scene, part), SIGN);
+                    x = place.right();
+                    let key = Key::Part(part.name.clone());
+                    frame.boxes.entry(key).or_insert(place);
+                }
             }
-            for (index, relay) in zone.loose.iter().enumerate() {
+            for (index, key) in zone.loose.iter().enumerate() {
                 let tile = spot(zone.nodes.len() + index);
+                let high = match key {
+                    Key::Part(_) => TILE,
+                    _ => high - 36.,
+                };
                 frame.boxes.insert(
-                    Key::Relay((*relay).to_owned()),
-                    Rect::new(tile.x + 8., tile.y + 28., tile.w - 16., high - 36.),
+                    key.clone(),
+                    Rect::new(tile.x + 8., tile.y + 28., tile.w - 16., high),
                 );
             }
             let rows = cells.div_ceil(columns) as f32;
@@ -199,7 +285,7 @@ pub fn paint(shot: &Shot, pen: &mut Pen) {
                 12.,
                 1.,
                 ink.line.opacity(*alpha),
-                matches!(name.as_str(), NOWHERE | UNKNOWN | OTHER),
+                matches!(name.as_str(), UNKNOWN | OTHER | UNREAD | NOWHERE | PARTS),
             );
         }
     }
@@ -222,9 +308,9 @@ pub fn paint(shot: &Shot, pen: &mut Pen) {
         );
         if on_node(&shot.scene, name).is_empty() {
             let slot = Rect::new(rect.x + 8., rect.y + 28., rect.w - 16., rect.h - 36.);
-            let is_free = node.is_some_and(|node| node.free || !node.relays.is_empty());
+            let is_closed = node.is_none_or(|node| Room::of(&shot.scene, node) == Room::Closed);
             pen.frame(slot, 7., 1., ink.faint.opacity(0.5 * alpha), true);
-            if !is_free {
+            if is_closed {
                 pen.plate(
                     slot,
                     7.,
@@ -316,7 +402,7 @@ pub fn ways(
             continue;
         };
         let zone = zones.iter().find(|zone| {
-            zone.loose.contains(&name.as_str())
+            zone.loose.contains(key)
                 || zone
                     .nodes
                     .iter()
@@ -387,11 +473,7 @@ pub fn ways(
 fn block(shot: &Shot, key: &Key, name: &str, rect: Rect, state: State, hue: Hsla, pen: &mut Pen) {
     let ink = &shot.ink;
     let alpha = shot.alpha(key);
-    let coming = matches!(
-        state,
-        State::Starting | State::Missing | State::Planned(Fate::Starts)
-    );
-    let leaving = matches!(state, State::Draining | State::Planned(Fate::Drains));
+    let (coming, leaving) = (state.is_coming(), state.is_leaving());
     pen.plate(rect, 7., ink.paper.opacity(alpha));
     pen.plate(
         rect,
@@ -415,6 +497,11 @@ fn block(shot: &Shot, key: &Key, name: &str, rect: Rect, state: State, hue: Hsla
     };
     pen.frame(rect, 7., 1.5, edge.opacity(alpha), coming || leaving);
     let Some(count) = shot.count(name) else {
+        // Not empty: nobody could count.
+        if !coming {
+            let nobody = pattern_slash(ink.unknown.opacity(0.45 * alpha), 1.5, 7.);
+            pen.plate(rect.inset(3.), 6., nobody);
+        }
         return;
     };
     let per = per_dot(shot.scale());
@@ -490,25 +577,50 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
             ),
             Key::Node(name) => all.push(node(shot, key, name, *rect, cx)),
             Key::Relay(name) => all.extend(relay(shot, name, *rect, cx)),
+            Key::Part(name) => all.extend(part(shot, key, name, *rect, cx)),
             _ => {}
         }
     }
-    if let Some(reason) = shot.scene.nodes.reason() {
-        all.push(
-            at(Rect::new(8., TOP - 26., 700., 20.))
-                .text_xs()
-                .text_color(ink.unknown)
-                .child(format!("ノードを読めていません: {reason}"))
-                .into_any_element(),
-        );
-    }
     all
+}
+
+/// The sign of a change on another workload, or all of it when it has no node.
+pub fn part(shot: &Shot, key: &Key, name: &str, rect: Rect, cx: &App) -> Option<AnyElement> {
+    let service = shot.part(name)?;
+    let place = at(rect).opacity(shot.alpha(key));
+    let place = if rect.h > SIGN {
+        place
+            .child(tile(service, shot, cx))
+            .children(corner(shot, key, rect))
+    } else {
+        let mark = shot.scene.mark(key)?;
+        place.child(div().absolute().right_0().child(badge(mark, &shot.ink)))
+    };
+    Some(place.into_any_element())
 }
 
 /// Clients, address and groups, the same in both pictures of places.
 pub fn heads(shot: &Shot, cx: &App) -> Vec<AnyElement> {
     let ink = &shot.ink;
     let mut all = Vec::new();
+    if let Some(reason) = shot.scene.nodes.reason() {
+        all.push(
+            at(Rect::new(8., TOP - 26., 700., 20.))
+                .flex()
+                .text_xs()
+                .text_color(ink.unknown)
+                // The lines pass behind it.
+                .child(
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .truncate()
+                        .bg(ink.paper)
+                        .child(format!("ノードを読めていません: {reason}")),
+                )
+                .into_any_element(),
+        );
+    }
     if let Some(rect) = shot.rect(&Key::Clients) {
         // Beside them, because the lines leave at the bottom.
         let side = Rect::new(56., rect.y - 56., 0., rect.h);
@@ -524,10 +636,7 @@ pub fn heads(shot: &Shot, cx: &App) -> Vec<AnyElement> {
         };
         let serves = group.role == Role::Serving;
         let hue = shot.tint(key, name);
-        let count = shot.counted(name).map_or_else(
-            || "セッション数は不明".to_owned(),
-            |count| format!("{count} セッション"),
-        );
+        let count = sessions(shot.counted(name));
         all.push(
             at(*rect)
                 .opacity(shot.alpha(key))
@@ -589,20 +698,19 @@ fn node(shot: &Shot, key: &Key, name: &str, rect: Rect, cx: &App) -> AnyElement 
         .known()
         .and_then(|nodes| nodes.iter().find(|node| node.node == name));
     let is_empty = on_node(&shot.scene, name).is_empty();
-    let parts: Vec<&str> = shot
-        .scene
-        .parts
-        .iter()
-        .filter(|part| part.nodes.iter().any(|node| node == name))
-        .map(|part| part.name.as_str())
-        .collect();
     let word = match known {
         Some(node) if !node.ready => Some(("Ready ではない", ink.bad)),
-        // Whoever was there is leaving, and then it is free.
-        Some(node) if is_empty && (node.free || !node.relays.is_empty()) => {
-            Some(("空き", ink.good))
+        Some(node) if is_empty => {
+            let room = Room::of(&shot.scene, node);
+            Some((
+                room.label(),
+                if room == Room::Free {
+                    ink.good
+                } else {
+                    ink.faint
+                },
+            ))
         }
-        Some(_) if is_empty => Some(("リレーは置けない", ink.faint)),
         _ => None,
     };
     at(rect)
@@ -630,12 +738,7 @@ fn node(shot: &Shot, key: &Key, name: &str, rect: Rect, cx: &App) -> AnyElement 
                         .truncate()
                         .text_ellipsis_start(),
                 )
-                .children(parts.into_iter().map(|part| {
-                    Icon::new(icons::part(part))
-                        .size_3p5()
-                        .flex_shrink_0()
-                        .text_color(ink.text)
-                })),
+                .child(signs(shot, name)),
         )
         .children(word.map(|(word, color)| {
             div()
@@ -654,8 +757,7 @@ fn relay(shot: &Shot, name: &str, rect: Rect, cx: &App) -> Option<AnyElement> {
     let (_, relay) = shot.relay(name)?;
     let count = match (relay.sessions, relay.state) {
         (_, State::Missing | State::Planned(Fate::Starts)) => String::new(),
-        (Some(count), _) => format!("{count} セッション"),
-        (None, _) => "セッション数は不明".to_owned(),
+        (count, _) => sessions(count),
     };
     Some(
         at(rect)

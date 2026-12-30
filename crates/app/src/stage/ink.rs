@@ -114,7 +114,6 @@ impl Curve {
 #[derive(Clone, Copy)]
 pub struct Ink {
     pub paper: Hsla,
-    pub text: Hsla,
     pub faint: Hsla,
     pub line: Hsla,
     pub fill: Hsla,
@@ -132,7 +131,6 @@ impl Ink {
         let theme = cx.theme();
         Self {
             paper: theme.background,
-            text: theme.foreground,
             faint: theme.muted_foreground,
             line: theme.border,
             fill: theme.muted,

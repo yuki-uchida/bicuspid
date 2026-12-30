@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use crate::assess::Finding;
 
 use super::{Area, Change, PlannedAction, Resource, parent};
@@ -37,9 +39,48 @@ impl Site {
         })
     }
 
+    /// The nodes of a pool now, and once the plan is applied. `None` when there
+    /// are none, or when the plan does not say.
+    pub fn nodes(&self) -> [Option<Nodes>; 2] {
+        let now = nodes(&self.resource.values);
+        match &self.change {
+            None => [now, now],
+            Some(change) => match change.action {
+                PlannedAction::Create => [None, nodes(&change.after)],
+                PlannedAction::Delete => [now, None],
+                PlannedAction::Forget => [now, now],
+                _ => [now, nodes(&change.after)],
+            },
+        }
+    }
+
     pub fn is_touched(&self) -> bool {
         self.all().iter().any(|site| site.change.is_some())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nodes {
+    /// In each zone.
+    pub each: u64,
+    /// `None` when the pool does not say how many it is in.
+    pub zones: Option<usize>,
+}
+
+impl Nodes {
+    pub fn all(self) -> u64 {
+        self.each * self.zones.unwrap_or(1) as u64
+    }
+}
+
+fn nodes(pool: &Value) -> Option<Nodes> {
+    Some(Nodes {
+        each: pool["node_count"].as_u64()?,
+        zones: pool["node_locations"]
+            .as_array()
+            .map(Vec::len)
+            .filter(|zones| *zones > 0),
+    })
 }
 
 /// The resources that sit in no other, each with what is in it.
@@ -116,13 +157,5 @@ impl Resource {
             kind => return kind.trim_start_matches("google_").replace('_', " "),
         }
         .to_owned()
-    }
-
-    /// The nodes of a pool in each of its zones, and how many zones it is in
-    /// when it says so.
-    pub fn nodes(&self) -> Option<(u64, Option<usize>)> {
-        let each = self.values["node_count"].as_u64()?;
-        let zones = self.values["node_locations"].as_array().map(Vec::len);
-        Some((each, zones.filter(|zones| *zones > 0)))
     }
 }

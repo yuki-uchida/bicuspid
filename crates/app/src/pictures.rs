@@ -40,8 +40,9 @@ impl Workspace {
         let shown = match self.page {
             Page::Change => space.reviewed.ready().and_then(|reviewed| {
                 let index = self.beat_of(reviewed);
-                let moment = reviewed.review.taken_at.as_nanosecond() * 8 + index as i128;
-                Some(((space.id, 1), moment, Some(reviewed.beats.get(index)?)))
+                // A review made again is about something else, not a later moment.
+                let about = (space.id, reviewed.review.taken_at.as_nanosecond());
+                Some((about, index as i128, Some(reviewed.beats.get(index)?)))
             }),
             Page::Now | Page::Live => space
                 .live()
@@ -59,6 +60,7 @@ impl Workspace {
                 moment,
                 scene: beat.scene.clone(),
                 is_overlay: !beat.scene.marks.is_empty(),
+                is_expected: beat.when.is_expected(),
                 review: space
                     .reviewed
                     .ready()
@@ -70,6 +72,7 @@ impl Workspace {
                 moment,
                 scene: Scene::now(&watch.last),
                 is_overlay: false,
+                is_expected: false,
                 review: None,
                 events: watch.events.clone(),
             },
@@ -184,6 +187,11 @@ impl Workspace {
         let strip = reviewed.beats.iter().enumerate().flat_map(|(index, beat)| {
             let chosen = index == at;
             let label = beat.when.label();
+            let expected = if beat.when.is_expected() {
+                "（予想）"
+            } else {
+                ""
+            };
             let stamp = v_flex()
                 .id(("beat", index))
                 .flex_1()
@@ -199,7 +207,8 @@ impl Workspace {
                 .tab_index(0)
                 .focus_visible(|stamp| stamp.border_color(ring))
                 .role(gpui_kit::Role::Button)
-                .aria_label(label)
+                .aria_label(format!("{label}{expected}"))
+                .aria_selected(chosen)
                 .child(div().w_full().h(px(76.)).child(thumb(&beat.scene, cx)))
                 .child(
                     h_flex()
@@ -275,8 +284,12 @@ impl Workspace {
                 ))
             });
         let maps = reviewed.maps.clone();
+        let mut title = beat.when.label().to_owned();
+        if beat.when.is_expected() {
+            title.push_str("（予想。まだ起きていません）");
+        }
         let picture = self.picture(
-            beat.when.label(),
+            title,
             move |cx| crate::change::before_and_after(maps.as_ref(), cx),
             cx,
         );
@@ -337,7 +350,10 @@ fn legend(look: Look, cx: &App) -> Div {
         "破線: まだない、または去っていく",
     ));
     items.push(item(
-        swatch().bg(pattern_slash(theme.magenta.opacity(0.6), 1.5, 5.)),
+        match look {
+            Look::Solid => swatch().bg(theme.magenta.opacity(0.4)),
+            _ => swatch().bg(pattern_slash(theme.magenta.opacity(0.6), 1.5, 5.)),
+        },
         "分からない",
     ));
     h_flex()

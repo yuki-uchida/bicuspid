@@ -3,7 +3,6 @@
 //! part of it is the ground the thing stands on.
 
 use cutover_core::{
-    assess::Fate,
     map::State,
     scene::{Key, Scene},
 };
@@ -16,9 +15,9 @@ use super::{
     Frame, Shot, at,
     flow::corner,
     ink::{At, Pen, Rect},
-    mark_color, place, sign, state_color,
+    mark_color, number, place, sign, state_color,
 };
-use crate::{draw::mono, icons};
+use crate::draw::mono;
 
 /// Height over width of a square on the ground.
 const FLAT: f32 = 0.577;
@@ -37,6 +36,11 @@ fn ground(rect: Rect) -> [At; 4] {
         At(x, rect.bottom()),
         At(rect.x, y),
     ]
+}
+
+/// Where the signs of the other workloads on a node begin.
+fn signs(node: Rect) -> At {
+    At(node.x + node.w * 0.66, node.bottom() - node.w * FLAT * 0.26)
 }
 
 fn up(points: [At; 4], by: f32) -> [At; 4] {
@@ -109,17 +113,35 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
         for (index, node) in zone.nodes.iter().enumerate() {
             let tile = spot(index);
             frame.boxes.insert(Key::Node(node.node.clone()), tile);
+            // Signs on the ground, in front at the right.
+            let mut sign = signs(tile);
+            for part in place::parts_on(scene, &node.node) {
+                let place = Rect::new(sign.0, sign.1, place::slot(scene, part), place::SIGN);
+                sign.0 = place.right();
+                let key = Key::Part(part.name.clone());
+                frame.boxes.entry(key).or_insert(place);
+            }
             for relay in place::on_node(scene, &node.node) {
                 frame
                     .boxes
                     .insert(Key::Relay(relay.to_owned()), block(tile, relay));
             }
         }
-        for (index, relay) in zone.loose.iter().enumerate() {
+        for (index, key) in zone.loose.iter().enumerate() {
             let tile = spot(zone.nodes.len() + index);
-            frame
-                .boxes
-                .insert(Key::Relay((*relay).to_owned()), block(tile, relay));
+            let place = match key {
+                Key::Relay(relay) => block(tile, relay),
+                _ => {
+                    let (wide, middle) = (tile.w.min(150.), tile.middle());
+                    Rect::new(
+                        middle.0 - wide / 2.,
+                        middle.1 - place::TILE / 2.,
+                        wide,
+                        place::TILE,
+                    )
+                }
+            };
+            frame.boxes.insert(key.clone(), place);
         }
         // From the corner at the back to the one in front.
         let (first, last) = (spot(0), (*columns as f32 * STEP, *rows as f32 * STEP));
@@ -242,12 +264,11 @@ fn block(shot: &Shot, key: &Key, name: &str, rect: Rect, pen: &mut Pen) {
     let hue = shot.tint(key, &group.name);
     let base = up(ground(rect), 5.);
     let high = (rect.h - rect.w * FLAT).max(4.);
-    let coming = matches!(
-        relay.state,
-        State::Starting | State::Missing | State::Planned(Fate::Starts)
-    );
-    let leaving = matches!(relay.state, State::Draining | State::Planned(Fate::Drains));
-    let solid = if coming {
+    let (coming, leaving) = (relay.state.is_coming(), relay.state.is_leaving());
+    // Nobody could count, so the height says nothing.
+    let is_unknown = !coming && shot.count(name).is_none();
+    let hue = if is_unknown { ink.unknown } else { hue };
+    let solid = if coming || is_unknown {
         0.18
     } else if leaving {
         0.5
@@ -256,8 +277,12 @@ fn block(shot: &Shot, key: &Key, name: &str, rect: Rect, pen: &mut Pen) {
     };
     prism(pen, base, high, hue, alpha * solid, ink.is_dark);
     let mark = shot.scene.mark(key);
-    if coming || leaving || mark.is_some() || relay.state == State::Problem {
-        let color = mark.map_or(state_color(relay.state, ink), |mark| mark_color(mark, ink));
+    if coming || leaving || is_unknown || mark.is_some() || relay.state == State::Problem {
+        let color = match mark {
+            Some(mark) => mark_color(mark, ink),
+            None if is_unknown && relay.state == State::Ready => ink.unknown,
+            None => state_color(relay.state, ink),
+        };
         let top = up(base, high);
         let mut outline = vec![top[0], top[1], base[1], base[2], base[3], top[3], top[0]];
         pen.line(&outline, 1.8, color.opacity(alpha), Some(5.));
@@ -310,45 +335,32 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                         .into_any_element(),
                 );
             }
+            Key::Part(name) => all.extend(place::part(shot, key, name, *rect, cx)),
             Key::Node(name) => {
-                let parts = shot
-                    .scene
-                    .parts
-                    .iter()
-                    .filter(|part| part.nodes.contains(name))
-                    .map(|part| Icon::new(icons::part(&part.name)).size_3p5());
+                let start = signs(*rect);
                 all.push(
-                    at(Rect::new(
-                        rect.x + rect.w * 0.66,
-                        rect.bottom() - rect.w * FLAT * 0.26,
-                        rect.w * 0.5,
-                        30.,
-                    ))
-                    .opacity(shot.alpha(key))
-                    .flex()
-                    .flex_col()
-                    .child(h_flex().gap_1().children(parts))
-                    .when(place::on_node(&shot.scene, name).is_empty(), |label| {
-                        label.child(
-                            mono(name.clone(), cx)
-                                .text_size(px(9.))
-                                .truncate()
-                                .text_ellipsis_start()
-                                .text_color(ink.faint),
-                        )
-                    })
-                    .into_any_element(),
+                    at(Rect::new(start.0, start.1, rect.w * 0.5, 36.))
+                        .opacity(shot.alpha(key))
+                        .flex()
+                        .flex_col()
+                        .child(place::signs(shot, name))
+                        .when(place::on_node(&shot.scene, name).is_empty(), |label| {
+                            label.child(
+                                mono(name.clone(), cx)
+                                    .text_size(px(9.))
+                                    .truncate()
+                                    .text_ellipsis_start()
+                                    .text_color(ink.faint),
+                            )
+                        })
+                        .into_any_element(),
                 );
             }
             Key::Relay(name) => {
                 let Some((_, relay)) = shot.relay(name) else {
                     continue;
                 };
-                let count = match (relay.sessions, relay.state) {
-                    (_, State::Missing | State::Planned(Fate::Starts)) => "–".to_owned(),
-                    (Some(count), _) => count.to_string(),
-                    (None, _) => "?".to_owned(),
-                };
+                let count = number(relay);
                 let wide = if shot.is_crowded() { 72. } else { 150. };
                 let box_ = Rect::new(rect.middle().0 - wide / 2., rect.y - 34., wide, 22.);
                 all.push(
