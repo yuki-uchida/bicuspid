@@ -12,7 +12,7 @@ use crate::{
     map::{Group, Map, Place, Replica, Role, State, entries, places},
     object::{ManifestSet, ObjectId},
     phase::list,
-    topology::{Rollout, Topology, host_of},
+    topology::{Rollout, Topology, host_of, leads},
 };
 
 /// One thing in the picture.
@@ -779,15 +779,14 @@ fn spread(
     before: &Topology,
     after: &Topology,
 ) -> bool {
-    let (old, new) = (before.doors(), after.doors());
+    let leads = leads(before, after);
     let serves = after.serving();
     let mut lost = false;
     for (from, load) in moving {
-        let mut takers: BTreeSet<&ObjectId> = old
+        let mut takers: BTreeSet<&ObjectId> = leads
             .iter()
-            .filter(|(_, targets)| targets.contains(from))
-            .filter_map(|(door, _)| new.get(door))
-            .flatten()
+            .filter(|(_, old, _)| old.contains(from))
+            .flat_map(|(_, _, new)| new)
             .copied()
             .collect();
         if takers.is_empty() && serves.contains(from) {

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{
     object::ObjectId,
-    topology::{Rollout, Topology, Workload},
+    topology::{Rollout, Topology, Workload, leads},
 };
 
 /// The one thing a change does that matters most to those who connect.
@@ -56,13 +56,17 @@ fn moves<'a>(
     before: &'a Topology,
     after: &'a Topology,
 ) -> (BTreeSet<&'a ObjectId>, BTreeSet<&'a ObjectId>) {
+    let moved: Vec<_> = leads(before, after)
+        .into_iter()
+        .filter(|(_, old, new)| !old.is_empty() && !new.is_empty() && old.is_disjoint(new))
+        .collect();
+    // Those inside, such as one to look at the other half, may well turn the
+    // other way at the same time.
+    let is_entry = |id: &ObjectId| before.entry(id).is_some();
+    let any_entry = moved.iter().any(|(door, ..)| is_entry(&door.id));
     let (mut from, mut to) = (BTreeSet::new(), BTreeSet::new());
-    let mut new = after.doors();
-    for (door, old) in before.doors() {
-        let Some(new) = new.remove(&door) else {
-            continue;
-        };
-        if !old.is_empty() && !new.is_empty() && old.is_disjoint(&new) {
+    for (door, old, new) in moved {
+        if !any_entry || is_entry(&door.id) {
             from.extend(old);
             to.extend(new);
         }

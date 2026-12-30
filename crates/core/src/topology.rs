@@ -66,8 +66,25 @@ pub struct Service {
     pub pod: Option<String>,
     pub is_headless: bool,
     pub client_ip_affinity: bool,
-    pub ports: Vec<u64>,
+    pub ports: Vec<Port>,
+    /// What any of its ports leads to.
     pub targets: BTreeSet<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Port {
+    pub number: u64,
+    name: Option<String>,
+    protocol: String,
+    /// The port in the Pods: a name they have to give it, or a number.
+    pub to: String,
+    targets: BTreeSet<ObjectId>,
+}
+
+impl Port {
+    pub fn leads_to(&self, id: &ObjectId) -> bool {
+        self.targets.contains(id)
+    }
 }
 
 /// An Ingress, or a Service that is no part of one.
@@ -79,6 +96,22 @@ pub struct Entry {
     pub services: BTreeSet<String>,
     pub ports: Vec<u64>,
     pub hosts: Vec<String>,
+    /// Where each of its ports or paths leads.
+    ways: BTreeMap<String, BTreeSet<ObjectId>>,
+}
+
+/// One port of a Service, or one path of an Ingress. Each can break alone.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Door {
+    pub id: ObjectId,
+    pub way: String,
+}
+
+impl std::fmt::Display for Door {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let between = if self.id.kind == "Service" { ":" } else { " " };
+        write!(f, "{}{between}{}", self.id, self.way)
+    }
 }
 
 impl Workload {
@@ -126,6 +159,54 @@ impl Workload {
         let mut found = BTreeSet::new();
         uses(&self.template["spec"], &mut found);
         found
+    }
+
+    /// All images its Pods run, those that only prepare them included.
+    pub fn images(&self) -> impl Iterator<Item = &str> {
+        ["initContainers", "containers"]
+            .iter()
+            .filter_map(|list| self.template["spec"][list].as_array())
+            .flatten()
+            .filter_map(|container| container["image"].as_str())
+    }
+
+    /// The ports its Pods say they have.
+    fn open_ports(&self) -> impl Iterator<Item = &Value> {
+        let spec = &self.template["spec"];
+        let list = |name: &str| spec[name].as_array().into_iter().flatten();
+        list("containers")
+            // An init container that keeps running is one more beside them.
+            .chain(list("initContainers").filter(|one| one["restartPolicy"] == "Always"))
+            .filter_map(|container| container["ports"].as_array())
+            .flatten()
+    }
+
+    /// The number of the port a Service means. A Pod need not list a port that
+    /// is asked for by number, and one without the name is left out.
+    pub fn port(&self, port: &Port) -> Option<u64> {
+        port.to.parse().ok().or_else(|| {
+            self.open_ports().find(|own| {
+                own["name"] == *port.to
+                    && own["protocol"].as_str().unwrap_or("TCP") == port.protocol
+            })?["containerPort"]
+                .as_u64()
+        })
+    }
+
+    pub fn lists_port(&self, number: u64) -> bool {
+        self.open_ports().any(|own| own["containerPort"] == number)
+    }
+
+    /// The same program as `other`, though maybe another version of it.
+    fn is_program_of(&self, other: &Self) -> bool {
+        let program = |one: &Self| {
+            let first = &one.template["spec"]["containers"][0];
+            let image = one.image.split('@').next().unwrap_or_default();
+            let tag = named_tag(image).map_or(0, |tag| tag.len() + 1);
+            let image = image[..image.len() - tag].to_owned();
+            (image, first["command"].clone(), first["args"].clone())
+        };
+        program(self) == program(other)
     }
 
     pub fn has_readiness_probe(&self) -> bool {
@@ -318,15 +399,7 @@ impl Service {
         let spec = &value["spec"];
         let mut selector = labels(&spec["selector"]);
         let pod = selector.remove(Self::POD_NAME);
-        let behind = |workload: &Workload| match &pod {
-            // Kubernetes puts the name on the Pod, not on the template.
-            Some(pod) => pod
-                .strip_prefix(workload.name())
-                .and_then(|rest| rest.strip_prefix('-'))
-                .is_some_and(|ordinal| ordinal.parse::<u32>().is_ok()),
-            None => selects(&selector, &workload.labels),
-        };
-        Self {
+        let mut service = Self {
             name: name.to_owned(),
             kind: spec["type"].as_str().unwrap_or("ClusterIP").to_owned(),
             is_headless: spec["clusterIP"] == "None",
@@ -335,18 +408,82 @@ impl Service {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|port| port["port"].as_u64())
-                .collect::<BTreeSet<_>>() // QUIC and TCP on 443 are one door
-                .into_iter()
+                .filter_map(|port| {
+                    let number = port["port"].as_u64()?;
+                    let to = &port["targetPort"];
+                    Some(Port {
+                        number,
+                        name: port["name"].as_str().map(str::to_owned),
+                        protocol: port["protocol"].as_str().unwrap_or("TCP").to_owned(),
+                        to: match to.as_str() {
+                            Some(name) => name.to_owned(),
+                            None => to.as_u64().unwrap_or(number).to_string(),
+                        },
+                        targets: BTreeSet::new(),
+                    })
+                })
                 .collect(),
-            targets: workloads
-                .values()
-                .filter(|workload| behind(workload))
-                .map(|workload| workload.id.clone())
-                .collect(),
+            targets: BTreeSet::new(),
             selector,
             pod,
+        };
+        let behind: Vec<&Workload> = workloads
+            .values()
+            .filter(|workload| service.selects(workload))
+            .collect();
+        let ids = |leads: &dyn Fn(&Workload) -> bool| -> BTreeSet<ObjectId> {
+            let led = behind.iter().filter(|workload| leads(workload));
+            led.map(|workload| workload.id.clone()).collect()
+        };
+        for index in 0..service.ports.len() {
+            let targets = ids(&|workload| workload.port(&service.ports[index]).is_some());
+            service.ports[index].targets = targets;
         }
+        service.targets = if service.ports.is_empty() {
+            ids(&|_| true)
+        } else {
+            let ports = service.ports.iter();
+            ports.flat_map(|port| port.targets.clone()).collect()
+        };
+        service
+    }
+
+    pub fn leads_to(&self, id: &ObjectId) -> bool {
+        self.targets.contains(id)
+    }
+
+    /// Whether its labels ask for the Pods of `workload`.
+    pub fn selects(&self, workload: &Workload) -> bool {
+        match &self.pod {
+            // Kubernetes puts the name on the Pod, not on the template.
+            Some(pod) => pod
+                .strip_prefix(workload.name())
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|ordinal| ordinal.parse::<u32>().is_ok()),
+            None => selects(&self.selector, &workload.labels),
+        }
+    }
+
+    /// What the port that an Ingress names leads to: nothing when there is no
+    /// such port.
+    fn behind_port(&self, asked: &Value) -> BTreeSet<ObjectId> {
+        let is_asked = |port: &&Port| match (&asked["name"], asked["number"].as_u64()) {
+            (Value::String(name), _) => port.name.as_ref() == Some(name),
+            (_, Some(number)) => port.number == number,
+            _ => true,
+        };
+        let ports = self.ports.iter().filter(is_asked);
+        ports.flat_map(|port| port.targets.clone()).collect()
+    }
+
+    /// Where each port leads. QUIC and TCP on 443 are one door.
+    fn ways(&self) -> BTreeMap<String, BTreeSet<ObjectId>> {
+        let mut ways: BTreeMap<String, BTreeSet<ObjectId>> = BTreeMap::new();
+        for port in &self.ports {
+            let way = ways.entry(port.number.to_string()).or_default();
+            way.extend(port.targets.iter().cloned());
+        }
+        ways
     }
 
     pub fn is_outside(&self) -> bool {
@@ -357,7 +494,10 @@ impl Service {
     /// or colour of it.
     fn names_program(label: &str) -> bool {
         let last = label.rsplit('/').next().unwrap_or(label);
-        matches!(last, "name" | "app" | "component" | "k8s-app")
+        matches!(
+            last,
+            "name" | "app" | "component" | "k8s-app" | "tier" | "role" | "layer"
+        )
     }
 
     /// Whether this would lead to `workload` if only its version or colour were
@@ -409,10 +549,41 @@ impl Topology {
             .filter(|workload| workload.replicas > 0)
     }
 
+    /// The addresses that no workload of the release stands behind, a stopped
+    /// one included. A Service without a selector leads somewhere else.
+    pub fn dead_ends(&self) -> Vec<Door> {
+        let is_ours = |name: &String| {
+            let service = self.services.get(name);
+            service.is_none_or(|service| service.pod.is_some() || !service.selector.is_empty())
+        };
+        let services = self
+            .services
+            .values()
+            .filter(|service| !service.selector.is_empty() && !service.is_headless)
+            .map(|service| {
+                let id = ObjectId::new("Service", service.name.clone());
+                (id, service.ways())
+            });
+        let entries = self
+            .entries
+            .iter()
+            .filter(|entry| entry.id.kind == "Ingress" && entry.services.iter().all(is_ours))
+            .map(|entry| (entry.id.clone(), entry.ways.clone()));
+        services
+            .chain(entries)
+            .flat_map(|(id, ways)| ways.into_iter().map(move |way| (id.clone(), way)))
+            .filter(|(_, (_, targets))| targets.is_empty())
+            .map(|(id, (way, _))| Door { id, way })
+            .collect()
+    }
+
+    fn running_id(&self, id: &ObjectId) -> Option<&ObjectId> {
+        let workload = self.workloads.get(id)?;
+        (workload.replicas > 0).then_some(&workload.id)
+    }
+
     fn is_running(&self, id: &ObjectId) -> bool {
-        self.workloads
-            .get(id)
-            .is_some_and(|workload| workload.replicas > 0)
+        self.running_id(id).is_some()
     }
 
     pub fn entry(&self, id: &ObjectId) -> Option<&Entry> {
@@ -422,33 +593,35 @@ impl Topology {
     /// The running workloads behind an entry.
     pub fn behind(&self, entry: &Entry) -> BTreeSet<&ObjectId> {
         entry
-            .services
-            .iter()
-            .filter_map(|name| self.services.get(name))
-            .flat_map(|service| &service.targets)
-            .filter(|id| self.is_running(id))
+            .ways
+            .values()
+            .flatten()
+            .filter_map(|id| self.running_id(id))
             .collect()
     }
 
     /// Where every address leads: the Services for several Pods, and the
     /// entries.
-    pub fn doors(&self) -> BTreeMap<ObjectId, BTreeSet<&ObjectId>> {
+    pub fn doors(&self) -> BTreeMap<Door, BTreeSet<&ObjectId>> {
         let services = self
             .services
             .values()
             .filter(|service| service.pod.is_none() && !service.is_headless)
             .map(|service| {
-                let targets = service.targets.iter();
-                (
-                    ObjectId::new("Service", service.name.clone()),
-                    targets.filter(|id| self.is_running(id)).collect(),
-                )
+                let id = ObjectId::new("Service", service.name.clone());
+                (id, service.ways())
             });
-        let entries = self
-            .entries
-            .iter()
-            .map(|entry| (entry.id.clone(), self.behind(entry)));
-        services.chain(entries).collect()
+        let entries = self.entries.iter();
+        services
+            .chain(entries.map(|entry| (entry.id.clone(), entry.ways.clone())))
+            .flat_map(|(id, ways)| {
+                ways.into_iter().map(move |(way, targets)| {
+                    let id = id.clone();
+                    let targets = targets.iter().filter_map(|id| self.running_id(id));
+                    (Door { id, way }, targets.collect())
+                })
+            })
+            .collect()
     }
 
     /// The running workloads that new connections reach.
@@ -477,7 +650,14 @@ impl Topology {
                 .filter(|service| service.pod.is_none() && !service.is_headless)
         };
         !shared().any(|service| service.targets.contains(id))
-            && shared().any(|service| service.almost_selects(workload))
+            && shared().any(|service| {
+                let mut half = service.targets.iter();
+                service.almost_selects(workload)
+                    && half.all(|id| {
+                        let half = self.workloads.get(id);
+                        half.is_none_or(|half| half.is_program_of(workload))
+                    })
+            })
     }
 
     /// The external address a Pod has for itself.
@@ -488,20 +668,50 @@ impl Topology {
     }
 }
 
-/// The Services an Ingress leads to.
-fn backends(ingress: &Value) -> BTreeSet<String> {
+/// Where every address led, and where the same one leads `after`. What no
+/// longer exists is left out: that is no change of where it leads.
+pub fn leads<'a>(
+    before: &'a Topology,
+    after: &'a Topology,
+) -> Vec<(Door, BTreeSet<&'a ObjectId>, BTreeSet<&'a ObjectId>)> {
+    let (old, new) = (before.doors(), after.doors());
+    let ways = |doors: &BTreeMap<Door, BTreeSet<&'a ObjectId>>, id: &ObjectId| {
+        let same = doors.iter().filter(|(door, _)| door.id == *id);
+        same.map(|(_, targets)| targets.clone()).collect::<Vec<_>>()
+    };
+    old.iter()
+        .filter_map(|(door, led)| {
+            let now = new.get(door).cloned().or_else(|| {
+                let now = ways(&new, &door.id);
+                // The only one may be called something else now.
+                let is_only = now.len() == 1 && ways(&old, &door.id).len() == 1;
+                let is_dead = !now.is_empty() && now.iter().all(BTreeSet::is_empty);
+                (is_only || is_dead).then(|| now[0].clone())
+            })?;
+            Some((door.clone(), led.clone(), now))
+        })
+        .collect()
+}
+
+/// The Services an Ingress leads to, and the port of each that it asks for,
+/// by host and path.
+fn backends(ingress: &Value) -> Vec<(String, &str, &Value)> {
     let spec = &ingress["spec"];
-    let paths = spec["rules"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|rule| rule["http"]["paths"].as_array())
-        .flatten()
-        .map(|path| &path["backend"]);
-    std::iter::once(&spec["defaultBackend"])
+    let rules = spec["rules"].as_array().into_iter().flatten();
+    let paths = rules.flat_map(|rule| {
+        let host = rule["host"].as_str().unwrap_or("*");
+        let paths = rule["http"]["paths"].as_array().into_iter().flatten();
+        paths.map(move |path| {
+            let way = format!("{host}{}", path["path"].as_str().unwrap_or("/"));
+            (way, &path["backend"])
+        })
+    });
+    std::iter::once(("*".to_owned(), &spec["defaultBackend"]))
         .chain(paths)
-        .filter_map(|backend| backend["service"]["name"].as_str())
-        .map(str::to_owned)
+        .filter_map(|(way, backend)| {
+            let service = &backend["service"];
+            Some((way, service["name"].as_str()?, &service["port"]))
+        })
         .collect()
 }
 
@@ -515,7 +725,18 @@ fn entries(
         .map(|(name, value)| Entry {
             id: ObjectId::new("Ingress", name),
             is_outside: true,
-            services: backends(value),
+            services: backends(value)
+                .into_iter()
+                .map(|(_, service, _)| service.to_owned())
+                .collect(),
+            ways: backends(value)
+                .into_iter()
+                .map(|(way, service, port)| {
+                    let service = services.get(service);
+                    let targets = service.map(|service| service.behind_port(port));
+                    (way, targets.unwrap_or_default())
+                })
+                .collect(),
             ports: vec![if value["spec"]["tls"].is_array() {
                 443
             } else {
@@ -537,7 +758,11 @@ fn entries(
         id: ObjectId::new("Service", service.name.clone()),
         is_outside,
         services: [service.name.clone()].into(),
-        ports: service.ports.clone(),
+        ways: service.ways(),
+        ports: {
+            let numbers: BTreeSet<u64> = service.ports.iter().map(|port| port.number).collect();
+            numbers.into_iter().collect()
+        },
         hosts: Vec::new(),
     };
     let shared = || {
@@ -718,7 +943,7 @@ mod tests {
             "replicas": 3,
             "selector": {"matchLabels": labels},
             "template": {"metadata": {"labels": labels}, "spec": {"containers": [
-                {"image": format!("example/{name}:1"), "env": env}
+                {"image": format!("example/{}:1", name.split('-').next().unwrap()), "env": env}
             ]}}
         }})
     }
@@ -798,6 +1023,7 @@ mod tests {
                 deployment("chat-blue", labels("blue"), json!([])),
                 deployment("chat-green", labels("green"), json!([])),
                 deployment("mail", json!({"app": "mail", "color": "red"}), json!([])),
+                deployment("job", json!({"app": "chat", "color": "none"}), json!([])),
                 service("chat", "LoadBalancer", labels(selected)),
             ]))
         };
@@ -806,6 +1032,8 @@ mod tests {
         assert_eq!(names_of(&blue.serving()), ["chat-blue"]);
         assert!(blue.is_standby(&green));
         assert!(!blue.is_standby(&ObjectId::new("Deployment", "mail")));
+        // Another program is not the other half, whatever its labels say.
+        assert!(!blue.is_standby(&ObjectId::new("Deployment", "job")));
         let switched = Topology::new(&objects("green"), None);
         assert_eq!(names_of(&switched.serving()), ["chat-green"]);
         assert!(!switched.is_standby(&green));

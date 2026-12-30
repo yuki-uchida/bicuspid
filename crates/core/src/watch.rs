@@ -1061,4 +1061,5 @@ fn is_alike(now: &Topology, after: &Topology, manifests: &ManifestSet) -> bool {
     workloads(now) == workloads(after)
         && services(now) == services(after)
         && ingresses(now) == ingresses(after)
+        && now.doors() == after.doors()
 }

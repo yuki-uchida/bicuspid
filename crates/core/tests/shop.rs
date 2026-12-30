@@ -99,15 +99,7 @@ fn the_other_half_starts_and_takes_over() {
 /// What the rules say about a rolling update of the api once `edit` has
 /// changed the objects before and after it, and the cluster.
 fn judged(edit: impl FnOnce(&mut Value)) -> Vec<(&'static str, Level, String)> {
-    let review = Recording::parse(include_str!("recordings/rolling.jsonl"))
-        .unwrap()
-        .review;
-    let mut review = serde_json::to_value(review).unwrap();
-    edit(&mut review);
-    let findings = Snapshot::parse(&review.to_string())
-        .unwrap()
-        .assess()
-        .findings;
+    let findings = assessed(edit).findings;
     findings
         .into_iter()
         .map(|it| {
@@ -118,6 +110,25 @@ fn judged(edit: impl FnOnce(&mut Value)) -> Vec<(&'static str, Level, String)> {
             )
         })
         .collect()
+}
+
+fn assessed(edit: impl FnOnce(&mut Value)) -> Assessment {
+    let review = Recording::parse(include_str!("recordings/rolling.jsonl"))
+        .unwrap()
+        .review;
+    let mut review = serde_json::to_value(review).unwrap();
+    edit(&mut review);
+    Snapshot::parse(&review.to_string()).unwrap().assess()
+}
+
+fn service<'a>(review: &'a mut Value, side: &str, name: &str) -> &'a mut Value {
+    let mut all = review[side].as_array_mut().unwrap().iter_mut();
+    all.find(|object| object["metadata"]["name"] == name && object["kind"] == "Service")
+        .unwrap()
+}
+
+fn container<'a>(review: &'a mut Value, side: &str, name: &str) -> &'a mut Value {
+    &mut object(review, side, name)["spec"]["template"]["spec"]["containers"][0]
 }
 
 fn object<'a>(review: &'a mut Value, side: &str, name: &str) -> &'a mut Value {
@@ -223,4 +234,179 @@ fn rules_that_any_release_needs() {
         api["spec"]["template"]["spec"]["containers"][0]["image"] = "example.com/api:latest".into();
     });
     finds(&found, "image", Level::Caution, "example.com/api:latest");
+}
+
+/// The Pods run, and yet nobody reaches them.
+#[test]
+fn a_port_that_leads_nowhere() {
+    let found = judged(|review| {
+        container(review, "after", "shop-web-blue")["ports"][0]["name"] = "web".into();
+    });
+    finds(&found, "entry", Level::Stop, "shop-web:80: shop-web-blue →");
+    finds(
+        &found,
+        "entry",
+        Level::Stop,
+        "targetPort http: shop-web-blue",
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|it| it.2.contains("shop-api の targetPort"))
+    );
+
+    let found = judged(|review| {
+        service(review, "after", "shop-web")["spec"]["ports"][0]["targetPort"] = "web".into();
+    });
+    finds(
+        &found,
+        "entry",
+        Level::Stop,
+        "targetPort web: shop-web-blue",
+    );
+    assert!(!found.iter().any(|it| it.0 == "addresses"), "{found:#?}");
+
+    let found = judged(|review| {
+        service(review, "after", "shop-api")["spec"]["ports"][0]["targetPort"] = "web".into();
+    });
+    finds(&found, "entry", Level::Caution, "targetPort web: shop-api");
+
+    let found = judged(|review| {
+        for (side, port) in [("before", "http"), ("after", "web")] {
+            let to = json!({"service": {"name": "shop-web", "port": {"name": port}}});
+            add(
+                review,
+                side,
+                json!({"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": {"name": "shop"},
+                    "spec": {"rules": [{"host": "shop.example.com", "http": {"paths": [{"path": "/", "backend": to}]}}]}}),
+            );
+        }
+    });
+    finds(
+        &found,
+        "entry",
+        Level::Stop,
+        "Ingress/shop shop.example.com/",
+    );
+    assert!(!found.iter().any(|it| it.0 == "addresses"), "{found:#?}");
+
+    // A new one, with a slip in the label it asks for.
+    let found = judged(|review| {
+        let mut other = service(review, "after", "shop-web").clone();
+        other["metadata"]["name"] = "shop-admin".into();
+        other["spec"]["selector"]["color"] = "bleu".into();
+        add(review, "after", other);
+    });
+    finds(&found, "entry", Level::Caution, "Service/shop-admin:80");
+
+    // The same port by its number.
+    let found = judged(|review| {
+        service(review, "after", "shop-web")["spec"]["ports"][0]["targetPort"] = 9898.into();
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let found = judged(|review| {
+        service(review, "after", "shop-web")["spec"]["ports"][0]["targetPort"] = 9899.into();
+    });
+    finds(&found, "entry-gap", Level::Caution, "9899 がありません");
+}
+
+/// Both sides fit in the end, but the Service turns first.
+#[test]
+fn a_service_that_turns_before_its_pods() {
+    let port = |name: &'static str, to: Value| {
+        judged(move |review| {
+            let workload = if name == "shop-web" {
+                "shop-web-blue"
+            } else {
+                name
+            };
+            service(review, "after", name)["spec"]["ports"][0]["targetPort"] = to.clone();
+            let port = &mut container(review, "after", workload)["ports"][0];
+            match to.as_u64() {
+                Some(_) => port["containerPort"] = to,
+                None => port["name"] = to,
+            }
+        })
+    };
+    let missing = "いまの Pod に、このポートがありません";
+    for to in [json!("web"), json!(8080)] {
+        finds(&port("shop-web", to), "entry-gap", Level::Stop, missing);
+    }
+    let found = port("shop-api", json!("web"));
+    finds(&found, "entry-gap", Level::Caution, missing);
+
+    let found = judged(|review| {
+        service(review, "after", "shop-web")["spec"]["selector"]["part"] = "shop".into();
+        let web = object(review, "after", "shop-web-blue");
+        web["spec"]["template"]["metadata"]["labels"]["part"] = "shop".into();
+    });
+    finds(
+        &found,
+        "entry-gap",
+        Level::Stop,
+        "いまの Pod に、このラベルがありません",
+    );
+}
+
+#[test]
+fn what_stands_beside_the_program_counts_as_well() {
+    let found = judged(|review| {
+        let api = object(review, "after", "shop-api");
+        let containers = &mut api["spec"]["template"]["spec"]["containers"];
+        let proxy = json!({"name": "proxy", "image": "example.com/proxy:latest"});
+        containers.as_array_mut().unwrap().push(proxy);
+    });
+    finds(&found, "image", Level::Caution, "example.com/proxy:latest");
+
+    let found = judged(|review| {
+        container(review, "after", "shop-api")["readinessProbe"] = Value::Null;
+    });
+    finds(&found, "readiness", Level::Caution, "shop-api");
+    let found = judged(|review| {
+        for side in ["before", "after"] {
+            container(review, side, "shop-api")["readinessProbe"] = Value::Null;
+        }
+    });
+    finds(&found, "readiness", Level::Note, "shop-api");
+}
+
+/// The other half has a Service of its own, and the two change places.
+#[test]
+fn two_services_that_change_places() {
+    let assessment = assessed(|review| {
+        for (side, colors) in [("before", ["blue", "green"]), ("after", ["green", "blue"])] {
+            for name in ["shop-web-blue", "shop-web-green"] {
+                object(review, side, name)["spec"]["replicas"] = 3.into();
+            }
+            let mut preview = service(review, side, "shop-web").clone();
+            preview["metadata"]["name"] = "shop-preview".into();
+            preview["spec"]["type"] = "ClusterIP".into();
+            preview["spec"]["selector"]["color"] = colors[1].into();
+            add(review, side, preview);
+            service(review, side, "shop-web")["spec"]["selector"]["color"] = colors[0].into();
+        }
+    });
+    assert_eq!(
+        assessment.phase.title(),
+        "入口を shop-web-blue から shop-web-green へ切り替え"
+    );
+}
+
+/// Only what stops loses anything, and what is not counted is said to be so.
+#[test]
+fn the_load_of_what_stops() {
+    let found = judged(|review| {
+        let web = &mut container(review, "after", "shop-web-blue")["image"];
+        *web = "ghcr.io/stefanprodan/podinfo:7.2.0".into();
+    });
+    finds(&found, "load", Level::Note, "shop-web-blue: ");
+
+    let found = judged(|review| {
+        let web = &mut container(review, "after", "shop-web-blue")["image"];
+        *web = "ghcr.io/stefanprodan/podinfo:7.2.0".into();
+        let counts = &mut review["live"]["known"]["load"]["counts"]["known"];
+        let counts = counts.as_object_mut().unwrap();
+        counts.retain(|pod, _| !pod.starts_with("shop-web-blue"));
+    });
+    finds(&found, "load", Level::Unknown, "数がない: shop-web-blue");
 }

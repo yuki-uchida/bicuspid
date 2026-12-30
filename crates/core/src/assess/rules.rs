@@ -13,7 +13,7 @@ use crate::{
     live::{Fetched, LiveState, Node, Pod, Resources, in_short},
     object::{ManifestSet, ObjectId},
     phase::{Phase, is_replaced, list},
-    topology::{Labels, Rollout, Topology, Workload, image_tag},
+    topology::{Labels, Port, Rollout, Service, Topology, Workload, image_tag, leads},
 };
 
 const KUBERNETES: &str = "Kubernetes API の仕様";
@@ -38,6 +38,7 @@ const RULES: &[(&str, Rule)] = &[
     ("rejected-update", rejected_update),
     ("data-loss", data_loss),
     ("entry", entry),
+    ("entry-gap", entry_gap),
     ("addresses", addresses),
     ("early-connections", early_connections),
     ("target-ready", target_ready),
@@ -207,11 +208,8 @@ fn drift(context: &Context, report: &mut Report) {
     let mut differences = Vec::new();
     for (id, recorded) in context.input.before.iter() {
         let pointers: &[(&str, &str)] = match id.kind.as_str() {
-            "StatefulSet" | "Deployment" => &[
-                ("台数", "/spec/replicas"),
-                ("イメージ", "/spec/template/spec/containers/0/image"),
-            ],
-            "DaemonSet" => &[("イメージ", "/spec/template/spec/containers/0/image")],
+            "StatefulSet" | "Deployment" => &[("台数", "/spec/replicas")],
+            "DaemonSet" => &[],
             "Service" => &[
                 ("行き先", "/spec/selector"),
                 ("sessionAffinity", "/spec/sessionAffinity"),
@@ -222,6 +220,29 @@ fn drift(context: &Context, report: &mut Report) {
             differences.push(format!("{id}: クラスタにありません"));
             continue;
         };
+        let images = |object: &Value| -> BTreeMap<String, String> {
+            ["initContainers", "containers"]
+                .iter()
+                .filter_map(|list| object["spec"]["template"]["spec"][list].as_array())
+                .flatten()
+                .filter_map(|one| {
+                    Some((
+                        one["name"].as_str()?.to_owned(),
+                        one["image"].as_str()?.to_owned(),
+                    ))
+                })
+                .collect()
+        };
+        let runs = images(actual);
+        for (name, image) in images(recorded) {
+            // One that the cluster adds by itself, such as a proxy, is not in the record.
+            let now = runs.get(&name).map_or("なし", String::as_str);
+            if now != image {
+                differences.push(format!(
+                    "{id} のイメージ（{name}）: Helm の記録 {image} / 実際 {now}"
+                ));
+            }
+        }
         for (label, pointer) in pointers {
             let (old, new) = (recorded.pointer(pointer), actual.pointer(pointer));
             // The API server fills in what the chart leaves out.
@@ -360,7 +381,6 @@ fn entry(context: &Context, report: &mut Report) {
         none if none.is_empty() => "なし".to_owned(),
         names => names,
     };
-    let after = context.after.doors();
     let entries: BTreeSet<&ObjectId> = context
         .before
         .entries
@@ -368,20 +388,20 @@ fn entry(context: &Context, report: &mut Report) {
         .flat_map(|entry| std::iter::once(&entry.id).chain(context.before.behind(entry)))
         .collect();
     let (mut cut, mut lost, mut moved) = (Vec::new(), Vec::new(), Vec::new());
-    for (door, old) in context.before.doors() {
-        let Some(new) = after.get(&door) else {
-            continue;
-        };
-        let line = format!("{door}: {} → {}", show(&old), show(new));
-        if old.is_empty() || old == *new {
+    let (mut cut_ids, mut lost_ids) = (BTreeSet::new(), BTreeSet::new());
+    for (door, old, new) in leads(context.before, context.after) {
+        let line = format!("{door}: {} → {}", show(&old), show(&new));
+        if old.is_empty() || old == new {
             continue;
         }
         if !new.is_empty() {
             moved.push(line);
-        } else if entries.contains(&door) || old.iter().any(|id| entries.contains(id)) {
+        } else if entries.contains(&door.id) || old.iter().any(|id| entries.contains(id)) {
             cut.push(line);
+            cut_ids.insert(door.id);
         } else {
             lost.push(line);
+            lost_ids.insert(door.id);
         }
     }
     if !cut.is_empty() || matches!(context.phase, Phase::Outage { .. }) {
@@ -389,10 +409,11 @@ fn entry(context: &Context, report: &mut Report) {
             .add(
                 Level::Stop,
                 "入口の先に、動く Pod がなくなります",
-                "新しい接続はすべて失敗します。",
-                "入口の行き先を動いているものに向けるか、止めるものの台数を戻します。",
+                "その入口への新しい接続は、すべて失敗します。",
+                "入口の行き先を、動いているものとその Pod にあるポートに向けるか、止めるものの台数を戻します。",
             )
             .because(cut)
+            .because(unnamed(context, &cut_ids))
             .documented_in(KUBERNETES);
     } else if !context.after.serving().is_empty() {
         report.pass("外からの接続を受ける Pod がある");
@@ -406,6 +427,30 @@ fn entry(context: &Context, report: &mut Report) {
                 "呼び出しているものがないことを確かめます。",
             )
             .because(lost)
+            .because(unnamed(context, &lost_ids))
+            .documented_in(KUBERNETES);
+    }
+    let known: BTreeSet<ObjectId> = context
+        .before
+        .doors()
+        .into_keys()
+        .map(|door| door.id)
+        .collect();
+    let mut dead = context.after.dead_ends();
+    dead.retain(|door| !known.contains(&door.id));
+    if !dead.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "新しい入口の先が、この変更の中に見当たりません",
+                "別に作られる Pod や Service がなければ、接続はすべて失敗します。",
+                "selector、ポートの名前、Service の名前が、行き先と合っていることを確かめます。",
+            )
+            .because(dead.iter().map(ToString::to_string))
+            .because(unnamed(
+                context,
+                &dead.into_iter().map(|door| door.id).collect(),
+            ))
             .documented_in(KUBERNETES);
     }
     match context.phase {
@@ -433,6 +478,127 @@ fn entry(context: &Context, report: &mut Report) {
         )),
         _ => {}
     }
+}
+
+/// The ports of the Services among `ids`, or behind them, that ask for a name
+/// their Pods do not have.
+fn unnamed(context: &Context, ids: &BTreeSet<ObjectId>) -> Vec<String> {
+    let is_meant = |name: &String| {
+        ids.iter().any(|id| match context.after.entry(id) {
+            Some(entry) => entry.services.contains(name),
+            None => id.name == *name,
+        })
+    };
+    let services = context.after.services.values();
+    let services = services.filter(|service| is_meant(&service.name));
+    let asked = services.flat_map(|service| {
+        let ports = service.ports.iter();
+        ports.map(move |port| (service, port))
+    });
+    asked
+        .filter(|(_, port)| port.to.parse::<u64>().is_err())
+        .filter_map(|(service, port)| {
+            let behind = context.after.running();
+            let lacking: Vec<&str> = behind
+                .filter(|workload| service.selects(workload) && workload.port(port).is_none())
+                .map(Workload::name)
+                .collect();
+            (!lacking.is_empty()).then(|| {
+                format!(
+                    "Service/{} の targetPort {}: {} に、この名前のポートがありません",
+                    service.name,
+                    port.to,
+                    join(lacking)
+                )
+            })
+        })
+        .collect()
+}
+
+/// A Service turns at once, and the Pods that fit it only come one by one.
+fn entry_gap(context: &Context, report: &mut Report) {
+    let outside: BTreeSet<&String> = context
+        .before
+        .entries
+        .iter()
+        .flat_map(|entry| &entry.services)
+        .collect();
+    let (mut cut, mut lost, mut doubtful) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, new) in &context.after.services {
+        let Some(old) = context.before.services.get(name) else {
+            continue;
+        };
+        for port in new.ports.iter().filter(|_| !new.is_headless) {
+            let kept: Vec<(&Workload, &Workload)> = context
+                .kept()
+                .filter(|(before, _)| old.leads_to(&before.id) && port.leads_to(&before.id))
+                .collect();
+            let listens = |workload: &Workload| listens(old, port, workload);
+            let fits = |before: &Workload| new.selects(before) && listens(before);
+            if kept.is_empty() || kept.iter().any(|(before, _)| fits(before)) {
+                continue;
+            }
+            let pods = list(kept.iter().map(|(before, _)| &before.id));
+            let line = |what: &str| format!("Service/{name}:{} → {pods}: {what}", port.number);
+            if !kept.iter().any(|(_, after)| listens(after)) {
+                doubtful.push(line(&format!("Pod のポートに {} がありません", port.to)));
+                continue;
+            }
+            let line = line(if kept.iter().any(|(before, _)| new.selects(before)) {
+                "いまの Pod に、このポートがありません"
+            } else {
+                "いまの Pod に、このラベルがありません"
+            });
+            if outside.contains(name) || new.is_outside() {
+                cut.push(line);
+            } else {
+                lost.push(line);
+            }
+        }
+    }
+    let advice = "先に Pod だけを変え、全台が Ready になってから、別の適用で Service を変えます。";
+    if !cut.is_empty() {
+        report
+            .add(
+                Level::Stop,
+                "入口が、いまの Pod をすぐに外します",
+                "Service は適用した時点で変わり、合う Pod はまだ起動していません。新しい Pod が Ready になるまで、新しい接続はすべて失敗します。",
+                advice,
+            )
+            .because(cut)
+            .documented_in(KUBERNETES);
+    }
+    if !lost.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "内側の呼び出し先が、いまの Pod をすぐに外します",
+                "Service は適用した時点で変わり、合う Pod はまだ起動していません。新しい Pod が Ready になるまで、呼び出しは失敗します。",
+                advice,
+            )
+            .because(lost)
+            .documented_in(KUBERNETES);
+    }
+    if !doubtful.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "Service の先のポートが、Pod の設定に見当たりません",
+                "Pod がこのポートで待ち受けていなければ、接続はすべて失敗します。",
+                "プログラムが待ち受けるポートを確かめ、containerPort にも書きます。",
+            )
+            .because(doubtful)
+            .documented_in(KUBERNETES);
+    }
+}
+
+/// Whether a Pod has the port, as far as its settings tell. One asked for by
+/// number may be there without being listed.
+fn listens(old: &Service, port: &Port, workload: &Workload) -> bool {
+    let is_new = old.ports.iter().all(|before| before.to != port.to);
+    workload
+        .port(port)
+        .is_some_and(|number| !is_new || workload.lists_port(number))
 }
 
 /// Clients and DNS know the addresses and ports of the entries.
@@ -524,9 +690,16 @@ fn addresses(context: &Context, report: &mut Report) {
                 let kept = field.path == "spec.loadBalancerIP"
                     && field.after.as_ref().is_some_and(|ip| known.contains(ip));
                 // `entry` and `affinity` say what these do.
+                let is_way = field.path.starts_with("spec.ports")
+                    && [".targetPort", ".name"]
+                        .iter()
+                        .any(|end| field.path.ends_with(end));
                 let elsewhere = !is_own
                     && (field.path.starts_with("spec.selector")
-                        || field.path == "spec.sessionAffinity");
+                        || field.path == "spec.sessionAffinity"
+                        || is_way
+                        || field.path.contains(".backend.")
+                        || field.path.starts_with("spec.defaultBackend"));
                 // One more port takes nothing away.
                 let is_more = field.path.starts_with("spec.ports") && field.before.is_none();
                 field.path.starts_with("spec.")
@@ -611,7 +784,7 @@ fn early_connections(context: &Context, report: &mut Report) {
                 .into_iter()
                 .filter(|(_, targets)| targets.len() > 1)
                 .filter(|(door, targets)| {
-                    door.kind == "Service" && workloads.iter().any(|id| targets.contains(id))
+                    door.id.kind == "Service" && workloads.iter().any(|id| targets.contains(id))
                 })
                 .map(|(door, targets)| format!("{door} → {}", list(targets)))
                 .collect();
@@ -736,7 +909,7 @@ fn replace(context: &Context, report: &mut Report) {
                 format!("{name} は、入れ替わる間は 1 台も動きません"),
                 format!(
                     "{}新しい Pod が Ready になるまで、{used_by}は{}。",
-                    if new.rollout == Rollout::Recreate && old.replicas > 1 {
+                    if old.replicas > 1 {
                         "前の Pod をすべて止めてから、新しい Pod を起動します。いまの接続はすべて切れ、"
                     } else {
                         "動いているのは 1 台だけです。いまの接続はすべて切れ、"
@@ -844,17 +1017,25 @@ fn stop(context: &Context, report: &mut Report) {
 /// Without a probe, a Pod counts as Ready as soon as its program starts.
 fn readiness(context: &Context, report: &mut Report) {
     let serves = context.after.serving();
+    let services = &context.after.services;
     let fresh: Vec<&Workload> = context
         .replaced()
         .map(|(_, new)| new)
         .chain(context.started())
-        .filter(|new| serves.contains(&new.id))
+        .filter(|new| services.values().any(|service| service.leads_to(&new.id)))
         .collect();
-    let blind: Vec<&str> = fresh
+    let blind: Vec<&Workload> = fresh
         .iter()
         .filter(|new| !new.has_readiness_probe())
-        .map(|new| new.name())
+        .copied()
         .collect();
+    let had_one = |new: &&Workload| {
+        let old = context.before.workloads.get(&new.id);
+        old.is_some_and(Workload::has_readiness_probe)
+    };
+    let is_serious = blind
+        .iter()
+        .any(|new| serves.contains(&new.id) || had_one(new));
     if fresh.is_empty() {
         return;
     }
@@ -864,12 +1045,25 @@ fn readiness(context: &Context, report: &mut Report) {
     }
     report
         .add(
-            Level::Caution,
+            if is_serious {
+                Level::Caution
+            } else {
+                Level::Note
+            },
             "準備ができる前の Pod に、接続が届きます",
             "readinessProbe がないので、プログラムが始まった時点で Ready とみなされます。壊れた版でも、入れ替えは最後まで進みます。",
             "readinessProbe を付けて、準備ができたことを Kubernetes に伝えます。",
         )
-        .because([format!("対象: {}", join(blind))])
+        .because([format!(
+            "対象: {}",
+            join(blind.iter().map(|new| new.name()))
+        )])
+        .because(
+            blind
+                .iter()
+                .filter(|new| had_one(new))
+                .map(|new| format!("{}: いまある readinessProbe がなくなります", new.name())),
+        )
         .documented_in(KUBERNETES);
 }
 
@@ -1171,16 +1365,18 @@ fn new_demands(context: &Context, report: &mut Report) {
                 old.requests, new.requests
             ));
         }
-        let runs_somewhere = context.live().is_some_and(|live| {
-            live.pods
-                .iter()
-                .any(|pod| pod.ready && pod.image == new.image)
-        });
-        if old.image != new.image && !runs_somewhere {
-            demands.push(format!(
-                "{name}: まだ動いたことのないイメージ {}",
-                new.image
-            ));
+        let known: BTreeSet<&str> = context
+            .before
+            .running()
+            .flat_map(Workload::images)
+            .collect();
+        for image in new.images().filter(|image| !known.contains(image)) {
+            let runs_somewhere = context
+                .live()
+                .is_some_and(|live| live.pods.iter().any(|pod| pod.ready && pod.image == image));
+            if !runs_somewhere {
+                demands.push(format!("{name}: まだ動いたことのないイメージ {image}"));
+            }
         }
         for class in new.storage_classes().difference(&used) {
             demands.push(format!("{name}: ディスクの StorageClass {class}"));
@@ -1335,8 +1531,9 @@ fn image(context: &Context, report: &mut Report) {
             .chain(context.started())
     };
     let moving: Vec<String> = fresh()
-        .filter(|new| is_moving(image_tag(&new.image)))
-        .map(|new| format!("{}: {}", new.name(), new.image))
+        .flat_map(|new| new.images().map(move |image| (new, image)))
+        .filter(|(_, image)| is_moving(image_tag(image)))
+        .map(|(new, image)| format!("{}: {image}", new.name()))
         .collect();
     if !moving.is_empty() {
         report
@@ -1423,21 +1620,31 @@ fn image_name(context: &Context, report: &mut Report) {
 
 /// How much is cut off, when the team measures it.
 fn load(context: &Context, report: &mut Report) {
-    if !context.phase.cuts_connections() {
-        return;
-    }
     let Some(live) = context.live() else { return };
     let Some(measure) = &live.load else { return };
     let name = &measure.name;
-    let counts: Option<Vec<(&ObjectId, u64)>> = context
-        .before
-        .serving()
+    let serving = context.before.serving();
+    let stopping: Vec<&ObjectId> = serving
         .into_iter()
-        // It may count only some of the programs.
-        .filter(|id| measure.counts.known().is_none() || live.is_measured(id))
+        .filter(|id| {
+            let of = |topology: &Topology| topology.workloads.get(id).cloned();
+            of(context.before).is_some_and(|old| {
+                of(context.after)
+                    .is_none_or(|new| new.replicas < old.replicas || is_replaced(&old, &new))
+            })
+        })
+        .collect();
+    if stopping.is_empty() {
+        return;
+    }
+    // It may count only some of the programs.
+    let (counted, uncounted): (Vec<&ObjectId>, Vec<&ObjectId>) =
+        stopping.iter().partition(|id| live.is_measured(id));
+    let counts: Option<Vec<(&ObjectId, u64)>> = counted
+        .into_iter()
         .map(|id| Some((id, live.total_load(id)?)))
         .collect::<Option<Vec<_>>>()
-        .filter(|counts| !counts.is_empty());
+        .filter(|_| uncounted.is_empty());
     let effect = if measure.is_rate {
         "Pod が止まるときに、処理の途中だった分は切れることがあります。"
     } else {
@@ -1469,7 +1676,13 @@ fn load(context: &Context, report: &mut Report) {
                     format!("影響を受ける数を示せません。{effect}"),
                     advice,
                 )
-                .because([reason.unwrap_or_else(|| "数を読めない Pod があります".to_owned())]);
+                .because([reason.unwrap_or_else(|| {
+                    if uncounted.is_empty() {
+                        "数を読めない Pod があります".to_owned()
+                    } else {
+                        format!("数がない: {}", list(uncounted))
+                    }
+                })]);
         }
     }
 }

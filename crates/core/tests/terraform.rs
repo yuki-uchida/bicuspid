@@ -36,7 +36,7 @@ fn live() -> LiveState {
         "taken_at": "2026-12-30T00:00:00Z",
         "release": {"revision": 3, "status": "deployed"},
         "objects": [
-            {"kind": "Service", "metadata": {"name": "web"}, "spec": {"type": "LoadBalancer", "selector": {"app": "web"}},
+            {"kind": "Service", "metadata": {"name": "web"}, "spec": {"type": "LoadBalancer", "ports": [{"port": 443}], "selector": {"app": "web"}},
              "status": {"loadBalancer": {"ingress": [{"ip": "203.0.113.9"}]}}},
             {"kind": "StatefulSet", "metadata": {"name": "web"}, "spec": {"replicas": 2, "template": {
                 "metadata": {"labels": {"app": "web"}}, "spec": {"affinity": apart}}}},
