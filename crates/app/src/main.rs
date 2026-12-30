@@ -1,10 +1,14 @@
 mod app;
 mod change;
 mod draw;
+mod estate;
+mod icons;
 mod live;
 mod now;
+mod pictures;
 mod settings;
 mod space;
+mod stage;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +20,7 @@ use gpui_kit::*;
 
 use app::{
     NewConfig, OpenConfig, OpenFile, Quit, Refresh, ShowChange, ShowDocs, ShowLive, ShowNow,
-    ShowRecords, Start, Workspace,
+    ShowRecords, Start, ToggleMotion, Workspace,
 };
 
 const USAGE: &str = "使い方: cutover-app [--config cutover.toml] [記録または確認ファイル ...]";
@@ -59,6 +63,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("ライブ", ShowLive),
             MenuItem::separator(),
             MenuItem::action("いま読み直す", Refresh),
+            MenuItem::action("図の動きを止める・動かす", ToggleMotion),
         ]),
         Menu::new("ヘルプ")
             .items([MenuItem::action("使い方の文書を表示", ShowDocs).disabled(docs().is_none())]),
@@ -81,7 +86,7 @@ fn main() {
         }
     };
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Icons)
         .run(move |cx| {
             gpui_kit::init(cx);
             Theme::sync_system_appearance(None, cx);

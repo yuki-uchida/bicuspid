@@ -6,11 +6,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::stage::Look;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub config: Option<PathBuf>,
     pub reviewer: String,
+    pub look: Look,
+    /// Nothing in the pictures moves.
+    pub still: bool,
 }
 
 /// Where Cutover keeps its own files.
@@ -79,4 +84,13 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
         .open(path)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .with_context(|| format!("{} に保存できません", path.display()))
+}
+
+/// Whether macOS is set to show less motion. gpui does not ask.
+pub fn system_is_still() -> bool {
+    cfg!(target_os = "macos")
+        && std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "com.apple.universalaccess", "reduceMotion"])
+            .output()
+            .is_ok_and(|answer| answer.stdout.trim_ascii() == b"1")
 }

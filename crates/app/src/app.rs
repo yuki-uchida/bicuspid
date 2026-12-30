@@ -25,6 +25,7 @@ use gpui_kit::component::{
     notification::Notification,
     scroll::ScrollableElement as _,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
+    slider::{SliderEvent, SliderState},
     spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex,
@@ -37,7 +38,8 @@ use crate::{
     draw::{clock, muted, show_path, stamp},
     live,
     settings::{self, Home, Settings},
-    space::{self, Draft, Kind, Load, Resumed, Reviewed, Saved, Space},
+    space::{self, Draft, Infra, Kind, Load, Resumed, Reviewed, Saved, Space},
+    stage::{Look, Stage},
 };
 
 actions!(
@@ -52,6 +54,7 @@ actions!(
         ShowNow,
         ShowChange,
         ShowLive,
+        ToggleMotion,
         Quit
     ]
 );
@@ -122,6 +125,15 @@ pub struct Workspace {
     pub reviewer: Entity<InputState>,
     pub open_rows: BTreeSet<usize>,
     pub passed_open: bool,
+    pub stage: Entity<Stage>,
+    /// The moment of a change that is on the stage, once somebody chose one.
+    pub beat: Option<usize>,
+    /// Since when that moment is shown, while they follow by themselves.
+    pub tour: Option<Instant>,
+    /// The resource somebody clicked on.
+    pub site: Option<String>,
+    /// Where a recording is.
+    pub slider: Entity<SliderState>,
     /// Shown as soon as there is a window to show them in.
     messages: Vec<String>,
     focus: FocusHandle,
@@ -146,7 +158,30 @@ impl Workspace {
             input
         });
         cx.observe(&reviewer, |_, _, cx| cx.notify()).detach();
+        cx.set_reduce_motion(settings.still);
+        let system = cx.background_spawn(async { settings::system_is_still() });
+        cx.spawn(async move |_, cx| {
+            if system.await {
+                cx.update(|cx| cx.set_reduce_motion(true));
+            }
+        })
+        .detach();
+        let stage = cx.new(|_| Stage::new(settings.look));
+        let slider = cx.new(|_| SliderState::new().min(0.).max(1.).step(1.));
+        cx.subscribe(&slider, |this, _, event, cx| {
+            if let SliderEvent::Change(value) = event
+                && let Some(id) = this.selected
+            {
+                this.seek(id, value.end().round().max(0.) as usize, cx);
+            }
+        })
+        .detach();
         let mut this = Self {
+            stage,
+            beat: None,
+            tour: None,
+            site: None,
+            slider,
             config: None,
             config_error: None,
             home,
@@ -205,6 +240,8 @@ impl Workspace {
         self.selected = Some(id);
         self.open_rows.clear();
         self.passed_open = false;
+        self.show_beat(None);
+        self.site = None;
         self.tick(cx);
         cx.notify();
     }
@@ -365,6 +402,7 @@ impl Workspace {
         for space in &mut self.spaces {
             space.advance();
         }
+        self.advance_tour();
         let due: Vec<u64> = self
             .spaces
             .iter()
@@ -443,7 +481,7 @@ impl Workspace {
             },
             move |this, answer, _| {
                 if let Some(space) = this.space(id) {
-                    space.infra = answer.into();
+                    space.infra = answer.map(Infra::new).into();
                 }
             },
         );
@@ -496,6 +534,7 @@ impl Workspace {
             },
             move |this, answer, _| {
                 this.open_rows.clear();
+                this.show_beat(None);
                 if let Some(space) = this.space(id) {
                     space.reviewed = answer.map(Reviewed::new).into();
                 }
@@ -631,13 +670,43 @@ impl Workspace {
     }
 
     pub fn step(&mut self, id: u64, by: isize, cx: &mut Context<Self>) {
-        if let Some(space) = self.space(id)
-            && let Some(at) = space.playback().map(|playback| playback.at)
-        {
+        if let Some(at) = self.space(id).and_then(|space| Some(space.playback()?.at)) {
+            self.seek(id, at.saturating_add_signed(by), cx);
+        }
+    }
+
+    pub fn seek(&mut self, id: u64, at: usize, cx: &mut Context<Self>) {
+        if let Some(space) = self.space(id) {
             space.pause();
-            space.seek(at.saturating_add_signed(by));
+            space.seek(at);
         }
         cx.notify();
+    }
+
+    pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        self.settings.look = look;
+        self.remember();
+        self.stage.update(cx, |stage, _| stage.set_look(look));
+        cx.notify();
+    }
+
+    fn toggle_motion(&mut self, cx: &mut Context<Self>) {
+        self.settings.still = !cx.reduce_motion();
+        self.remember();
+        cx.set_reduce_motion(self.settings.still);
+        self.messages.push(
+            if self.settings.still {
+                "図の動きを止めました。変わったときは、すぐに次の形になります"
+            } else {
+                "図が動くようにしました"
+            }
+            .to_owned(),
+        );
+        cx.notify();
+    }
+
+    pub fn look(&self) -> Look {
+        self.settings.look
     }
 
     fn save_as(
@@ -1010,6 +1079,7 @@ impl Render for Workspace {
         if !self.focus.contains_focused(window, cx) {
             self.focus.focus(window, cx);
         }
+        self.set_stage(window, cx);
         let place = self.config.as_deref().map(show_path).unwrap_or_default();
         let page: AnyElement = match self.current() {
             None => self.welcome(cx).into_any_element(),
@@ -1061,6 +1131,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowNow, _, cx| this.turn_to(Page::Now, cx)))
             .on_action(cx.listener(|this, _: &ShowChange, _, cx| this.turn_to(Page::Change, cx)))
             .on_action(cx.listener(|this, _: &ShowLive, _, cx| this.turn_to(Page::Live, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMotion, _, cx| this.toggle_motion(cx)))
             .on_action(cx.listener(|this, _: &ShowRecords, _, cx| {
                 let records = this.home.records();
                 if settings::create_private_folder(&records).is_ok() {

@@ -17,7 +17,9 @@ use gpui_kit::*;
 use crate::{
     app::Workspace,
     draw::{card, chip, clock, heading, hue, mono, muted, relay_map, short},
+    estate::View,
     space::{Load, Space},
+    stage::Look,
 };
 
 /// An answer usually takes a second or two.
@@ -52,19 +54,28 @@ impl Workspace {
                         Alert::warning(("unread", index), reason.to_owned()).title(title)
                     }),
             )
-            .child(
-                card(cx)
-                    .child(heading("リレー"))
-                    .child(relay_map(&map, None, cx)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap_4()
-                    .child(places(live.nodes.known().map(|_| map::places(live)), cx).flex_1())
-                    .child(others(&services, cx).w(px(320.)).flex_shrink_0()),
-            )
+            .child(self.picture(
+                "リレーと、その周り",
+                |cx| {
+                    v_flex()
+                        .w_full()
+                        .gap_4()
+                        .child(relay_map(&map, None, cx))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_start()
+                                .gap_4()
+                                .child(
+                                    places(live.nodes.known().map(|_| map::places(live)), cx)
+                                        .flex_1(),
+                                )
+                                .child(others(&services, cx).w(px(320.)).flex_shrink_0()),
+                        )
+                        .into_any_element()
+                },
+                cx,
+            ))
             .children(self.infra(space, cx))
             .into_any_element()
     }
@@ -168,16 +179,27 @@ impl Workspace {
             Load::Failed(reason) => Alert::error("infra-failed", reason.clone())
                 .title("Terraform の状態を読めません")
                 .into_any_element(),
-            Load::Ready(resources) if resources.is_empty() => {
+            Load::Ready(infra) if infra.resources.is_empty() => {
                 muted("リソースはありません", cx).into_any_element()
             }
-            Load::Ready(resources) => v_flex()
+            Load::Ready(infra) if self.look() != Look::List => self
+                .estate(
+                    &infra.sites,
+                    View {
+                        is_plan: false,
+                        progress: None,
+                        findings: &[],
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            Load::Ready(infra) => v_flex()
                 .w_full()
                 .gap_4()
                 .children(
                     Area::ALL
                         .into_iter()
-                        .filter_map(|area| self::area(area, resources, cx)),
+                        .filter_map(|area| self::area(area, &infra.resources, cx)),
                 )
                 .into_any_element(),
         };

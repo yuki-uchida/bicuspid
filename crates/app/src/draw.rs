@@ -4,6 +4,7 @@ use std::net::IpAddr;
 
 use cutover_core::{
     assess::{Fate, Level, Verdict},
+    diff::{Action, FieldChange},
     live::in_short,
     map::{Group, Map, Relay, Role, State},
     watch::{EventKind, StepState},
@@ -100,6 +101,62 @@ pub fn step_mark(state: StepState, cx: &App) -> AnyElement {
         StepState::Unknown => icon(IconName::EyeOff, cx.theme().magenta),
         StepState::Problem => icon(IconName::CircleX, cx.theme().danger),
     }
+}
+
+/// The number of a finding, the same in a picture and in the list.
+pub fn pin(number: usize, color: Hsla) -> Div {
+    let tone = color.to_rgb();
+    let brightness = 0.299 * tone.r + 0.587 * tone.g + 0.114 * tone.b;
+    div()
+        .flex_shrink_0()
+        .size_5()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(color)
+        .text_xs()
+        .font_bold()
+        // On amber as well as on red.
+        .text_color(if brightness > 0.5 { black() } else { white() })
+        .child(number.to_string())
+}
+
+pub fn action_color(action: Action, cx: &App) -> Hsla {
+    match action {
+        Action::Create => cx.theme().success,
+        Action::Update => cx.theme().info,
+        Action::Delete | Action::Replace => cx.theme().danger,
+    }
+}
+
+/// Every field that changes, with both values.
+pub fn field_rows(fields: &[FieldChange], cx: &App) -> Vec<Div> {
+    let theme = cx.theme();
+    let value = |sign: &'static str, value: &Option<String>, color: Hsla| {
+        value.as_ref().map(|value| {
+            h_flex()
+                .items_start()
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .bg(color.opacity(0.1))
+                .child(mono(sign, cx))
+                .child(mono(value.clone(), cx).min_w_0())
+        })
+    };
+    fields
+        .iter()
+        .map(|field| {
+            v_flex()
+                .w_full()
+                .gap_0p5()
+                .child(mono(field.path.clone(), cx).text_color(theme.muted_foreground))
+                .children(value("−", &field.before, theme.danger))
+                .children(value("+", &field.after, theme.success))
+        })
+        .collect()
 }
 
 /// Text on a tint of `color`. The text keeps the ink of the page, so the

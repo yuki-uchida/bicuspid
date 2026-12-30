@@ -2,7 +2,8 @@
 
 use cutover_core::{
     assess::{Finding, Level},
-    diff::{Action, Effect},
+    diff::Effect,
+    map::Map,
     record::open_point,
     review::{Review, Row},
 };
@@ -24,11 +25,44 @@ use gpui_kit::*;
 use crate::{
     app::{Page, Workspace},
     draw::{
-        card, chip, clock, heading, level_color, level_icon, mono, muted, relay_map, show_path,
-        verdict_look,
+        action_color, card, chip, clock, field_rows, heading, level_color, level_icon, mono, muted,
+        pin, relay_map, show_path, verdict_look,
     },
+    estate::{View, actions},
     space::{Kind, Load, Reviewed, Space},
 };
+
+/// The relays now and afterwards, as lists.
+pub fn before_and_after(maps: Option<&(Option<Map>, Map)>, cx: &App) -> AnyElement {
+    let Some((now, planned)) = maps else {
+        return div().into_any_element();
+    };
+    let side = |title: &'static str, body: AnyElement| {
+        v_flex()
+            .flex_1()
+            .min_w(px(420.))
+            .gap_3()
+            .child(muted(title, cx))
+            .child(body)
+    };
+    h_flex()
+        .w_full()
+        .items_start()
+        .flex_wrap()
+        .gap_4()
+        .child(side(
+            "いま",
+            match now {
+                Some(now) => relay_map(now, None, cx).into_any_element(),
+                None => muted("現在の状態を読めていません", cx).into_any_element(),
+            },
+        ))
+        .child(side(
+            "適用すると",
+            relay_map(planned, now.as_ref(), cx).into_any_element(),
+        ))
+        .into_any_element()
+}
 
 impl Workspace {
     pub fn change_page(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
@@ -198,25 +232,24 @@ impl Workspace {
                     .min_w_0()
                     .gap_1()
                     .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .child(review.verdict.label()),
+                        h_flex()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_x_4()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_semibold()
+                                    .child(review.verdict.label()),
+                            )
+                            .child(div().font_medium().child(review.headline.clone())),
                     )
-                    .child(div().font_medium().child(review.headline.clone()))
-                    .child(div().text_sm().child(review.summary.clone()))
-                    .child(muted(review.next.clone(), cx))
-                    .children(
-                        review
-                            .way_back
-                            .map(|way_back| muted(format!("戻すとき: {way_back}"), cx)),
-                    ),
+                    .child(div().text_sm().child(review.summary.clone())),
             )
             .child(
-                v_flex()
+                h_flex()
                     .flex_shrink_0()
-                    .items_end()
-                    .gap_1()
+                    .gap_2()
                     .children(
                         Level::ALL
                             .into_iter()
@@ -230,31 +263,33 @@ impl Workspace {
                     )
                     .child(muted(format!("{} に確認", clock(review.taken_at)), cx)),
             );
-        let maps = reviewed.maps.as_ref().map(|(now, planned)| {
-            let side = |title: &'static str, body: AnyElement| {
-                card(cx)
-                    .flex_1()
-                    .min_w(px(420.))
-                    .child(heading(title))
-                    .child(body)
-            };
+        let hint = |icon: IconName, title: &'static str, text: String| {
             h_flex()
-                .w_full()
+                .flex_1()
+                .min_w_0()
                 .items_start()
-                .flex_wrap()
-                .gap_4()
-                .child(side(
-                    "いま",
-                    match now {
-                        Some(now) => relay_map(now, None, cx).into_any_element(),
-                        None => muted("現在の状態を読めていません", cx).into_any_element(),
-                    },
-                ))
-                .child(side(
-                    "適用すると",
-                    relay_map(planned, now.as_ref(), cx).into_any_element(),
-                ))
-        });
+                .gap_2()
+                .text_sm()
+                .child(
+                    Icon::new(icon)
+                        .small()
+                        .flex_shrink_0()
+                        .mt_0p5()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(div().flex_shrink_0().font_medium().child(title))
+                .child(muted(text, cx).min_w_0())
+        };
+        let hints = h_flex()
+            .w_full()
+            .items_start()
+            .gap_6()
+            .child(hint(IconName::ArrowRight, "次", review.next.clone()))
+            .children(
+                review
+                    .way_back
+                    .map(|way_back| hint(IconName::Undo2, "戻すとき", way_back.to_owned())),
+            );
         v_flex()
             .w_full()
             .gap_4()
@@ -266,7 +301,29 @@ impl Workspace {
                 .title(stale)
             }))
             .child(banner)
-            .children(maps)
+            .children(self.story(reviewed, cx))
+            .when(!reviewed.sites.is_empty(), |page| {
+                page.child(
+                    card(cx)
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .gap_4()
+                                .child(heading("変わるところ"))
+                                .child(actions(&reviewed.sites, cx)),
+                        )
+                        .child(self.estate(
+                            &reviewed.sites,
+                            View {
+                                is_plan: true,
+                                progress: None,
+                                findings: &review.findings,
+                            },
+                            cx,
+                        )),
+                )
+            })
+            .child(hints)
             .when(!review.findings.is_empty(), |page| {
                 page.child(heading(format!(
                     "知っておくこと（{} 件）",
@@ -329,11 +386,8 @@ impl Workspace {
             } else {
                 theme.border
             })
-            .child(
-                Icon::new(level_icon(finding.level))
-                    .text_color(color)
-                    .mt_0p5(),
-            )
+            // The number of its pins in the picture.
+            .child(pin(index + 1, color).mt_0p5())
             .child(
                 v_flex()
                     .flex_1()
@@ -342,6 +396,11 @@ impl Workspace {
                     .child(
                         h_flex()
                             .gap_2()
+                            .child(
+                                Icon::new(level_icon(finding.level))
+                                    .small()
+                                    .text_color(color),
+                            )
                             .child(chip(finding.level.label(), color))
                             .child(div().font_medium().child(finding.title.clone())),
                     )
@@ -442,11 +501,7 @@ impl Workspace {
     fn change_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let open = self.open_rows.contains(&index);
-        let color = match row.action {
-            Action::Create => theme.success,
-            Action::Update => theme.info,
-            Action::Delete | Action::Replace => theme.danger,
-        };
+        let color = action_color(row.action, cx);
         v_flex()
             .w_full()
             .border_t_1()
@@ -492,30 +547,7 @@ impl Workspace {
                         .pl_10()
                         .pb_3()
                         .gap_2()
-                        .children(row.fields.iter().map(|field| {
-                            let value =
-                                |mark: &'static str, value: &Option<String>, color: Hsla| {
-                                    value.as_ref().map(|value| {
-                                        h_flex()
-                                            .items_start()
-                                            .gap_2()
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .bg(color.opacity(0.1))
-                                            .child(mono(mark, cx))
-                                            .child(mono(value.clone(), cx).min_w_0())
-                                    })
-                                };
-                            v_flex()
-                                .w_full()
-                                .gap_0p5()
-                                .child(
-                                    mono(field.path.clone(), cx).text_color(theme.muted_foreground),
-                                )
-                                .children(value("−", &field.before, theme.danger))
-                                .children(value("+", &field.after, theme.success))
-                        })),
+                        .children(field_rows(&row.fields, cx)),
                 )
             })
     }

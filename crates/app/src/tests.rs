@@ -13,11 +13,16 @@ use std::{
 use core::prelude::v1::test;
 
 use cutover_core::{
+    collect::InputDigest,
+    config::Terraform,
     exec::Tools,
+    live::Fetched,
     recording::{FILE_NAME, Recording},
+    tf::{self, Plan},
     watch::Sample,
 };
 use gpui_kit::base::Root;
+use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -28,6 +33,7 @@ use crate::{
     live::{points, stretches},
     settings::Home,
     space::{Space, Tape},
+    stage::Look,
 };
 
 /// The content of every Secret in the recorded answers, plain and in base64.
@@ -625,9 +631,15 @@ async fn every_page_fits_the_smallest_window(cx: &mut TestAppContext) {
         .unwrap();
     };
     let pages = [Page::Now, Page::Change, Page::Live];
-    for page in pages {
-        fits(cx, page);
-    }
+    let all = |cx: &mut TestAppContext| {
+        for look in Look::ALL {
+            workspace.update(cx, |workspace, cx| workspace.set_look(look, cx));
+            for page in pages {
+                fits(cx, page);
+            }
+        }
+    };
+    all(cx);
     // While a change is followed, with its command on the screen.
     workspace.update(cx, |workspace, cx| workspace.review(id, cx));
     cx.run_until_parked();
@@ -643,14 +655,175 @@ async fn every_page_fits_the_smallest_window(cx: &mut TestAppContext) {
         workspace.approve(id, cx);
     });
     with_space(&workspace, cx, |space| assert!(space.follow.is_some()));
-    for page in pages {
-        fits(cx, page);
-    }
+    all(cx);
     workspace.update(cx, |workspace, cx| workspace.open_exercise(cx));
     cx.run_until_parked();
-    for page in pages {
-        fits(cx, page);
+    all(cx);
+    let plan = plan(&desk);
+    workspace.update(cx, |workspace, cx| workspace.open_file(&plan, cx));
+    cx.run_until_parked();
+    all(cx);
+}
+
+/// A saved review of a Terraform plan.
+fn plan(desk: &Desk) -> PathBuf {
+    let plan = Plan::parse(include_str!("../../core/tests/terraform/plan.json")).unwrap();
+    let snapshot = tf::Snapshot {
+        schema: 1,
+        taken_at: plan.planned_at.unwrap(),
+        environment: "test".to_owned(),
+        title: "検証".to_owned(),
+        production: false,
+        settings: Terraform {
+            dir: "infra".into(),
+            plan: None,
+            log: None,
+        },
+        digest: InputDigest {
+            path: "tfplan".into(),
+            sha256: String::new(),
+        },
+        plan,
+        live: Fetched::Unavailable("検証".to_owned()),
+        is_latest: Fetched::Known(true),
+        is_fresh: true,
+    };
+    let path = desk.path("plan.json");
+    std::fs::write(&path, serde_json::to_string(&snapshot).unwrap()).unwrap();
+    path
+}
+
+#[gpui_kit::test]
+async fn the_chosen_picture_stays(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let size = size(px(1360.), px(3000.));
+    let (window, workspace) = desk.start(None, size, cx);
+    click(window, "welcome-exercise", cx);
+    cx.run_until_parked();
+    for (index, look) in Look::ALL.into_iter().enumerate() {
+        for page in [Page::Now, Page::Change, Page::Live] {
+            workspace.update(cx, |workspace, cx| workspace.turn_to(page, cx));
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.within("look").click(index, cx);
+            })
+            .unwrap();
+            workspace.read_with(cx, |workspace, _| assert_eq!(workspace.look(), look));
+            let is_drawn = shows(window, "stage", cx);
+            assert_eq!(is_drawn, look != Look::List, "{page:?} {look:?}");
+            // Whatever is drawn tells more when somebody clicks on it.
+            if is_drawn && page != Page::Now {
+                click(window, r#"Relay("moqt-relay-0")"#, cx);
+                assert!(shows(window, "panel", cx), "{page:?} {look:?}");
+                click(window, "close-panel", cx);
+                assert!(!shows(window, "panel", cx));
+            }
+        }
     }
+    workspace.update(cx, |workspace, cx| workspace.set_look(Look::Place, cx));
+    let (_, again) = desk.start(None, size, cx);
+    again.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.look(), Look::Place);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_moments_of_a_change_follow_each_other(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (window, workspace) = desk.start(None, size(px(1360.), px(3000.)), cx);
+    click(window, "welcome-exercise", cx);
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| workspace.turn_to(Page::Change, cx));
+    click(window, ("beat", 2usize), cx);
+    workspace.read_with(cx, |workspace, _| assert_eq!(workspace.beat, Some(2)));
+
+    click(window, "tour", cx);
+    let mut seen = Vec::new();
+    workspace.update(cx, |workspace, _| {
+        // From where somebody stopped, until there is no next one.
+        while let Some(since) = workspace.tour {
+            seen.push(workspace.beat.unwrap());
+            workspace.advance_tour();
+            assert_eq!(workspace.beat, seen.last().copied(), "too early");
+            workspace.tour = since.checked_sub(Duration::from_secs(5));
+            workspace.advance_tour();
+        }
+    });
+    assert_eq!(seen, [2, 3]);
+    // At the end it starts over.
+    click(window, "tour", cx);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.beat, Some(0));
+        assert!(workspace.tour.is_some());
+    });
+}
+
+#[gpui_kit::test]
+async fn the_slider_goes_to_any_moment(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (window, workspace) = desk.start(None, size(px(1360.), px(3000.)), cx);
+    click(window, "welcome-exercise", cx);
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| workspace.turn_to(Page::Live, cx));
+    let slider = workspace.read_with(cx, |workspace, _| workspace.slider.clone());
+    let last = with_space(&workspace, cx, |space| {
+        space.playback().unwrap().length() - 1
+    });
+    for at in [last, 3, 0] {
+        slider.update(cx, |_, cx| {
+            cx.emit(SliderEvent::Change((at as f32).into()));
+        });
+        shows(window, "stage", cx);
+        with_space(&workspace, cx, |space| {
+            assert_eq!(space.playback().unwrap().at, at);
+        });
+        slider.read_with(cx, |slider, _| {
+            assert_eq!(slider.value().end(), at as f32);
+            assert_eq!(slider.max_value(), last as f32);
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn the_pictures_stand_still_when_asked(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (window, _) = desk.open(cx);
+    assert!(!cx.update(|cx| cx.reduce_motion()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(app::ToggleMotion), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.reduce_motion()));
+    // Also after the next start.
+    cx.update(|cx| cx.set_reduce_motion(false));
+    desk.start(None, size(px(1360.), px(3000.)), cx);
+    assert!(cx.update(|cx| cx.reduce_motion()));
+}
+
+#[gpui_kit::test]
+async fn a_plan_is_a_picture_with_every_resource(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (window, workspace) = desk.start(None, size(px(1360.), px(3000.)), cx);
+    let plan = plan(&desk);
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_file(&plan, cx);
+        workspace.turn_to(Page::Change, cx);
+    });
+    cx.run_until_parked();
+    for address in [
+        "google_container_cluster.moq",
+        "google_container_node_pool.relay",
+        "google_sql_database_instance.app",
+    ] {
+        appears(window, ElementId::Name(address.into()), cx).await;
+    }
+    let pool = ElementId::Name("google_container_node_pool.relay".into());
+    assert!(!shows(window, "site-panel", cx));
+    click(window, pool.clone(), cx);
+    assert!(shows(window, "site-panel", cx));
+    click(window, pool, cx);
+    assert!(!shows(window, "site-panel", cx));
 }
 
 /// Nobody looked from second 10 to 20, and nobody could count from 24 to 28.

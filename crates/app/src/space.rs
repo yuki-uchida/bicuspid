@@ -2,6 +2,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,8 +17,10 @@ use cutover_core::{
     record::{Acknowledged, Record},
     recording::{self, Recorder, Recording},
     review::{Review, Tool},
+    scene::{Beat, When, story},
     tf::{
         self, Resource,
+        estate::{Site, estate},
         progress::{Outcome, Progress},
     },
     watch::{Gap, Watch},
@@ -51,6 +54,21 @@ impl<T> From<Result<T>> for Load<T> {
         match result {
             Ok(value) => Self::Ready(value),
             Err(error) => Self::Failed(format!("{error:#}")),
+        }
+    }
+}
+
+/// What Terraform manages, as a list and as a picture.
+pub struct Infra {
+    pub resources: Vec<Resource>,
+    pub sites: Vec<Site>,
+}
+
+impl Infra {
+    pub fn new(resources: Vec<Resource>) -> Self {
+        Self {
+            sites: estate(&resources, &[]),
+            resources,
         }
     }
 }
@@ -102,7 +120,7 @@ pub struct Space {
     pub read_at: Option<Instant>,
     pub draft: Draft,
     pub reviewed: Load<Box<Reviewed>>,
-    pub infra: Load<Vec<Resource>>,
+    pub infra: Load<Infra>,
     pub progress: Progress,
     pub checks: Load<Vec<Check>>,
     pub follow: Option<Follow>,
@@ -211,7 +229,11 @@ impl Saved {
 
 pub struct Reviewed {
     pub saved: Saved,
-    pub review: Review,
+    pub review: Arc<Review>,
+    /// The change moment by moment, unless it is about something else than relays.
+    pub beats: Vec<Beat>,
+    /// The same for the resources of a Terraform plan.
+    pub sites: Vec<Site>,
     /// The relays now and afterwards.
     pub maps: Option<(Option<Map>, Map)>,
     pub acknowledged: Acknowledged,
@@ -226,7 +248,12 @@ pub struct Reviewed {
 impl Reviewed {
     pub fn new(saved: Saved) -> Box<Self> {
         Box::new(Self {
-            review: saved.review(),
+            review: Arc::new(saved.review()),
+            beats: saved.release().map(story).unwrap_or_default(),
+            sites: match &saved {
+                Saved::Plan(snapshot) => estate(&snapshot.plan.resources, &snapshot.plan.changes),
+                Saved::Release(_) => Vec::new(),
+            },
             maps: saved
                 .release()
                 .map(|snapshot| (snapshot.live.known().map(Map::now), Map::planned(snapshot))),
@@ -237,6 +264,16 @@ impl Reviewed {
             stale: None,
             replaces: false,
         })
+    }
+}
+
+impl Reviewed {
+    /// What to look at first: the change itself.
+    pub fn first_beat(&self) -> usize {
+        self.beats
+            .iter()
+            .position(|beat| beat.when == When::Difference)
+            .unwrap_or(0)
     }
 }
 
@@ -316,7 +353,7 @@ impl Space {
                 );
                 space.production = snapshot.production;
                 space.detail = snapshot.title.clone();
-                space.infra = Load::Ready(snapshot.plan.resources.clone());
+                space.infra = Load::Ready(Infra::new(snapshot.plan.resources.clone()));
                 space.show(Reviewed::new(Saved::Plan(snapshot)));
                 return Ok(space);
             }
