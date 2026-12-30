@@ -1,3 +1,5 @@
+<img src="packaging/icon.svg" width="128" alt="">
+
 # Bicuspid
 
 Bicuspid（二尖弁）は、デプロイを理解しながら進めるためのデスクトップアプリです。「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の図で見せます。Kubernetes に Helm で入れたリリースと、Terraform で作った Google Cloud の構成を扱います。
@@ -87,6 +89,6 @@ scripts/package-macos.sh                  # dist/ に dmg を作る
 
 ## ライセンス
 
-[MIT](LICENSE-MIT) か [Apache-2.0](LICENSE-APACHE) の、どちらかを選んで使えます。アイコンは [Lucide](https://lucide.dev)（ISC と MIT）です。アプリに入っている部品のライセンスは、`Bicuspid.app/Contents/Resources/THIRD-PARTY-LICENSES.txt` にまとめています。
+[MIT](LICENSE-MIT) か [Apache-2.0](LICENSE-APACHE) の、どちらかを選んで使えます。画面の中のアイコンは [Lucide](https://lucide.dev)（ISC と MIT）です。アプリに入っている部品のライセンスは、`Bicuspid.app/Contents/Resources/THIRD-PARTY-LICENSES.txt` にまとめています。
 
 特に断りなく送られた変更は、同じ 2 つのライセンスで受け取ります。
