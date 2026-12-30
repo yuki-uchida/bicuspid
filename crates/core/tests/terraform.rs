@@ -24,19 +24,27 @@ fn plan() -> Value {
 
 /// Two relays on `relay-pool` and one VTS on `service-pool`.
 fn live() -> LiveState {
-    let pod = |name: &str, component: &str, node: &str| {
-        json!({"name": name, "component": component, "relay_group": null, "node": node, "ready": true, "terminating": false,
+    let pod = |name: &str, kind: &str, workload: &str, node: &str| {
+        json!({"name": name, "workload": {"kind": kind, "name": workload}, "node": node, "ready": true, "terminating": false,
                "image": "x:1", "restarts": 0, "problem": null, "uid": name, "finished": false})
     };
     let node = |name: &str, pool: &str| json!({"name": name, "pool": pool, "zone": null, "ready": true, "schedulable": true, "labels": {}});
-    let presence = |sessions: u64| json!({"client_sessions": sessions, "draining": false, "public_host": "x", "updated_at_ms": 0});
+    let apart = json!({"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [
+        {"topologyKey": "kubernetes.io/hostname", "labelSelector": {"matchLabels": {"app": "relay"}}}
+    ]}});
     serde_json::from_value(json!({
         "taken_at": "2026-12-30T00:00:00Z",
         "release": {"revision": 3, "status": "deployed"},
-        "objects": [{"kind": "Service", "metadata": {"name": "moqt-relay-0"}, "status": {"loadBalancer": {"ingress": [{"ip": "203.0.113.9"}]}}}],
-        "pods": [pod("moqt-relay-0", "relay", "n1"), pod("moqt-relay-1", "relay", "n2"), pod("moqt-vts-x", "vts", "n3")],
+        "objects": [
+            {"kind": "Service", "metadata": {"name": "relay"}, "spec": {"type": "LoadBalancer", "selector": {"app": "relay"}},
+             "status": {"loadBalancer": {"ingress": [{"ip": "203.0.113.9"}]}}},
+            {"kind": "StatefulSet", "metadata": {"name": "relay"}, "spec": {"replicas": 2, "template": {
+                "metadata": {"labels": {"app": "relay"}}, "spec": {"affinity": apart}}}},
+            {"kind": "Deployment", "metadata": {"name": "vts"}, "spec": {"replicas": 1, "template": {"metadata": {"labels": {"app": "vts"}}}}}
+        ],
+        "pods": [pod("relay-0", "StatefulSet", "relay", "n1"), pod("relay-1", "StatefulSet", "relay", "n2"), pod("vts-x", "Deployment", "vts", "n3")],
         "nodes": {"known": [node("n1", "relay-pool"), node("n2", "relay-pool"), node("n3", "service-pool")]},
-        "sessions": {"known": {"moqt-relay-0": presence(12), "moqt-relay-1": presence(30)}}
+        "load": {"name": "接続", "counts": {"known": {"relay-0": {"value": 12}, "relay-1": {"value": 30}}}}
     }))
     .unwrap()
 }
@@ -47,7 +55,7 @@ fn review_with(plan: &Value, live: Fetched<LiveState>) -> Review {
 
 fn snapshot(plan: Plan, live: Fetched<LiveState>) -> Snapshot {
     Snapshot {
-        schema: 1,
+        schema: 2,
         taken_at: plan.planned_at.unwrap() + jiff::SignedDuration::from_mins(5),
         environment: "test".into(),
         title: "検証".into(),
@@ -145,7 +153,7 @@ fn the_real_plan_is_explained_completely() {
         nodes
             .evidence
             .iter()
-            .any(|line| line.contains("moqt-relay-1（30 セッション）")),
+            .any(|line| line.contains("relay-1（30 接続）")),
         "{:#?}",
         nodes.evidence
     );
@@ -207,7 +215,7 @@ fn losing_the_pool_under_the_relays_is_stopped() {
         &review(&gone_first),
         "node-pool",
         Level::Stop,
-        "リレーが動いているノードプール",
+        "接続を受ける Pod が動いているノードプール",
     );
     assert_only(
         &review(&replace_relays(json!(["create", "delete"]))),
@@ -262,7 +270,12 @@ fn node_pool_updates() {
         json!({"autoscaling": [{"total_max_node_count": 1}]}),
     ] {
         let review = review(&sizes(lost));
-        assert_only(&review, "node-pool", Level::Stop, "リレーより少なく");
+        assert_only(
+            &review,
+            "node-pool",
+            Level::Stop,
+            "1 台だけ置かれる Pod より少なく",
+        );
         assert_eq!(review.changes[0].effect, Effect::Stopped);
     }
     let elsewhere = Fetched::Unavailable("つながりません".to_owned());
@@ -286,7 +299,7 @@ fn node_pool_updates() {
         &review(&unnamed),
         "node-pool",
         Level::Stop,
-        "リレーより少なく",
+        "1 台だけ置かれる Pod より少なく",
     );
     // Two zones with a node each are enough.
     let spread = json!({"node_count": 1, "node_locations": ["a", "b"]});
@@ -435,7 +448,7 @@ fn an_address_in_use_is_stopped() {
         &review(&release("203.0.113.9")),
         "address",
         Level::Stop,
-        "リレーが使っている",
+        "このリリースが使っている",
     );
     assert_only(
         &review(&release("203.0.113.10")),
@@ -936,12 +949,14 @@ fn a_taint_that_evicts_is_not_one_that_only_blocks() {
 
     // Relays that tolerate the taint stay.
     let mut state = live();
-    let tolerant = json!([{
-        "kind": "StatefulSet",
-        "metadata": {"name": "moqt-relay", "labels": {"app.kubernetes.io/name": "relay"}},
-        "spec": {"replicas": 2, "template": {"spec": {"tolerations": [{"key": "maintenance", "operator": "Exists"}]}}}
-    }]);
-    state.objects = serde_json::from_value(tolerant).unwrap();
+    let mut objects = json!(state.objects);
+    let mut relay = objects.as_array_mut().unwrap().iter_mut();
+    let relay = relay
+        .find(|object| object["kind"] == "StatefulSet")
+        .unwrap();
+    relay["spec"]["template"]["spec"]["tolerations"] =
+        json!([{"key": "maintenance", "operator": "Exists"}]);
+    state.objects = serde_json::from_value(objects).unwrap();
     assert_only(
         &review_with(&relays, Fetched::Known(state)),
         "node-pool",

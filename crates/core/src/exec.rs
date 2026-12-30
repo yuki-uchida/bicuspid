@@ -13,6 +13,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
+use crate::config::service_parts;
+
 const TIMEOUT: Duration = Duration::from_secs(45);
 const API_TIMEOUT: &str = "--request-timeout=20s";
 
@@ -40,6 +42,13 @@ pub enum Query<'a> {
         verb: &'a str,
         resource: &'a str,
     },
+    /// A GET that the API server passes on to Prometheus.
+    Prometheus {
+        /// `NAMESPACE/NAME:PORT`.
+        service: &'a str,
+        query: &'a str,
+    },
+    /// The sessions of the relays of moq-wasm.
     RelayRegistry {
         pod: &'a str,
     },
@@ -89,6 +98,7 @@ impl Query<'_> {
             | Self::SecretNames
             | Self::Nodes
             | Self::CanI { .. }
+            | Self::Prometheus { .. }
             | Self::RelayRegistry { .. } => "kubectl",
             Self::HelmVersion
             | Self::HelmStatus
@@ -105,7 +115,6 @@ impl Query<'_> {
         let mut add = |items: &[&dyn AsRef<OsStr>]| {
             arguments.extend(items.iter().map(|item| item.as_ref().to_owned()));
         };
-        let selector = format!("app.kubernetes.io/instance={}", target.release);
         match self {
             Self::KubectlVersion => add(&[&"version", &"--client", &"-o", &"json"]),
             Self::Server => add(&[
@@ -117,15 +126,14 @@ impl Query<'_> {
                 &"-o",
                 &"jsonpath={.clusters[0].cluster.server}",
             ]),
+            // Everything in the namespace: no label is sure to be on it all.
             Self::Workloads => add(&[
                 &"get",
-                &"statefulsets.apps,deployments.apps,services,persistentvolumeclaims",
+                &"deployments.apps,statefulsets.apps,daemonsets.apps,services,ingresses.networking.k8s.io",
                 &"--context",
                 &target.context,
                 &"--namespace",
                 &target.namespace,
-                &"--selector",
-                &selector,
                 &"-o",
                 &"json",
                 &API_TIMEOUT,
@@ -137,8 +145,6 @@ impl Query<'_> {
                 &target.context,
                 &"--namespace",
                 &target.namespace,
-                &"--selector",
-                &selector,
                 &"-o",
                 &"json",
                 &API_TIMEOUT,
@@ -176,6 +182,20 @@ impl Query<'_> {
                     &target.context,
                     &"--namespace",
                     &target.namespace,
+                    &API_TIMEOUT,
+                ]);
+            }
+            Self::Prometheus { service, query } => {
+                let (namespace, name, port) = service_parts(service).unwrap_or_default();
+                add(&[
+                    &"get",
+                    &"--raw",
+                    &format!(
+                        "/api/v1/namespaces/{namespace}/services/{name}:{port}/proxy/api/v1/query?query={}",
+                        percent_encode(query)
+                    ),
+                    &"--context",
+                    &target.context,
                     &API_TIMEOUT,
                 ]);
             }
@@ -223,7 +243,6 @@ impl Query<'_> {
                     &"--namespace",
                     &target.namespace,
                     &"--is-upgrade",
-                    &"--no-hooks",
                     &"--dry-run=server",
                 ]);
                 for file in *values {
@@ -250,6 +269,17 @@ impl Query<'_> {
         }
         arguments
     }
+}
+
+fn percent_encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// Where the programs are. An app started from the Dock gets a bare PATH, so
@@ -436,6 +466,10 @@ mod tests {
                 verb: "get",
                 resource: "pods",
             },
+            Query::Prometheus {
+                service: "monitoring/prometheus:80",
+                query: "sum by (pod) (x{a=\"b\"})",
+            },
             Query::RelayRegistry { pod: "redis-0" },
             Query::HelmVersion,
             Query::HelmStatus,
@@ -493,6 +527,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_query_cannot_leave_its_place_in_the_url() {
+        let query = Query::Prometheus {
+            service: "mon/prom:80",
+            query: "a{b=\"c\"} + d&e=/../f",
+        };
+        assert_eq!(
+            query.arguments(TARGET)[2],
+            "/api/v1/namespaces/mon/services/prom:80/proxy/api/v1/query?query=a%7Bb%3D%22c%22%7D%20%2B%20d%26e%3D%2F..%2Ff"
+        );
     }
 
     #[test]

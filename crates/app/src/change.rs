@@ -3,9 +3,9 @@
 use cutover_core::{
     assess::{Finding, Level},
     diff::Effect,
-    map::Map,
     record::open_point,
     review::{Review, Row},
+    scene::{Beat, When},
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
@@ -25,42 +25,42 @@ use gpui_kit::*;
 use crate::{
     app::{Page, Workspace},
     draw::{
-        action_color, card, chip, clock, field_rows, heading, level_color, level_icon, mono, muted,
-        pin, relay_map, show_path, verdict_look,
+        Tints, action_color, card, chip, clock, field_rows, heading, level_color, level_icon, mono,
+        muted, pin, release_list, show_path, verdict_look,
     },
     estate::{View, actions},
     space::{Kind, Load, Reviewed, Space},
 };
 
-/// The relays now and afterwards, as lists.
-pub fn before_and_after(maps: Option<&(Option<Map>, Map)>, cx: &App) -> AnyElement {
-    let Some((now, planned)) = maps else {
-        return div().into_any_element();
-    };
-    let side = |title: &'static str, body: AnyElement| {
+/// The release now and afterwards, as lists.
+pub fn before_and_after(beats: &[Beat], tints: &Tints, cx: &App) -> AnyElement {
+    let scene = |when: When| beats.iter().find(|beat| beat.when == when);
+    let (now, planned) = (scene(When::Now), scene(When::Difference));
+    // Bars of both lists share one scale.
+    let most = [now, planned]
+        .into_iter()
+        .flatten()
+        .map(|beat| beat.scene.map.most_load())
+        .max()
+        .unwrap_or(0);
+    let side = |title: &'static str, beat: Option<&Beat>| {
         v_flex()
             .flex_1()
             .min_w(px(420.))
             .gap_3()
             .child(muted(title, cx))
-            .child(body)
+            .child(match beat {
+                Some(beat) => release_list(&beat.scene, tints, most, cx),
+                None => muted("現在の状態を読めていません", cx),
+            })
     };
     h_flex()
         .w_full()
         .items_start()
         .flex_wrap()
         .gap_4()
-        .child(side(
-            "いま",
-            match now {
-                Some(now) => relay_map(now, None, cx).into_any_element(),
-                None => muted("現在の状態を読めていません", cx).into_any_element(),
-            },
-        ))
-        .child(side(
-            "適用すると",
-            relay_map(planned, now.as_ref(), cx).into_any_element(),
-        ))
+        .child(side("いま", now))
+        .child(side("適用すると", planned))
         .into_any_element()
 }
 
@@ -301,7 +301,7 @@ impl Workspace {
                 .title(stale)
             }))
             .child(banner)
-            .children(self.story(reviewed, cx))
+            .children(self.story(space, reviewed, cx))
             .when(!reviewed.sites.is_empty(), |page| {
                 page.child(
                     card(cx)

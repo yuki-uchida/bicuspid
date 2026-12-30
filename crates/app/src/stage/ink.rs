@@ -6,8 +6,6 @@ use std::f32::consts::{PI, TAU};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use crate::draw::hue;
-
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -123,7 +121,6 @@ pub struct Ink {
     pub info: Hsla,
     pub unknown: Hsla,
     pub is_dark: bool,
-    groups: [Hsla; 3],
 }
 
 impl Ink {
@@ -140,15 +137,6 @@ impl Ink {
             info: theme.info,
             unknown: theme.magenta,
             is_dark: theme.is_dark(),
-            groups: ["main", "next", ""].map(|group| hue(group, cx)),
-        }
-    }
-
-    pub fn group(&self, name: &str) -> Hsla {
-        match name {
-            "main" => self.groups[0],
-            "next" => self.groups[1],
-            _ => self.groups[2],
         }
     }
 

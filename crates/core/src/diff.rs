@@ -5,12 +5,14 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::object::{ManifestSet, ObjectId, component};
+use crate::{
+    object::{ManifestSet, ObjectId},
+    topology::WORKLOADS,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ObjectChange {
     pub id: ObjectId,
-    pub component: Option<String>,
     pub action: Action,
     pub effect: Effect,
     pub fields: Vec<FieldChange>,
@@ -86,7 +88,7 @@ fn object_change(
     before: Option<&Value>,
     after: Option<&Value>,
 ) -> Option<ObjectChange> {
-    let workload = matches!(id.kind.as_str(), "Deployment" | "StatefulSet" | "DaemonSet");
+    let workload = WORKLOADS.contains(&id.kind.as_str());
     let (action, effect, fields) = match (before, after) {
         (None, Some(_)) => (
             Action::Create,
@@ -118,7 +120,6 @@ fn object_change(
     };
     Some(ObjectChange {
         id: id.clone(),
-        component: after.or(before).and_then(component).map(str::to_owned),
         action,
         effect,
         fields,
@@ -229,6 +230,8 @@ fn is_known(kind: &str) -> bool {
     matches!(
         kind,
         "ConfigMap"
+            | "CronJob"
+            | "HorizontalPodAutoscaler"
             | "Ingress"
             | "PersistentVolumeClaim"
             | "PodDisruptionBudget"
@@ -266,6 +269,9 @@ pub(crate) fn is_explained(kind: &str, path: &str) -> bool {
         "Ingress" => &["metadata.labels", "spec"],
         // Pods read these when they start.
         "ConfigMap" | "Secret" => &["metadata", "data", "stringData"],
+        // Holds from the next time it is due.
+        "CronJob" => &["metadata", "spec"],
+        "HorizontalPodAutoscaler" => &["metadata", "spec"],
         // Holds only for what is created later.
         "ResourceQuota" => &["metadata", "spec.hard"],
         _ => &["metadata.labels"],
@@ -290,6 +296,7 @@ fn is_immutable(kind: &str, path: &str) -> bool {
         "PersistentVolumeClaim" => ["spec.accessModes", "spec.storageClassName", "spec.selector"]
             .iter()
             .any(|prefix| under(prefix)),
+        "Job" => under("spec.template") || under("spec.selector"),
         "RoleBinding" => under("roleRef"),
         _ => false,
     }
@@ -482,7 +489,7 @@ mod tests {
     fn the_chart_label_alone_is_no_change() {
         let chart = |version: &str| {
             set(&format!(
-                "kind: Service\nmetadata: {{name: s, labels: {{helm.sh/chart: moq-wasm-{version}}}}}\n"
+                "kind: Service\nmetadata: {{name: s, labels: {{helm.sh/chart: shop-{version}}}}}\n"
             ))
         };
         assert!(diff(&chart("0.1.0"), &chart("0.2.0")).is_empty());

@@ -34,20 +34,50 @@ pub struct Environment {
     #[serde(default)]
     pub values: Vec<PathBuf>,
     #[serde(default)]
-    pub sessions: SessionSource,
+    pub load: Option<LoadSource>,
     #[serde(default)]
     pub terraform: Option<Terraform>,
 }
 
-/// Where the number of client sessions comes from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SessionSource {
-    /// Not read.
-    #[default]
-    None,
+/// Where the number that says how much each Pod carries comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "source", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum LoadSource {
+    /// A query to Prometheus through the API server, which needs
+    /// `services/proxy`.
+    Prometheus {
+        /// What the number counts, such as 接続.
+        name: String,
+        /// `NAMESPACE/NAME:PORT`.
+        service: String,
+        /// Its result has one number for each label `pod`.
+        query: String,
+    },
+    /// The relays of moq-wasm write their sessions into Redis. Read with
     /// `redis-cli EVAL_RO` through `kubectl exec`, which needs `pods/exec`.
-    RedisExec,
+    MoqWasm,
+}
+
+impl LoadSource {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Prometheus { name, .. } => name,
+            Self::MoqWasm => "セッション",
+        }
+    }
+}
+
+/// `NAMESPACE/NAME:PORT` in its parts.
+pub(crate) fn service_parts(service: &str) -> Option<(&str, &str, &str)> {
+    let (namespace, rest) = service.split_once('/')?;
+    let (name, port) = rest.split_once(':')?;
+    let is_name = |part: &str| {
+        !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    [namespace, name, port]
+        .into_iter()
+        .all(is_name)
+        .then_some((namespace, name, port))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +157,12 @@ impl Config {
                     "{name}: {field} は - で始められません"
                 );
             }
+            if let Some(LoadSource::Prometheus { service, .. }) = &environment.load {
+                ensure!(
+                    service_parts(service).is_some(),
+                    "{name}: load の service は NAMESPACE/NAME:PORT の形で書きます（{service} でした）"
+                );
+            }
             let resolve = |path: &mut PathBuf| {
                 *path = without_dots(&base.join(&*path));
             };
@@ -177,9 +213,9 @@ schema = 1
 name = "staging"
 label = "ステージング"
 context = "gke_PROJECT_REGION_CLUSTER"   # kubectl config get-contexts の NAME
-namespace = "moqt"
-release = "moqt"
-chart = "../moq-wasm/deploy/helm/moq-wasm"
+namespace = "shop"
+release = "shop"
+chart = "charts/shop"
 values = ["values/staging.yaml"]         # helm upgrade に渡すものをすべて、同じ順に
 
 [[environment]]
@@ -188,11 +224,17 @@ label = "本番"
 production = true
 context = "gke_PROJECT_REGION_CLUSTER"
 # server = "https://203.0.113.1"         # 書くと、別のクラスタへの接続を拒否します
-namespace = "moqt"
-release = "moqt"
-chart = "../moq-wasm/deploy/helm/moq-wasm"
+namespace = "shop"
+release = "shop"
+chart = "charts/shop"
 values = ["values/production.yaml"]
-# sessions = "redis-exec"                # セッション数を Redis から読む（pods/exec 権限が必要）
+
+# Pod ごとの接続数を Prometheus から読むと、ライブで接続の移り変わりが見えます。
+# [environment.load]
+# source = "prometheus"
+# name = "接続"
+# service = "monitoring/prometheus-server:80"    # NAMESPACE/NAME:PORT
+# query = "sum by (pod) (http_open_connections)" # pod ごとに 1 つの数になる式
 
 # [environment.terraform]
 # dir = "../infra/production"
@@ -212,6 +254,28 @@ mod tests {
             [Path::new("/team/ops/values/production.yaml")]
         );
         assert!(config.environments[1].production);
+    }
+
+    #[test]
+    fn what_to_count_is_read_and_checked() {
+        let load = |lines: &str| {
+            let text = format!("{TEMPLATE}\n[environment.load]\n{lines}\n");
+            Config::parse(&text, Path::new("/")).map(|config| config.environments[1].load.clone())
+        };
+        let prometheus = |service: &str| {
+            load(&format!(
+                "source = \"prometheus\"\nname = \"接続\"\nservice = \"{service}\"\nquery = \"x\""
+            ))
+        };
+        assert_eq!(prometheus("mon/prom:80").unwrap().unwrap().name(), "接続");
+        assert!(prometheus("prom:80").is_err());
+        assert!(prometheus("mon/prom:80/../../secrets").is_err());
+        assert_eq!(
+            load("source = \"moq-wasm\"").unwrap(),
+            Some(LoadSource::MoqWasm)
+        );
+        assert!(load("source = \"guess\"").is_err());
+        assert!(load("").is_err());
     }
 
     #[test]
@@ -251,7 +315,7 @@ mod tests {
         for (from, to) in [
             ("schema = 1", "schema = 2"),
             ("name = \"staging\"", "name = \"production\""),
-            ("release = \"moqt\"", "release = \"--post-renderer=x\""),
+            ("release = \"shop\"", "release = \"--post-renderer=x\""),
             ("production = true", "prodution = true"),
         ] {
             assert!(

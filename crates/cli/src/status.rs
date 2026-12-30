@@ -1,11 +1,13 @@
 use std::{
+    collections::BTreeSet,
     io::{Result, Write},
     net::IpAddr,
 };
 
 use cutover_core::{
     live::LiveState,
-    map::{self, Map, State},
+    map::{Map, State},
+    object::ObjectId,
     watch::StepState,
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -35,6 +37,11 @@ fn list(addresses: &[IpAddr]) -> String {
         .join(", ")
 }
 
+fn names(ids: &BTreeSet<ObjectId>) -> String {
+    let names: Vec<&str> = ids.iter().map(|id| id.name.as_str()).collect();
+    names.join("・")
+}
+
 pub fn print(out: &mut impl Write, title: &str, live: &LiveState) -> Result<()> {
     let map = Map::now(live);
     writeln!(out, "{title} の現在（{}）", clock(live.taken_at))?;
@@ -44,71 +51,54 @@ pub fn print(out: &mut impl Write, title: &str, live: &LiveState) -> Result<()> 
         "  Helm: revision {}（{}）",
         live.release.revision, live.release.status
     )?;
-    match &map.shared {
-        Some(shared) => {
-            writeln!(
-                out,
-                "  共有アドレス {}{} → {}",
-                shared.service,
-                if shared.addresses.is_empty() {
-                    String::new()
-                } else {
-                    format!("（{}）", list(&shared.addresses))
-                },
-                shared.target.as_deref().unwrap_or("全グループ")
-            )?;
-        }
-        None => writeln!(out, "  共有アドレスなし（各リレーへ直接接続）")?,
+    for entry in &map.entries {
+        let addresses = match entry.addresses.as_slice() {
+            [] => String::new(),
+            addresses => format!("（{}）", list(addresses)),
+        };
+        let targets = match entry.targets.len() {
+            0 => "動いている先がありません".to_owned(),
+            _ => names(&entry.targets),
+        };
+        writeln!(out, "  入口 {}{addresses} → {targets}", entry.id.name)?;
     }
     for group in &map.groups {
         writeln!(
             out,
             "\n  {}（{}） {} × {} 台",
-            group.name,
+            group.name(),
             group.role.label(),
             group.tag,
-            group.relays.len()
+            group.pods.len()
         )?;
-        for relay in &group.relays {
-            let state = match (&relay.problem, relay.state) {
+        for pod in &group.pods {
+            let state = match (&pod.problem, pod.state) {
                 (Some(problem), State::Problem) => problem,
                 (_, state) => state.label(),
             };
-            let sessions = relay.sessions.map_or_else(
-                || "セッション数不明".to_owned(),
-                |count| format!("{count} セッション"),
-            );
-            let node = relay.node.as_deref().unwrap_or("ノード未定");
-            let addresses = match &relay.addresses {
+            let old = if pod.is_old { "（前の版）" } else { "" };
+            let load = match (&map.measure, pod.load) {
+                (Some(measure), Some(count)) if group.is_measured => {
+                    format!("  {count} {measure}")
+                }
+                (Some(measure), None) if group.is_measured => format!("  {measure}の数は不明"),
+                _ => String::new(),
+            };
+            let node = pod.node.as_deref().unwrap_or("ノード未定");
+            let addresses = match &pod.addresses {
                 Some(addresses) if addresses.is_empty() => "  外部 IP はまだありません".to_owned(),
                 Some(addresses) => format!("  外部 IP {}", list(addresses)),
                 None => String::new(),
             };
             writeln!(
                 out,
-                "    {}  {state}  {sessions}  {}  {node}{addresses}",
-                relay.name, relay.tag
+                "    {}  {state}{old}{load}  {}  {node}{addresses}",
+                pod.name, pod.tag
             )?;
         }
     }
-    let services = map::services(live);
-    if !services.is_empty() {
-        writeln!(out, "\n  ほかのサービス")?;
-        for service in services {
-            let problem = service
-                .problem
-                .map_or_else(String::new, |problem| format!("  {problem}"));
-            writeln!(
-                out,
-                "    {}  {} / {} 台が Ready  {}{problem}",
-                service.name, service.ready, service.wanted, service.tag
-            )?;
-        }
-    }
-    for reason in [live.nodes.reason(), live.sessions.reason()]
-        .into_iter()
-        .flatten()
-    {
+    let counts = live.load.as_ref().and_then(|load| load.counts.reason());
+    for reason in live.nodes.reason().into_iter().chain(counts) {
         writeln!(out, "\n  読めなかったもの: {reason}")?;
     }
     Ok(())

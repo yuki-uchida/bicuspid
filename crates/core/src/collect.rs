@@ -11,19 +11,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    assess::{Assessment, Input, assess, named_in_goaway, needed_secrets},
-    config::{Environment, SessionSource, Terraform},
+    assess::{Assessment, Input, assess, hosts_to_probe, needed_secrets},
+    config::{Environment, LoadSource, Terraform},
     exec::{Query, Target, Tools},
-    live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release, parse_presence},
+    live::{
+        Count, Endpoint, Fetched, LiveState, Load, Node, Pod, Release, parse_prometheus,
+        parse_registry,
+    },
     object::ManifestSet,
-    phase::Phase,
     probe,
-    relay::Topology,
     review::{self, Review, Row, Tool},
     tf::{
         self,
         release::{self, ReleaseInputs},
     },
+    topology::Topology,
 };
 
 /// What changes the release.
@@ -83,6 +85,9 @@ pub struct Snapshot {
     pub digests: Vec<InputDigest>,
     pub before: ManifestSet,
     pub after: ManifestSet,
+    /// What Helm runs around the change.
+    #[serde(default)]
+    pub hooks: ManifestSet,
     pub live: Fetched<LiveState>,
     pub endpoints: BTreeMap<String, Fetched<Endpoint>>,
     #[serde(default = "no_secret_names")]
@@ -118,7 +123,7 @@ pub struct InputDigest {
     pub sha256: String,
 }
 
-const SNAPSHOT_SCHEMA: u32 = 1;
+const SNAPSHOT_SCHEMA: u32 = 2;
 
 impl Snapshot {
     pub fn assess(&self) -> Assessment {
@@ -127,6 +132,7 @@ impl Snapshot {
             after: &self.after,
             live: &self.live,
             endpoints: &self.endpoints,
+            hooks: &self.hooks,
             secrets: &self.secrets,
             plan_is_latest: match (&self.change, &self.plan_is_latest) {
                 (Change::Upgrade { .. }, _) => None,
@@ -255,7 +261,7 @@ impl Snapshot {
             way_back: assessment.phase.way_back(),
             findings: assessment.findings,
             passed: assessment.passed,
-            relays: assessment.relays,
+            pods: assessment.pods,
             changes: assessment.changes.into_iter().map(Row::from).collect(),
             inputs: self.digests.clone(),
             command: self.command(),
@@ -471,15 +477,18 @@ impl Reader<'_> {
                 .and_then(|text| ManifestSet::parse_kubectl(&text));
             (join(release), join(objects), pods, join(nodes))
         });
-        let pods = Pod::all(&pods?);
-        let sessions = Fetched::from_result(self.sessions(&pods));
+        let pods = pods?;
+        let objects = objects?.of_release(&self.environment.release);
         Ok(LiveState {
             taken_at,
             release: release?,
-            objects: objects?,
-            pods,
+            pods: Pod::of(&objects, &pods),
+            objects,
             nodes: Fetched::from_result(nodes),
-            sessions,
+            load: self.environment.load.as_ref().map(|source| Load {
+                name: source.name().to_owned(),
+                counts: Fetched::from_result(self.counts(source, &pods)),
+            }),
         })
     }
 
@@ -493,17 +502,22 @@ impl Reader<'_> {
         }
     }
 
-    fn sessions(&self, pods: &[Pod]) -> Result<BTreeMap<String, RelayPresence>> {
-        if self.environment.sessions == SessionSource::None {
-            bail!("設定でセッション数の取得を有効にしていません（sessions = \"redis-exec\"）");
+    fn counts(&self, source: &LoadSource, pods: &ManifestSet) -> Result<BTreeMap<String, Count>> {
+        match source {
+            LoadSource::Prometheus { service, query, .. } => {
+                parse_prometheus(&self.ask(&Query::Prometheus { service, query })?)
+            }
+            LoadSource::MoqWasm => {
+                let redis = pods.of_kind("Pod").find(|(name, pod)| {
+                    pod["metadata"]["labels"]["app.kubernetes.io/name"] == "redis"
+                        && Pod::parse(name, pod).serves()
+                });
+                let Some((pod, _)) = redis else {
+                    bail!("Redis の Pod が動いていません（リレー 1 台の構成では使われません）");
+                };
+                parse_registry(&self.ask(&Query::RelayRegistry { pod })?)
+            }
         }
-        let redis = pods
-            .iter()
-            .find(|pod| pod.component.as_deref() == Some("redis") && pod.ready && !pod.terminating);
-        let Some(redis) = redis else {
-            bail!("Redis の Pod が動いていません（リレー 1 台の構成では使われません）");
-        };
-        parse_presence(&self.ask(&Query::RelayRegistry { pod: &redis.name })?)
     }
 
     /// The digests are taken first, so that an edit in between shows.
@@ -563,7 +577,7 @@ impl Reader<'_> {
                         set: &rendering.set,
                     })
                     .context("この values でチャートを展開できません")?;
-                ManifestSet::parse_yaml(&text)
+                ManifestSet::parse_rendered(&text)
             });
             let before = if live.release.revision == 0 {
                 Ok(ManifestSet::default())
@@ -573,7 +587,7 @@ impl Reader<'_> {
             };
             (before, join(after))
         });
-        let (before, after) = (before?, after?);
+        let (before, (after, hooks)) = (before?, after?);
         let needed = needed_secrets(&after);
         let secrets = if needed.is_empty() {
             Ok(BTreeSet::new())
@@ -587,14 +601,10 @@ impl Reader<'_> {
                     .collect()
             })
         };
-        let (old, new) = (
-            Topology::from_manifests(&before),
-            Topology::from_manifests(&after),
+        let hosts = hosts_to_probe(
+            &Topology::new(&before, Some(&live)),
+            &Topology::new(&after, Some(&live)),
         );
-        let hosts = named_in_goaway(&old, &new, &Phase::classify(&old, &new))
-            .into_iter()
-            .flat_map(|group| group.public_hosts())
-            .collect();
         Ok(Snapshot {
             schema: SNAPSHOT_SCHEMA,
             taken_at: Timestamp::now(),
@@ -622,6 +632,7 @@ impl Reader<'_> {
             digests: rendering.inputs,
             before,
             after,
+            hooks,
             live: Fetched::Known(live),
             endpoints: probe::probe_all(hosts),
             secrets: Fetched::from_result(secrets),

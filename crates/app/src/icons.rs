@@ -29,6 +29,7 @@ icon_assets!(
         Clapperboard,
         Cloud,
         CloudCog,
+        Container,
         Cuboid,
         Database,
         GitBranch,
@@ -39,6 +40,7 @@ icon_assets!(
         List,
         LoaderCircle,
         LockKeyhole,
+        LogIn,
         LogOut,
         MapPin,
         MapPinned,
@@ -49,9 +51,8 @@ icon_assets!(
         Package,
         Pause,
         Play,
+        Power,
         PowerOff,
-        RadioReceiver,
-        RadioTower,
         RefreshCw,
         Rocket,
         RotateCw,
@@ -92,16 +93,18 @@ impl AssetSource for Icons {
 /// What a workload does, as far as its name says.
 pub fn part(name: &str) -> IconName {
     let is = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    if is(&["redis", "db", "sql", "store", "qdrant"]) {
+    if is(&["redis", "cache", "db", "sql", "store", "mongo", "qdrant"]) {
         IconName::Database
-    } else if is(&["vts", "auth", "token"]) {
+    } else if is(&["auth", "token", "vault"]) {
         IconName::ShieldCheck
     } else if is(&["bot", "agent"]) {
         IconName::Bot
-    } else if is(&["record", "composite"]) {
+    } else if is(&["record", "video", "media"]) {
         IconName::Clapperboard
-    } else if is(&["ingest", "gateway"]) {
-        IconName::RadioReceiver
+    } else if is(&["gateway", "proxy", "nginx", "envoy"]) {
+        IconName::Router
+    } else if is(&["web", "front"]) {
+        IconName::Monitor
     } else {
         IconName::Box
     }
@@ -110,10 +113,9 @@ pub fn part(name: &str) -> IconName {
 pub fn key(key: &Key) -> IconName {
     match key {
         Key::Clients => IconName::Users,
-        Key::Address => IconName::Globe,
-        Key::Group(_) => IconName::Layers,
-        Key::Relay(_) => IconName::RadioTower,
-        Key::Part(name) => part(name),
+        Key::Entry(_) => IconName::Globe,
+        Key::Group(id) => part(&id.name),
+        Key::Pod(_) => IconName::Container,
         Key::Node(_) => IconName::Server,
         Key::Zone(_) => IconName::MapPin,
     }
@@ -123,7 +125,7 @@ pub fn mark(mark: Mark) -> IconName {
     match mark {
         Mark::Adds => IconName::Plus,
         Mark::Removes => IconName::Minus,
-        Mark::Restarts => IconName::RotateCw,
+        Mark::Replaces => IconName::RotateCw,
         Mark::Redirects => IconName::ArrowRightLeft,
         Mark::Changes => IconName::Settings2,
         Mark::Unexplained => IconName::CircleQuestionMark,
@@ -134,8 +136,10 @@ pub fn state(state: State) -> IconName {
     match state {
         State::Ready | State::Planned(Fate::Keeps) => IconName::CircleCheck,
         State::Planned(Fate::Starts) => IconName::CirclePlus,
-        State::Planned(Fate::Drains) => IconName::LogOut,
-        State::Planned(Fate::Restarts) => IconName::RotateCw,
+        State::Planned(Fate::Stops) => IconName::LogOut,
+        State::Planned(Fate::Replaced) => IconName::RotateCw,
+        // Which one it hits is open.
+        State::Planned(Fate::MayStop) => IconName::CircleQuestionMark,
         State::Starting => IconName::LoaderCircle,
         State::Draining => IconName::LogOut,
         State::Problem => IconName::OctagonAlert,
@@ -147,7 +151,7 @@ pub fn step(kind: StepKind) -> IconName {
     match kind {
         StepKind::Apply => IconName::Rocket,
         StepKind::Stranger => IconName::UserRoundX,
-        StepKind::Start => IconName::RadioTower,
+        StepKind::Start => IconName::Power,
         StepKind::Leave => IconName::ArrowRightLeft,
         StepKind::Stop => IconName::PowerOff,
         StepKind::Arrive => IconName::Users,

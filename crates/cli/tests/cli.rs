@@ -35,7 +35,8 @@ impl Team {
             format!(
                 "schema = 1\n[[environment]]\nname = \"production\"\nlabel = \"東京本番\"\n\
                  production = true\ncontext = \"gke\"\nnamespace = \"moqt\"\nrelease = \"moqt\"\n\
-                 chart = \"chart\"\nvalues = [\"next.yaml\"]\nsessions = \"redis-exec\"\n{more}"
+                 chart = \"chart\"\nvalues = [\"next.yaml\"]\n{more}\
+                 [environment.load]\nsource = \"moq-wasm\"\n"
             ),
         )
         .unwrap();
@@ -88,7 +89,13 @@ fn status_shows_who_serves_whom() {
     expect(
         &Team::new().run(&["status"]),
         0,
-        &["東京本番", "main", "現用", "next", "待機", "11 セッション"],
+        &[
+            "東京本番",
+            "入口 moqt-relay → moqt-relay",
+            "moqt-relay（接続を受ける）",
+            "moqt-relay-next（待機）",
+            "11 セッション",
+        ],
     );
 }
 
@@ -100,7 +107,11 @@ fn check_tells_ci_what_a_person_has_to_look_at() {
     expect(
         &output,
         3,
-        &["手順 2/2  main から next へ切り替え", "未確認", "戻すとき"],
+        &[
+            "moqt-relay から moqt-relay-next へ切り替え",
+            "未確認",
+            "戻すとき",
+        ],
     );
     // Only a person who has accepted the open points gets the command.
     assert!(!text(&output).contains("--kube-context"));
@@ -116,7 +127,7 @@ fn check_tells_ci_what_a_person_has_to_look_at() {
         expect(
             &team.run_with(&nothing, &arguments),
             3,
-            &["main から next へ切り替え"],
+            &["moqt-relay から moqt-relay-next へ切り替え"],
         );
     }
 }
@@ -128,7 +139,7 @@ fn check_without_a_change_is_fine() {
         0,
         &[
             "変更はありません",
-            "リレーは変わらない",
+            "動いている Pod は変わらない",
             "適用するものはありません",
         ],
     );

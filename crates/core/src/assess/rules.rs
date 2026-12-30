@@ -1,26 +1,23 @@
-//! The checks. Each one is a function in `RULES` and rests on something the
-//! moq-wasm chart, its README or Kubernetes defines.
+//! The checks that hold for any chart. Each one is a function in `RULES` and
+//! rests on something Kubernetes or Helm defines.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{Input, Level, Report};
+use super::{Input, Level, Report, moq_wasm};
 use crate::{
     diff::{
         Action, Effect, FieldChange, LOAD_BALANCER_KINDS, ObjectChange, SOURCE_RANGES, is_explained,
     },
-    live::{Fetched, LiveState, Node, Resources},
+    live::{Fetched, LiveState, Node, Pod, Resources, in_short},
     object::{ManifestSet, ObjectId},
-    phase::Phase,
-    relay::{RelayGroup, Topology, host_of, image_tag, node_selector, requests},
+    phase::{Phase, is_replaced, list},
+    topology::{Labels, Rollout, Topology, Workload, image_tag},
 };
 
-const README_UPDATE: &str = "moq-wasm chart README「Updating the relays without downtime」";
-const README_RELAYS: &str = "moq-wasm chart README「Relays」";
-const README_INSTALL: &str = "moq-wasm chart README「Install」";
-const RELAY_SHUTDOWN: &str = "docs/architecture/relay/architecture.md「Shutdown (Drain & GOAWAY)」";
 const KUBERNETES: &str = "Kubernetes API の仕様";
+const DEPLOYMENTS: &str = "Kubernetes ドキュメント「Deployments」";
 
 pub(super) struct Context<'a> {
     pub input: &'a Input<'a>,
@@ -30,88 +27,108 @@ pub(super) struct Context<'a> {
     pub phase: &'a Phase,
 }
 
-type Rule = fn(&Context, &mut Report);
+pub(super) type Rule = fn(&Context, &mut Report);
 
 const RULES: &[(&str, Rule)] = &[
     ("live", live_is_readable),
     ("stale-plan", stale_plan),
     ("release-status", release_status),
     ("drift", drift),
+    ("health", health),
     ("rejected-update", rejected_update),
     ("data-loss", data_loss),
-    ("shared-address", shared_address),
+    ("entry", entry),
     ("addresses", addresses),
-    ("standby-gets-clients", standby_gets_clients),
+    ("early-connections", early_connections),
     ("target-ready", target_ready),
-    ("public-host", public_host),
-    ("endpoint", endpoint),
-    ("certificate", certificate),
-    ("relay-url", relay_url),
-    ("redis", redis),
-    ("production-restart", production_restart),
-    ("affinity", affinity),
+    ("replace", replace),
+    ("stop", stop),
+    ("readiness", readiness),
+    ("stale-settings", stale_settings),
     ("nodes", nodes),
     ("new-demands", new_demands),
     ("placement", placement),
     ("capacity", capacity),
-    ("stop-time", stop_time),
+    ("autoscaler", autoscaler),
     ("image", image),
     ("image-name", image_name),
-    ("sessions", sessions),
-    ("services", services),
+    ("load", load),
+    ("hooks", hooks),
     ("missing-secrets", missing_secrets),
     ("unexplained", unexplained),
 ];
 
 pub(super) fn run(context: &Context) -> Report {
     let mut report = Report::default();
-    for (name, rule) in RULES {
+    for (name, rule) in RULES.iter().chain(moq_wasm::rules(context)) {
         report.run(name, |report| rule(context, report));
     }
     report
 }
 
 impl Context<'_> {
-    fn live(&self) -> Option<&LiveState> {
+    pub fn live(&self) -> Option<&LiveState> {
         self.input.live.known()
     }
 
-    /// The groups clients are sent to when relays stop.
-    fn targets(&self) -> Vec<&RelayGroup> {
+    /// The workloads an address turns to.
+    pub fn targets(&self) -> Vec<&Workload> {
         match self.phase {
-            Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => to
+            Phase::Cutover { to, .. } | Phase::Switch { to, .. } => to
                 .iter()
-                .filter_map(|name| self.after.groups.get(name))
+                .filter_map(|id| self.after.workloads.get(id))
                 .collect(),
             _ => Vec::new(),
         }
     }
 
-    /// The nodes the relays of a group run on now.
-    fn nodes_of(&self, group: &str) -> BTreeSet<&str> {
-        self.live()
-            .into_iter()
-            .flat_map(|live| &live.pods)
-            .filter(|pod| pod.relay_group.as_deref() == Some(group) && !pod.finished)
-            .filter_map(|pod| pod.node.as_deref())
-            .collect()
-    }
-
-    /// Groups that run before and after.
-    fn kept(&self) -> impl Iterator<Item = (&RelayGroup, &RelayGroup)> {
+    /// Workloads that run before and after.
+    pub fn kept(&self) -> impl Iterator<Item = (&Workload, &Workload)> {
         self.before
             .running()
-            .filter_map(|old| Some((old, self.after.groups.get(&old.name)?)))
+            .filter_map(|old| Some((old, self.after.workloads.get(&old.id)?)))
             .filter(|(_, new)| new.replicas > 0)
+    }
+
+    /// Those of them that get new Pods.
+    pub fn replaced(&self) -> impl Iterator<Item = (&Workload, &Workload)> {
+        self.kept().filter(|(old, new)| is_replaced(old, new))
+    }
+
+    fn started(&self) -> impl Iterator<Item = &Workload> {
+        self.after.running().filter(|new| {
+            self.before
+                .workloads
+                .get(&new.id)
+                .is_none_or(|old| old.replicas == 0)
+        })
+    }
+
+    /// The running workloads whose settings name `id`.
+    fn callers(&self, id: &ObjectId) -> BTreeSet<&str> {
+        self.before
+            .calls
+            .iter()
+            .filter(|(from, service)| {
+                from != id
+                    && self
+                        .before
+                        .services
+                        .get(service)
+                        .is_some_and(|service| service.targets.contains(id))
+                    && self
+                        .after
+                        .workloads
+                        .get(from)
+                        .is_some_and(|caller| caller.replicas > 0)
+            })
+            .map(|(from, _)| from.name.as_str())
+            .collect()
     }
 }
 
-fn join<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn join<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     names.into_iter().collect::<Vec<_>>().join("・")
-}
-
-fn target_name(group: Option<&str>) -> &str {
-    group.unwrap_or("全グループ")
 }
 
 fn live_is_readable(context: &Context, report: &mut Report) {
@@ -122,7 +139,7 @@ fn live_is_readable(context: &Context, report: &mut Report) {
                 .add(
                     Level::Unknown,
                     "クラスタの現状を読めていません",
-                    "リレーの Ready、セッション数、ノードの空きを確かめていません。",
+                    "Pod が動いているか、ノードに空きがあるかを確かめていません。",
                     "クラスタに接続して確認し直します。つながらない場合は cutover doctor で原因を調べます。",
                 )
                 .because([reason.clone()]);
@@ -165,9 +182,28 @@ fn release_status(context: &Context, report: &mut Report) {
     }
 }
 
+/// The workloads whose number of Pods an autoscaler decides, with its limits.
+pub(crate) fn autoscaled(objects: &ManifestSet) -> BTreeMap<ObjectId, (u64, u64)> {
+    objects
+        .of_kind("HorizontalPodAutoscaler")
+        .filter_map(|(_, scaler)| {
+            let spec = &scaler["spec"];
+            let target = &spec["scaleTargetRef"];
+            Some((
+                ObjectId::new(target["kind"].as_str()?, target["name"].as_str()?),
+                (
+                    spec["minReplicas"].as_u64().unwrap_or(1),
+                    spec["maxReplicas"].as_u64()?,
+                ),
+            ))
+        })
+        .collect()
+}
+
 /// Someone changed the cluster without Helm, and the upgrade may undo it.
 fn drift(context: &Context, report: &mut Report) {
     let Some(live) = context.live() else { return };
+    let scaled = autoscaled(context.input.before);
     let mut differences = Vec::new();
     for (id, recorded) in context.input.before.iter() {
         let pointers: &[(&str, &str)] = match id.kind.as_str() {
@@ -175,8 +211,9 @@ fn drift(context: &Context, report: &mut Report) {
                 ("台数", "/spec/replicas"),
                 ("イメージ", "/spec/template/spec/containers/0/image"),
             ],
+            "DaemonSet" => &[("イメージ", "/spec/template/spec/containers/0/image")],
             "Service" => &[
-                ("宛先のグループ", "/spec/selector/moq-wasm.io~1relay-group"),
+                ("行き先", "/spec/selector"),
                 ("sessionAffinity", "/spec/sessionAffinity"),
             ],
             _ => continue,
@@ -189,7 +226,8 @@ fn drift(context: &Context, report: &mut Report) {
             let (old, new) = (recorded.pointer(pointer), actual.pointer(pointer));
             // The API server fills in what the chart leaves out.
             let defaulted = old.is_none() && matches!(new.and_then(Value::as_str), Some("None"));
-            if old != new && !defaulted && !(old.is_none() && *label == "台数") {
+            let counted = *label == "台数" && (old.is_none() || scaled.contains_key(id));
+            if old != new && !defaulted && !counted {
                 differences.push(format!(
                     "{id} の{label}: Helm の記録 {} / 実際 {}",
                     show(old),
@@ -199,7 +237,7 @@ fn drift(context: &Context, report: &mut Report) {
         }
     }
     if differences.is_empty() {
-        report.pass("台数、イメージ、Service の宛先は Helm の記録どおり");
+        report.pass("台数、イメージ、Service の行き先は Helm の記録どおり");
         return;
     }
     report
@@ -216,8 +254,54 @@ fn show(value: Option<&Value>) -> String {
     match value {
         None => "なし".to_owned(),
         Some(Value::String(text)) => text.clone(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(key, value)| format!("{key}={}", show(Some(value))))
+            .collect::<Vec<_>>()
+            .join(","),
         Some(other) => other.to_string(),
     }
+}
+
+/// What is broken before the change starts looks like its fault afterwards.
+fn health(context: &Context, report: &mut Report) {
+    let Some(live) = context.live() else { return };
+    let mut wrong = Vec::new();
+    for workload in context.before.running() {
+        let pods: Vec<&Pod> = live
+            .pods_of(&workload.id)
+            .filter(|pod| !pod.terminating)
+            .collect();
+        let ready = pods.iter().filter(|pod| pod.ready).count();
+        let wanted = workload.replicas as usize;
+        if ready < wanted {
+            let reason = pods
+                .iter()
+                .find_map(|pod| Some(format!("（{}）", in_short(pod.problem.as_ref()?))));
+            wrong.push(format!(
+                "{}: {wanted} 台のうち {ready} 台が Ready{}",
+                workload.name(),
+                reason.unwrap_or_default()
+            ));
+        } else if pods.iter().any(|pod| pod.is_current == Some(false)) {
+            wrong.push(format!(
+                "{}: 前の変更での入れ替えが終わっていない",
+                workload.name()
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        report.pass("いま動いているはずの Pod は、すべて Ready");
+        return;
+    }
+    report
+        .add(
+            Level::Caution,
+            "変更の前から、そろっていない Pod があります",
+            "このまま適用すると、この変更で起きたことと見分けがつかなくなります。",
+            "先に原因を調べて直すか、この変更で直るものだと確かめてから適用します。",
+        )
+        .because(wrong);
 }
 
 fn rejected_update(context: &Context, report: &mut Report) {
@@ -242,7 +326,7 @@ fn rejected_update(context: &Context, report: &mut Report) {
             Level::Stop,
             "Kubernetes が受け付けない変更があります",
             "helm upgrade が途中で失敗し、一部だけ適用された状態になることがあります。",
-            "その項目を元に戻すか、別の名前で作り直す手順を用意します。",
+            "その項目を元に戻すか、別の名前で作ってから切り替えます。",
         )
         .because(rejected)
         .documented_in(KUBERNETES);
@@ -270,145 +354,150 @@ fn data_loss(context: &Context, report: &mut Report) {
         .documented_in(KUBERNETES);
 }
 
-fn shared_address(context: &Context, report: &mut Report) {
-    let target = |topology: &Topology| {
-        format!(
-            "relay.service.shared.group: {}",
-            topology
-                .shared
-                .as_ref()
-                .map_or("共有アドレスなし", |shared| target_name(
-                    shared.group.as_deref()
-                ))
-        )
+/// Where the addresses lead afterwards.
+fn entry(context: &Context, report: &mut Report) {
+    let show = |ids: &BTreeSet<&ObjectId>| match list(ids.iter().copied()) {
+        none if none.is_empty() => "なし".to_owned(),
+        names => names,
     };
-    let evidence = [
-        format!("変更前 {}", target(context.before)),
-        format!("変更後 {}", target(context.after)),
-    ];
+    let after = context.after.doors();
+    let entries: BTreeSet<&ObjectId> = context
+        .before
+        .entries
+        .iter()
+        .flat_map(|entry| std::iter::once(&entry.id).chain(context.before.behind(entry)))
+        .collect();
+    let (mut cut, mut lost, mut moved) = (Vec::new(), Vec::new(), Vec::new());
+    for (door, old) in context.before.doors() {
+        let Some(new) = after.get(&door) else {
+            continue;
+        };
+        let line = format!("{door}: {} → {}", show(&old), show(new));
+        if old.is_empty() || old == *new {
+            continue;
+        }
+        if !new.is_empty() {
+            moved.push(line);
+        } else if entries.contains(&door) || old.iter().any(|id| entries.contains(id)) {
+            cut.push(line);
+        } else {
+            lost.push(line);
+        }
+    }
+    if !cut.is_empty() || matches!(context.phase, Phase::Outage { .. }) {
+        report
+            .add(
+                Level::Stop,
+                "入口の先に、動く Pod がなくなります",
+                "新しい接続はすべて失敗します。",
+                "入口の行き先を動いているものに向けるか、止めるものの台数を戻します。",
+            )
+            .because(cut)
+            .documented_in(KUBERNETES);
+    } else if !context.after.serving().is_empty() {
+        report.pass("外からの接続を受ける Pod がある");
+    }
+    if !lost.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "内側の呼び出し先に、動く Pod がなくなります",
+                "この Service を呼び出しているものは、つながらなくなります。",
+                "呼び出しているものがないことを確かめます。",
+            )
+            .because(lost)
+            .documented_in(KUBERNETES);
+    }
     match context.phase {
-        Phase::SwitchOnly { from, .. } => report
-            .add(
-                Level::Stop,
-                "共有アドレスだけが切り替わり、旧リレーが動き続けます",
-                "旧リレーは GOAWAY を送りません。共有アドレスで接続中のクライアントは通信が切れ、アイドルタイムアウト（最大 30 秒）まで再接続しません。",
-                format!("同じ適用で、旧グループ（{}）の replicas も 0 にします。", from.join("・")),
-            )
-            .because(evidence)
-            .documented_in(README_UPDATE),
-        Phase::Outage { from } => report
-            .add(
-                Level::Stop,
-                "共有アドレスの先に動くリレーがなくなります",
-                "新しいクライアントは接続できず、GOAWAY を受けたクライアントにも移る先がありません。",
-                "relay.service.shared.group を、動いているグループに向けます。",
-            )
-            .because(evidence)
-            .because([format!("止まるグループ: {}", from.join("・"))])
-            .documented_in(README_UPDATE),
-        Phase::Cutover { .. } => {
-            report.pass("共有アドレスの切り替えと旧リレーの停止が同じ適用に入っている");
-            if context.after.shared.is_none() {
+        Phase::Cutover { from, .. } => {
+            let hands_over = from.iter().all(|id| {
+                let workload = context.before.workloads.get(id);
+                workload.is_some_and(moq_wasm::hands_over)
+            });
+            if hands_over {
+                report.pass("入口の切り替えと前の側の停止が、同じ適用に入っている");
+            } else {
                 report
                     .add(
-                        Level::Unknown,
-                        "新しいクライアントの接続先を確認できません",
-                        "共有アドレスがないため、クライアントは各リレーの名前へ直接つなぎます。旧リレーの名前を使う入口が残ると接続できません。",
-                        "アプリや設定に旧リレーの名前が残っていないことを確かめます。",
+                        Level::Caution,
+                        "入口の切り替えと同時に、前の側が止まります",
+                        "前の側につながっている接続は切れます。切り替えが行き渡る前に Pod が止まると、新しい接続も一時的に失敗します。すぐには戻せません。",
+                        "先に入口だけを切り替え、前の側の接続が減ってから、別の適用で止めます。",
                     )
-                    .documented_in(README_RELAYS);
+                    .because(moved);
             }
         }
-        _ if !context.after.serving().is_empty() => {
-            report.pass("新しいクライアントの接続先に動くリレーがある");
-        }
+        Phase::Switch { from, .. } => report.pass(format!(
+            "前の側の {} は動いたままなので、入口を戻せる",
+            list(from)
+        )),
         _ => {}
     }
 }
 
-/// Clients and DNS know the addresses and ports of the Services.
+/// Clients and DNS know the addresses and ports of the entries.
 fn addresses(context: &Context, report: &mut Report) {
-    if let (Some(before), None) = (&context.before.shared, &context.after.shared)
-        && context.after.running().next().is_some()
-    {
-        report
-            .add(
-                Level::Stop,
-                "共有アドレスがなくなります",
-                "クライアントが最初につなぐ入口が消えます。relayUrl や DNS がこのアドレスを指していると、新しい接続はすべて失敗します。",
-                "relay.service.shared.enabled を true に戻します。やめる場合は、すべてのクライアントを各リレーの公開名へ移してから、別の手順で行います。",
-            )
-            .because([format!("Service/{} を削除", before.service)])
-            .documented_in(README_RELAYS);
-    }
     let serving = context.before.serving();
-    let shared = context.before.shared.as_ref().map(|shared| &shared.service);
-    let (mut cut, mut standby, mut rebuilt) = (Vec::new(), Vec::new(), Vec::new());
+    let entries: BTreeSet<&str> = context
+        .before
+        .entries
+        .iter()
+        .flat_map(|entry| std::iter::once(&entry.id.name).chain(&entry.services))
+        .map(String::as_str)
+        .collect();
+    let (mut used, mut rebuilt) = (Vec::new(), Vec::new());
+    // With another way to do it, there is no reason to cut anybody off.
+    let mut can_wait = false;
     for change in context.changes.iter().filter(|change| {
         matches!(change.id.kind.as_str(), "Service" | "Ingress")
             && matches!(change.action, Action::Update | Action::Delete)
     }) {
         let name = &change.id.name;
-        // The chart gives each relay a Service with the name of its Pod.
-        let group = context
+        let service = context
             .before
-            .running()
-            .find(|group| group.pods().any(|pod| pod == *name));
-        if shared == Some(name) || group.is_some() {
-            let moved: Vec<String> = change
-                .fields
-                .iter()
-                .filter(|field| {
-                    let known: Vec<String> = context.live().map_or_else(Vec::new, |live| {
-                        let ips = live.load_balancer_ips(name);
-                        ips.iter().map(ToString::to_string).collect()
-                    });
-                    // Writing down the address it already has moves nothing.
-                    let kept = field.path == "spec.loadBalancerIP"
-                        && field.after.as_ref().is_some_and(|ip| known.contains(ip));
-                    // `affinity`, and the rules about the phase, say what these do.
-                    let elsewhere = shared == Some(name)
-                        && (field.path == "spec.sessionAffinity"
-                            || field.path == "spec.selector.moq-wasm.io/relay-group");
-                    field.path.starts_with("spec.")
-                        && is_explained("Service", &field.path)
-                        && !kept
-                        && !elsewhere
-                })
-                .map(|field| evidence(&change.id.to_string(), field))
-                .collect();
-            let is_used = group.is_none_or(|group| serving.contains(&*group.name));
-            let kind_of_balancer = change
-                .fields
-                .iter()
-                .filter(|field| LOAD_BALANCER_KINDS.contains(&field.path.as_str()))
-                .map(|field| evidence(&change.id.to_string(), field));
-            if is_used {
-                rebuilt.extend(kind_of_balancer);
-            } else {
-                standby.extend(kind_of_balancer);
-            }
-            if is_used {
-                cut.extend(moved);
-            } else {
-                standby.extend(moved);
+            .services
+            .get(name)
+            .filter(|_| change.id.kind == "Service");
+        let is_own = service.is_some_and(|service| service.pod.is_some() && service.is_outside());
+        let is_entry = entries.contains(name.as_str())
+            || is_own
+                && service
+                    .is_some_and(|service| service.targets.iter().any(|id| serving.contains(id)));
+        let hands_over = service.is_some_and(|service| {
+            service.targets.iter().any(|id| {
+                let workload = context.before.workloads.get(id);
+                workload.is_some_and(moq_wasm::hands_over)
+            })
+        });
+        if change.effect == Effect::Closed {
+            // What stood behind it goes as well, and `stop` says that.
+            let goes_too = service.is_some_and(|service| {
+                !service.targets.is_empty()
+                    && service.targets.iter().all(|id| {
+                        let workload = context.after.workloads.get(id);
+                        workload.is_none_or(|workload| workload.replicas == 0)
+                    })
+            });
+            let line = format!("{} を削除", change.id);
+            if is_entry && !goes_too {
+                can_wait |= hands_over;
+                used.push(line);
+            } else if !goes_too && !is_own {
+                report
+                    .add(
+                        Level::Caution,
+                        format!("{name} の入口がなくなります"),
+                        "このアドレスを使っているものは、つながらなくなります。",
+                        "使っているものがないことを確かめます。",
+                    )
+                    .because([line]);
             }
             continue;
         }
-        let goes_with_it = context
-            .changes
-            .iter()
-            .any(|other| other.effect == Effect::Stopped && other.id.name == *name);
-        if change.effect == Effect::Closed && !goes_with_it {
-            report
-                .add(
-                    Level::Caution,
-                    format!("{name} の入口がなくなります"),
-                    "このアドレスを使っているものは、つながらなくなります。",
-                    "使っているものがないことを確かめます。",
-                )
-                .because([format!("{} を削除", change.id)]);
-        }
+        let known: Vec<String> = context.live().map_or_else(Vec::new, |live| {
+            let ips = live.addresses(&change.id);
+            ips.iter().map(ToString::to_string).collect()
+        });
         let (ranges, rest): (Vec<&FieldChange>, Vec<&FieldChange>) = change
             .fields
             .iter()
@@ -427,15 +516,37 @@ fn addresses(context: &Context, report: &mut Report) {
                         .map(|field| evidence(&change.id.to_string(), field)),
                 );
         }
-        let spec: Vec<String> = rest
-            .into_iter()
+        let line = |field: &FieldChange| evidence(&change.id.to_string(), field);
+        let moved: Vec<String> = rest
+            .iter()
             .filter(|field| {
+                // Writing down the address it already has moves nothing.
+                let kept = field.path == "spec.loadBalancerIP"
+                    && field.after.as_ref().is_some_and(|ip| known.contains(ip));
+                // `entry` and `affinity` say what these do.
+                let elsewhere = !is_own
+                    && (field.path.starts_with("spec.selector")
+                        || field.path == "spec.sessionAffinity");
+                // One more port takes nothing away.
+                let is_more = field.path.starts_with("spec.ports") && field.before.is_none();
                 field.path.starts_with("spec.")
-                    || LOAD_BALANCER_KINDS.contains(&field.path.as_str())
+                    && is_explained(&change.id.kind, &field.path)
+                    && !kept
+                    && !elsewhere
+                    && !is_more
             })
-            .map(|field| evidence(&change.id.to_string(), field))
+            .map(|field| line(field))
             .collect();
-        if !spec.is_empty() {
+        let kinds: Vec<String> = rest
+            .iter()
+            .filter(|field| LOAD_BALANCER_KINDS.contains(&field.path.as_str()))
+            .map(|field| line(field))
+            .collect();
+        if is_entry {
+            can_wait |= hands_over && !(moved.is_empty() && kinds.is_empty());
+            used.extend(moved);
+            rebuilt.extend(kinds);
+        } else if !(moved.is_empty() && kinds.is_empty()) {
             report
                 .add(
                     Level::Caution,
@@ -443,45 +554,40 @@ fn addresses(context: &Context, report: &mut Report) {
                     "前のアドレスやポートを使っているものは、つながらなくなります。",
                     "使っている側の設定と DNS も、一緒に変わることを確かめます。",
                 )
-                .because(spec);
+                .because(moved)
+                .because(kinds);
         }
     }
+    let level = if can_wait {
+        Level::Stop
+    } else {
+        Level::Caution
+    };
     if !rebuilt.is_empty() {
         report
             .add(
-                Level::Stop,
-                "現用のリレーのロードバランサーの種類が変わります",
-                "l4-rbs がないと、GKE は 1 つのポートで UDP と TCP の両方を受けられません。Internal にすると、インターネットから届かなくなります。",
-                "現用のグループでは変えません。必要なら relay.groups に足すグループに付け、BG 手順で切り替えます。",
+                level,
+                "接続を受けている入口の、ロードバランサーの種類が変わります",
+                "作り直しになり、いまのアドレスは使えなくなることがあります。Internal にすると、インターネットから届かなくなります。",
+                "新しい種類の入口を別に足し、つなぐ側を移してから、前の入口を消します。",
             )
             .because(rebuilt)
-            .documented_in(README_RELAYS);
+            .documented_in(KUBERNETES);
     }
-    if !cut.is_empty() {
+    if !used.is_empty() {
         report
             .add(
-                Level::Stop,
-                "現用のリレーのアドレスやポートが変わります",
-                "ロードバランサーが作り直され、今のアドレスとポートはすぐに使えなくなります。DNS と、GOAWAY で案内する公開名は、前のアドレスを指したままです。",
-                "現用のグループでは変えません。新しいアドレスは relay.groups に足すグループに付け、BG 手順で切り替えます。",
+                level,
+                "接続を受けている入口のアドレスやポートが変わります",
+                "いまのアドレスとポートを使っている相手は、つながらなくなります。DNS は前のアドレスを指したままです。",
+                "新しいアドレスの入口を別に足し、つなぐ側と DNS を移してから、前の入口を消します。",
             )
-            .because(cut)
-            .documented_in(README_RELAYS);
-    }
-    if !standby.is_empty() {
-        report
-            .add(
-                Level::Caution,
-                "待機中のリレーのアドレスやポートが変わります",
-                "切り替えのとき、GOAWAY は公開名へ案内します。DNS が前のアドレスのままだと、クライアントは移れません。",
-                "適用した後に、公開名の DNS を新しいアドレスへ向けます。",
-            )
-            .because(standby)
-            .documented_in(README_RELAYS);
+            .because(used)
+            .documented_in(KUBERNETES);
     }
 }
 
-fn evidence(target: &str, field: &FieldChange) -> String {
+pub(super) fn evidence(target: &str, field: &FieldChange) -> String {
     format!(
         "{target}: {} {} → {}",
         field.path,
@@ -490,61 +596,54 @@ fn evidence(target: &str, field: &FieldChange) -> String {
     )
 }
 
-fn standby_gets_clients(context: &Context, report: &mut Report) {
+/// Whether what is new can be looked at before anybody uses it.
+fn early_connections(context: &Context, report: &mut Report) {
     match context.phase {
-        Phase::Prepare { .. } => report.pass("新しいリレーは切り替えまで共有アドレスの接続を受けない"),
-        Phase::ExpandServing { groups } if context.before.shared.is_some() => report
-            .add(
-                Level::Caution,
-                "新しいリレーが、確認前に新しい接続を受けます",
-                "共有アドレスがグループを絞っていないため、起動したリレーにすぐ新しいクライアントがつながります。待機側での動作確認ができません。",
-                "BG で更新するなら、relay.service.shared.group に今のグループ名（main など）を入れてから追加します。",
-            )
-            .because([
-                format!("追加するグループ: {}", groups.join("・")),
-                "relay.service.shared.group: 空（全グループ）".to_owned(),
-            ])
-            .documented_in(README_UPDATE),
-        _ => {
-            let narrowed = |topology: &Topology| {
-                let shared = topology.shared.as_ref()?;
-                Some(shared.group.clone())
-            };
-            if let (Some(Some(group)), Some(None)) =
-                (narrowed(context.before), narrowed(context.after))
-            {
-                report
-                    .add(
-                        Level::Caution,
-                        "共有アドレスが、すべてのグループへ接続を渡すようになります",
-                        "いまの接続先は変わりません。次に足すグループのリレーは、確認する前に新しいクライアントを受けます。",
-                        "BG で更新し続けるなら、relay.service.shared.group を空にしません。",
-                    )
-                    .because([format!("relay.service.shared.group: {group} → 空（全グループ）")])
-                    .documented_in(README_UPDATE);
+        Phase::Prepare { workloads } => report.pass(format!(
+            "{} は、入口を切り替えるまで接続を受けない",
+            list(workloads)
+        )),
+        Phase::Expand { workloads } => {
+            // A program of its own is not another version of one that runs.
+            let joins: Vec<String> = context
+                .after
+                .doors()
+                .into_iter()
+                .filter(|(_, targets)| targets.len() > 1)
+                .filter(|(door, targets)| {
+                    door.kind == "Service" && workloads.iter().any(|id| targets.contains(id))
+                })
+                .map(|(door, targets)| format!("{door} → {}", list(targets)))
+                .collect();
+            if joins.is_empty() {
+                return;
             }
+            report
+                .add(
+                    Level::Caution,
+                    "新しい Pod が、確かめる前に接続を受けます",
+                    "入口が両方を指しているため、Ready になるとすぐに新しい接続が届きます。",
+                    "先に確かめたいなら、入口の selector を今の側だけに絞ってから追加します。",
+                )
+                .because(joins);
         }
+        _ => {}
     }
 }
 
 fn target_ready(context: &Context, report: &mut Report) {
     for target in context.targets() {
-        let name = &target.name;
-        let Some(old) = context
-            .before
-            .groups
-            .get(name)
-            .filter(|group| group.replicas > 0)
-        else {
+        let name = target.name();
+        let old = context.before.workloads.get(&target.id);
+        let Some(old) = old.filter(|old| old.replicas > 0) else {
             report
                 .add(
                     Level::Stop,
                     format!("切り替え先の {name} がまだ動いていません"),
-                    "新リレーの起動と旧リレーの停止が同時に始まり、起動するまで移る先がありません。",
-                    format!("先に {name} を起動するだけの適用（手順 1/2）を行い、全台 Ready を待ちます。"),
+                    "Pod の起動と入口の切り替えが同時に始まり、起動するまで新しい接続の行き先がありません。",
+                    format!("先に {name} を起動するだけの適用を行い、全台が Ready になるのを待ちます。"),
                 )
-                .because([format!("変更前の {name}: 0 台")])
-                .documented_in(README_UPDATE);
+                .because([format!("変更前の {name}: 0 台")]);
             continue;
         };
         if old.template != target.template {
@@ -552,31 +651,29 @@ fn target_ready(context: &Context, report: &mut Report) {
                 .add(
                     Level::Stop,
                     format!("切り替えと同時に {name} 自体も変わります"),
-                    format!("{name} のリレーが再起動するため、旧リレーから移ったクライアントがもう一度切られます。"),
-                    format!("{name} の変更を先に単独で適用し、全台 Ready になってから切り替えます。"),
+                    format!("{name} の Pod が入れ替わるので、確かめたものとは違うものに切り替わります。移った接続も、もう一度切れます。"),
+                    format!("{name} の変更を先に単独で適用し、全台が Ready になってから切り替えます。"),
                 )
-                .because(template_changes(context, old))
-                .documented_in(README_UPDATE);
+                .because(template_changes(context, &old.id));
         }
         let Some(live) = context.live() else { continue };
-        let ready: Vec<_> = live
-            .relay_pods(name)
-            .filter(|pod| pod.ready && !pod.terminating && pod.image == old.image)
-            .collect();
-        if ready.len() < old.replicas as usize {
+        let ready = live
+            .pods_of(&old.id)
+            .filter(|pod| pod.ready && !pod.terminating && pod.is_up_to_date(old))
+            .count();
+        if ready < old.replicas as usize {
             report
                 .add(
                     Level::Stop,
                     format!("切り替え先の {name} が全台 Ready ではありません"),
-                    "少ないリレーに全クライアントが移るか、移る先がなくなります。",
-                    "全台 Ready になるまで待ち、確認し直します。",
+                    "少ない Pod にすべての接続が集まるか、行き先がなくなります。",
+                    "全台が Ready になるまで待ち、確認し直します。",
                 )
-                .because([format!("Ready {} / {} 台", ready.len(), old.replicas)])
+                .because([format!("Ready {ready} / {} 台", old.replicas)])
                 .because(
-                    live.relay_pods(name)
+                    live.pods_of(&old.id)
                         .filter_map(|pod| Some(format!("{}: {}", pod.name, pod.problem.as_ref()?))),
-                )
-                .documented_in(README_UPDATE);
+                );
         } else {
             report.pass(format!(
                 "切り替え先の {name} は {} 台とも Ready",
@@ -586,11 +683,11 @@ fn target_ready(context: &Context, report: &mut Report) {
     }
 }
 
-fn template_changes(context: &Context, group: &RelayGroup) -> Vec<String> {
+pub(super) fn template_changes(context: &Context, id: &ObjectId) -> Vec<String> {
     context
         .changes
         .iter()
-        .find(|change| change.id == ObjectId::new("StatefulSet", group.stateful_set.clone()))
+        .find(|change| change.id == *id)
         .into_iter()
         .flat_map(|change| &change.fields)
         .filter(|field| field.path.starts_with("spec.template"))
@@ -608,432 +705,220 @@ fn template_changes(context: &Context, group: &RelayGroup) -> Vec<String> {
         .collect()
 }
 
-/// GOAWAY tells clients the public name, so a wrong one loses them.
-fn public_host(context: &Context, report: &mut Report) {
-    let running: Vec<&RelayGroup> = context.after.running().collect();
-    // One relay has nowhere to send its clients anyway.
-    if context.after.relays() < 2 {
-        return;
+/// How many Pods are left while new ones take over.
+fn left_over(new: &Workload) -> u32 {
+    match new.rollout {
+        Rollout::Recreate => 0,
+        Rollout::Rolling { unavailable, .. } => new.replicas.saturating_sub(unavailable),
+        Rollout::OnDelete => new.replicas,
     }
-    let level = if context.phase.moves_clients() {
-        Level::Stop
-    } else {
-        Level::Caution
-    };
-    let mut wrong = false;
-    for group in &running {
-        let problem = match group.public_host.as_deref() {
-            None => Some("公開名が空です。リレーの既定値 localhost が使われます".to_owned()),
-            Some(host) if group.replicas > 1 && !host.contains("$(POD_INDEX)") => Some(format!(
-                "{} 台が同じ公開名 {host} を名乗ります",
-                group.replicas
-            )),
-            Some(_) => None,
+}
+
+fn replace(context: &Context, report: &mut Report) {
+    let served = context.before.serving();
+    let mut has_gap = false;
+    for (old, new) in context.replaced() {
+        let name = new.name();
+        let is_served = served.contains(&old.id);
+        let left = left_over(new);
+        let callers = context.callers(&old.id);
+        has_gap |= is_served && left == 0;
+        let used_by = if is_served {
+            "外からの接続".to_owned()
+        } else if callers.is_empty() {
+            "このサービス".to_owned()
+        } else {
+            format!("{} からの呼び出し", join(callers.iter().copied()))
         };
-        if let Some(problem) = problem {
-            wrong = true;
+        let (mut level, title, mut impact, action) = if left == 0 {
+            (
+                Level::Caution,
+                format!("{name} は、入れ替わる間は 1 台も動きません"),
+                format!(
+                    "{}新しい Pod が Ready になるまで、{used_by}は{}。",
+                    if new.rollout == Rollout::Recreate && old.replicas > 1 {
+                        "前の Pod をすべて止めてから、新しい Pod を起動します。いまの接続はすべて切れ、"
+                    } else {
+                        "動いているのは 1 台だけです。いまの接続はすべて切れ、"
+                    },
+                    if is_served || !callers.is_empty() {
+                        "失敗します"
+                    } else {
+                        "止まります"
+                    }
+                ),
+                "使われていない時間に適用するか、台数を増やして 1 台ずつ入れ替わるようにします。",
+            )
+        } else {
+            let steps = match new.rollout {
+                Rollout::Rolling {
+                    surge: 0,
+                    unavailable: 1,
+                } => "1 台ずつ止めては起動するので、終わるまで 1 台少ないままです。".to_owned(),
+                Rollout::Rolling {
+                    surge,
+                    unavailable: 0,
+                } => format!(
+                    "新しい Pod を先に最大 {surge} 台ずつ足し、Ready になった分だけ前の Pod を止めます。"
+                ),
+                Rollout::Rolling { surge, unavailable } => format!(
+                    "最大 {surge} 台を足し、最大 {unavailable} 台を止めながら進むので、途中で最低 {left} 台になります。"
+                ),
+                Rollout::Recreate | Rollout::OnDelete => String::new(),
+            };
+            (
+                // One of a StatefulSet is always missing meanwhile.
+                if is_served && new.is_stateful() {
+                    Level::Caution
+                } else {
+                    Level::Note
+                },
+                format!("{name} の {} 台が、順に入れ替わります", old.replicas),
+                format!("{steps}止まる Pod の接続は切れ、つなぎ直すとほかの Pod が受けます。"),
+                "適用したら「ライブ」で、全台が新しくなるまで見届けます。",
+            )
+        };
+        if let Some((known, text)) = moq_wasm::impact(new) {
+            level = level.min(known);
+            impact += text;
+        }
+        report
+            .add(level, title, impact, action)
+            .because(template_changes(context, &old.id))
+            .documented_in(DEPLOYMENTS);
+    }
+    let quiet = context.replaced().all(|(old, _)| !served.contains(&old.id));
+    if quiet && !served.is_empty() && !context.phase.cuts_connections() {
+        report.pass("外からの接続を受けている Pod は止まらない");
+    } else if !has_gap && matches!(context.phase, Phase::Replace { .. }) {
+        report.pass("入れ替わる間も、接続を受ける Pod が残る");
+    }
+    for (old, new) in context.kept() {
+        if old.template != new.template && new.rollout == Rollout::OnDelete {
             report
                 .add(
-                    level,
-                    format!("{} の publicHost が正しくありません", group.name),
-                    "GOAWAY はこの名前へクライアントを移します。別のリレーや localhost へ案内され、再接続に失敗します。",
-                    "publicHost を relay-$(POD_INDEX).example.com:443 のように、リレーごとに違う名前にします。",
+                    Level::Caution,
+                    format!("{} は、適用しても入れ替わりません", new.name()),
+                    "updateStrategy が OnDelete なので、だれかが Pod を消すまで前の内容で動き続けます。",
+                    "適用した後に、Pod を 1 台ずつ消して入れ替えます。",
                 )
-                .because([problem])
-                .documented_in(README_INSTALL);
+                .because(template_changes(context, &old.id))
+                .documented_in(KUBERNETES);
         }
-    }
-    let mut owners: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for group in &running {
-        for host in group.public_hosts() {
-            owners.entry(host).or_default().insert(&group.name);
-        }
-    }
-    let shared: Vec<String> = owners
-        .into_iter()
-        .filter(|(_, groups)| groups.len() > 1)
-        .map(|(host, groups)| format!("{host}: {}", join(groups)))
-        .collect();
-    if !shared.is_empty() {
-        wrong = true;
-        report
-            .add(
-                level,
-                "新旧のグループが同じ公開名を使っています",
-                "GOAWAY で案内された先が旧リレーになり、クライアントが移れません。",
-                "グループごとに違う publicHost にします（例: relay-next-$(POD_INDEX).example.com:443）。",
-            )
-            .because(shared)
-            .documented_in(README_UPDATE);
-    }
-    if !wrong && !running.is_empty() {
-        report.pass("GOAWAY で案内する公開名はリレーごとに違う");
     }
 }
 
-/// Names that public DNS never knows.
-fn is_internal(host: &str) -> bool {
-    [".cluster.local", ".internal", ".local"]
-        .iter()
-        .any(|suffix| host.ends_with(suffix))
-}
-
-/// Clients follow GOAWAY to the public names of these groups, so DNS and TLS
-/// must work there: the ones a switch sends them to, and the ones whose relays
-/// restart one after another. The relays run already, so their addresses exist.
-pub(crate) fn named_in_goaway<'a>(
-    before: &Topology,
-    after: &'a Topology,
-    phase: &Phase,
-) -> Vec<&'a RelayGroup> {
-    let mut named: BTreeSet<&str> = match phase {
-        Phase::Cutover { to, .. } | Phase::SwitchOnly { to, .. } => {
-            to.iter().map(String::as_str).collect()
-        }
+fn stop(context: &Context, report: &mut Report) {
+    let told: BTreeSet<&ObjectId> = match context.phase {
+        Phase::Cutover { from, .. } => from.iter().collect(),
         _ => BTreeSet::new(),
     };
-    let serving = before.serving();
-    named.extend(
-        before
-            .running()
-            .filter(|old| serving.contains(old.name.as_str()))
-            .filter(|old| {
-                after
-                    .groups
-                    .get(&old.name)
-                    .is_some_and(|new| new.replicas > 0 && new.template != old.template)
-            })
-            .map(|old| old.name.as_str()),
-    );
-    named
-        .into_iter()
-        .filter_map(|name| after.groups.get(name))
-        .collect()
-}
-
-fn endpoint(context: &Context, report: &mut Report) {
-    for target in named_in_goaway(context.before, context.after, context.phase) {
-        let mut wrong = Vec::new();
-        let mut unknown = Vec::new();
-        for (pod, host) in target.pods().zip(target.public_hosts()) {
-            match context.input.endpoints.get(&host) {
-                None => unknown.push(format!("{host}: 調べていません")),
-                Some(Fetched::Unavailable(reason)) if is_internal(host_of(&host)) => {
-                    unknown.push(format!("{host}: クラスタやネットワークの中だけの名前なので、ここからは確かめられません（{reason}）"));
-                }
-                Some(Fetched::Unavailable(reason)) => wrong.push(format!("{host}: {reason}")),
-                Some(Fetched::Known(found)) => {
-                    let expected = context
-                        .live()
-                        .map(|live| live.load_balancer_ips(&pod))
-                        .unwrap_or_default();
-                    let list = |ips: &[std::net::IpAddr]| {
-                        ips.iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    if expected.is_empty() {
-                        unknown.push(format!("{host}: ロードバランサの IP がまだ分かりません"));
-                    } else if !found.addresses.iter().any(|ip| expected.contains(ip)) {
-                        wrong.push(format!(
-                            "{host}: DNS は {}、{pod} の IP は {}",
-                            list(&found.addresses),
-                            list(&expected)
-                        ));
-                    }
-                    if !target.self_signed
-                        && let Some(reason) = found.tls.reason()
-                    {
-                        wrong.push(format!("{host}: {reason}"));
-                    }
-                }
-            }
-        }
-        if !wrong.is_empty() {
-            report
-                .add(
-                    Level::Stop,
-                    format!("{} の公開名に接続できません", target.name),
-                    "GOAWAY を受けたクライアントはこの名前へつなぎ直すため、移動に失敗します。",
-                    "DNS を各リレーの外部 IP に向け、証明書にこの名前を入れます。",
-                )
-                .because(wrong)
-                .documented_in(README_INSTALL);
-        } else if unknown.is_empty() && target.public_host.is_some() {
-            report.pass(format!("{} の公開名は DNS も証明書も正しい", target.name));
-        }
-        if !unknown.is_empty() {
-            report
-                .add(
-                    Level::Unknown,
-                    format!("{} の公開名を確かめていません", target.name),
-                    "DNS や証明書が違うと、GOAWAY を受けたクライアントが、案内された先へ移れません。",
-                    "各公開名の DNS と証明書を手元で確かめます。",
-                )
-                .because(unknown)
-                .documented_in(README_INSTALL);
-        }
-    }
-    if let Phase::Prepare { groups } = context.phase {
-        let hosts: Vec<String> = groups
-            .iter()
-            .filter_map(|name| context.after.groups.get(name))
-            .flat_map(RelayGroup::public_hosts)
-            .collect();
-        if !hosts.is_empty() {
-            report
-                .add(
-                    Level::Note,
-                    "切り替えの前に、新しい公開名の DNS と証明書が必要です",
-                    "手順 2/2 で GOAWAY がこの名前を案内します。",
-                    "適用後に各リレーの外部 IP を DNS に登録し、証明書にこの名前を入れます。Cutover は手順 2/2 で両方を確かめます。",
-                )
-                .because(hosts)
-                .documented_in(README_INSTALL);
-        }
-    }
-}
-
-fn certificate(context: &Context, report: &mut Report) {
-    let self_signed: Vec<&str> = context
-        .after
-        .running()
-        .filter(|group| group.self_signed)
-        .map(|group| group.name.as_str())
-        .collect();
-    if self_signed.is_empty() {
-        return;
-    }
-    let replaced: Vec<&str> = context
-        .kept()
-        .filter(|(old, new)| !old.self_signed && new.self_signed)
-        .map(|(old, _)| old.name.as_str())
-        .collect();
-    if !replaced.is_empty() {
-        report
-            .add(
-                Level::Stop,
-                "リレーの証明書が、自己署名に変わります",
-                "ブラウザは接続できなくなります。",
-                "relay.tls.secretName を、今の証明書の Secret に戻します。",
-            )
-            .because([format!("対象: {}", join(replaced))])
-            .documented_in(README_INSTALL);
-        return;
-    }
-    report
-        .add(
-            Level::Caution,
-            "リレーが自己署名証明書を使います",
-            "ブラウザは接続できず、ほかのクライアントも証明書の検証を切る必要があります。",
-            "本番では relay.tls.secretName に証明書の Secret を指定します。",
-        )
-        .because([format!("対象: {}", join(self_signed))])
-        .documented_in(README_INSTALL);
-}
-
-/// Every URL in the release that names one relay, with the object that uses it.
-fn relay_references<'a>(context: &'a Context) -> Vec<(&'a ObjectId, String)> {
-    let mut found = Vec::new();
-    for (id, value) in context.input.after.iter() {
-        if !matches!(id.kind.as_str(), "Deployment" | "ConfigMap" | "StatefulSet")
-            || crate::object::component(value) == Some("relay")
-        {
-            continue;
-        }
-        collect_urls(value, &mut |url| found.push((id, url.to_owned())));
-    }
-    found
-}
-
-fn collect_urls(value: &Value, found: &mut impl FnMut(&str)) {
-    match value {
-        Value::String(text) => {
-            // Job manifests sit in ConfigMaps as JSON text.
-            if text.starts_with(['{', '['])
-                && let Ok(nested) = serde_json::from_str::<Value>(text)
-            {
-                return collect_urls(&nested, found);
-            }
-            for word in text.split([' ', '=', ',', '"', '\'']) {
-                if word.contains("://") {
-                    found(word);
-                }
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|item| collect_urls(item, found)),
-        Value::Object(map) => map.values().for_each(|entry| collect_urls(entry, found)),
-        _ => {}
-    }
-}
-
-fn relay_url(context: &Context, report: &mut Report) {
-    let mut broken: BTreeSet<String> = BTreeSet::new();
-    let mut checked = false;
-    for (id, url) in relay_references(context) {
-        // The old topology names relays the new one may have dropped.
-        let Some((group, ordinal)) = context
-            .after
-            .relay_named(&url)
-            .or_else(|| context.before.relay_named(&url))
-        else {
-            continue;
-        };
-        checked = true;
+    for old in context.before.running() {
         let runs = context
             .after
-            .groups
-            .get(&group.name)
-            .map_or(0, |group| group.replicas);
-        if ordinal >= runs {
-            broken.insert(format!(
-                "{id} → {}（{} は変更後 {runs} 台）",
-                host_of(&url),
-                group.name
-            ));
-        }
-    }
-    if broken.is_empty() {
-        if checked {
-            report.pass("録画や配信の取り込みが使うリレーは変更後も動く");
-        }
-        return;
-    }
-    report
-        .add(
-            Level::Stop,
-            "relayUrl が、止まるリレーを指しています",
-            "録画、ボット、配信の取り込みがリレーに接続できなくなります。",
-            "同じ適用で relayUrl を新しいグループのリレーか共有アドレスに変えます。空の場合の既定値は main の 1 台目です。",
-        )
-        .because(broken)
-        .documented_in(README_UPDATE);
-}
-
-fn redis(context: &Context, report: &mut Report) {
-    if context.before.redis == context.after.redis || context.before.running().next().is_none() {
-        return;
-    }
-    let restarted: Vec<&str> = context.kept().map(|(old, _)| old.name.as_str()).collect();
-    if restarted.is_empty() {
-        return;
-    }
-    let (title, how) = if context.after.redis {
-        (
-            "Redis が加わり、現用のリレーが 1 回再起動します",
-            "リレーが 2 台以上になるかグループができると、チャートは経路の登録先として Redis を足し、リレーに REDIS_URL を渡します。",
-        )
-    } else {
-        (
-            "Redis がなくなり、現用のリレーが 1 回再起動します",
-            "リレーが 1 台だけになると、チャートは Redis を外し、リレーから REDIS_URL を消します。",
-        )
-    };
-    report
-        .add(
-            Level::Caution,
-            title,
-            format!("{how}接続中のクライアントは切れ、移る先もありません。"),
-            "クライアントの少ない時間に適用します。",
-        )
-        .because([format!("再起動するグループ: {}", join(restarted))])
-        .documented_in(README_UPDATE);
-}
-
-fn production_restart(context: &Context, report: &mut Report) {
-    let served = context.before.serving();
-    let mut restarted = false;
-    for (old, new) in context.kept() {
-        if !served.contains(old.name.as_str()) || old.template == new.template {
+            .workloads
+            .get(&old.id)
+            .is_some_and(|new| new.replicas > 0);
+        if runs || told.contains(&old.id) {
             continue;
         }
-        restarted = true;
-        let relays = old.replicas.min(new.replicas);
-        let secs = old.stop_secs();
-        let alone = served
-            .iter()
-            .filter_map(|name| context.before.groups.get(*name))
-            .map(|group| group.replicas)
-            .sum::<u32>()
-            == 1;
+        let callers = context.callers(&old.id);
         report
             .add(
                 Level::Caution,
-                format!("現用のリレー {} が再起動します", old.name),
-                if alone {
-                    format!("現用はこの 1 台だけです。接続中のクライアントはすべて切れ、最大約 {secs} 秒で止まった後、次が Ready になるまで新しい接続もできません。")
+                format!("{} が止まります", old.name()),
+                if callers.is_empty() {
+                    "変更後は動きません。".to_owned()
                 } else {
-                    format!("{relays} 台が 1 台ずつ止まり、接続中のクライアントがそのたびに移ります。1 台につき最大約 {secs} 秒かかります。")
+                    format!(
+                        "変更後は動きません。呼び出す設定が {} に残っています。",
+                        join(callers.iter().copied())
+                    )
                 },
-                "イメージの更新なら、relay.groups に新しいグループを足す BG 手順にすると、現用のリレーに触れずに確認できます。",
+                "使っているものがないことを確かめます。",
             )
-            .because(template_changes(context, old))
-            .documented_in(README_UPDATE);
-    }
-    if !restarted
-        && !served.is_empty()
-        && !matches!(context.phase, Phase::Cutover { .. } | Phase::Outage { .. })
-    {
-        report.pass("現用のリレーは再起動しない");
+            .because([format!("{}: {} 台 → 0 台", old.id, old.replicas)]);
     }
 }
 
-fn affinity(context: &Context, report: &mut Report) {
-    let (Some(before), Some(after)) = (&context.before.shared, &context.after.shared) else {
-        return;
-    };
-    // The README asks for the live value, which a chart downgrade can change.
-    let live = context
-        .live()
-        .and_then(|live| live.objects.get("Service", &before.service))
-        .map(|service| service["spec"]["sessionAffinity"] == "ClientIP");
-    let now = live.unwrap_or(before.client_ip_affinity);
-    if now && !after.client_ip_affinity {
-        report
-            .add(
-                Level::Stop,
-                "共有アドレスの sessionAffinity がなくなります",
-                "GKE のロードバランサーは UDP の接続を追わなくなり、つながっているセッションのパケットが、そのセッションを持たないリレーへ流れます。",
-                "sessionAffinity: ClientIP を付けるバージョンのチャートを使います。",
-            )
-            .because(["sessionAffinity: ClientIP → None".to_owned()])
-            .documented_in("moq-wasm chart の templates/relay.yaml");
+/// Without a probe, a Pod counts as Ready as soon as its program starts.
+fn readiness(context: &Context, report: &mut Report) {
+    let serves = context.after.serving();
+    let fresh: Vec<&Workload> = context
+        .replaced()
+        .map(|(_, new)| new)
+        .chain(context.started())
+        .filter(|new| serves.contains(&new.id))
+        .collect();
+    let blind: Vec<&str> = fresh
+        .iter()
+        .filter(|new| !new.has_readiness_probe())
+        .map(|new| new.name())
+        .collect();
+    if fresh.is_empty() {
         return;
     }
-    if now || !after.client_ip_affinity {
+    if blind.is_empty() {
+        report.pass("新しい Pod は、準備ができてから接続を受ける（readinessProbe がある）");
         return;
     }
-    let evidence = ["sessionAffinity: None → ClientIP".to_owned()];
-    if matches!(context.phase, Phase::Cutover { .. }) {
-        report
-            .add(
-                Level::Note,
-                "共有アドレスの sessionAffinity も変わります",
-                "この変更だけなら約 25 秒後に接続が切れますが、旧リレーが先に GOAWAY で移すため、切り替えと同時が正しい順序です。",
-                "このまま切り替えと同じ適用で行います。",
-            )
-            .because(evidence)
-            .documented_in(README_UPDATE);
-    } else {
-        report
-            .add(
-                Level::Stop,
-                "sessionAffinity の変更で、接続中のクライアントが切れます",
-                "約 25 秒後に、共有アドレスで接続したセッションの大半が切れます。",
-                "この適用では今のチャートのバージョンを使い、チャートの更新は旧リレーを止める手順 2/2 で行います。",
-            )
-            .because(evidence)
-            .documented_in(README_UPDATE);
-    }
+    report
+        .add(
+            Level::Caution,
+            "準備ができる前の Pod に、接続が届きます",
+            "readinessProbe がないので、プログラムが始まった時点で Ready とみなされます。壊れた版でも、入れ替えは最後まで進みます。",
+            "readinessProbe を付けて、準備ができたことを Kubernetes に伝えます。",
+        )
+        .because([format!("対象: {}", join(blind))])
+        .documented_in(KUBERNETES);
 }
 
-/// How many relays of a group fit on these nodes: one on each, and spread as
-/// `minZones` asks.
-/// ponytail: relays of the other groups count towards the spread too; that only
+/// Kubernetes does not restart a Pod because something it read has changed.
+fn stale_settings(context: &Context, report: &mut Report) {
+    let kept: Vec<(&Workload, BTreeSet<ObjectId>)> = context
+        .kept()
+        .filter(|(old, new)| old.template == new.template)
+        .map(|(_, new)| (new, new.uses()))
+        .collect();
+    let stale: Vec<String> = context
+        .changes
+        .iter()
+        .filter(|change| {
+            matches!(change.id.kind.as_str(), "ConfigMap" | "Secret")
+                && change.action == Action::Update
+                && change.fields.iter().any(|field| {
+                    field.path.starts_with("data") || field.path.starts_with("stringData")
+                })
+        })
+        .filter_map(|change| {
+            let readers: Vec<&str> = kept
+                .iter()
+                .filter(|(_, uses)| uses.contains(&change.id))
+                .map(|(workload, _)| workload.name())
+                .collect();
+            (!readers.is_empty()).then(|| format!("{} を読む {}", change.id, join(readers)))
+        })
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    report
+        .add(
+            Level::Caution,
+            "設定が変わっても、読んでいる Pod は入れ替わりません",
+            "環境変数で読む Pod は、次に再起動するまで前の設定で動きます。ファイルで読む Pod には、しばらくして新しい内容が届きます。",
+            "すぐに効かせるなら、Pod の template に設定のチェックサムを入れるか、適用した後に kubectl rollout restart を行います。",
+        )
+        .because(stale)
+        .documented_in("Kubernetes ドキュメント「ConfigMaps」");
+}
+
+/// How many Pods of a workload fit on these nodes: one on each, and spread as
+/// `minDomains` asks.
+/// ponytail: Pods of other workloads count towards the spread too; that only
 /// matters when the zones have an uneven number of nodes.
-fn places(group: &RelayGroup, nodes: &[&Node]) -> usize {
-    let Some(min_zones) = group.min_zones else {
+fn places(workload: &Workload, nodes: &[&Node]) -> usize {
+    let Some(min_zones) = workload.min_zones else {
         return nodes.len();
     };
     let mut zones: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1048,19 +933,15 @@ fn places(group: &RelayGroup, nodes: &[&Node]) -> usize {
     zones.values().map(|count| (*count).min(fewest + 1)).sum()
 }
 
-/// What a node must have to take a relay of this group.
-fn conditions(group: &RelayGroup) -> String {
-    let zones = group
+/// What a node must have to take a Pod of this workload.
+fn conditions(workload: &Workload) -> String {
+    let zones = workload
         .min_zones
         .map(|zones| format!("{zones} ゾーン以上に分散"));
-    list_conditions(&group.node_selector, &group.requests, zones)
+    list_conditions(&workload.node_selector, &workload.requests, zones)
 }
 
-fn list_conditions(
-    labels: &BTreeMap<String, String>,
-    requests: &Resources,
-    more: Option<String>,
-) -> String {
+fn list_conditions(labels: &Labels, requests: &Resources, more: Option<String>) -> String {
     let mut conditions: Vec<String> = labels
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
@@ -1076,39 +957,49 @@ fn list_conditions(
     }
 }
 
-/// Each relay needs a node of its own, the relays about to stop included. A
-/// relay that restarts gives its node back first, and needs one that fits.
+/// A workload whose Pods keep apart needs a node for each, those about to stop
+/// included. One that restarts Pod by Pod gives its node back first.
 fn nodes(context: &Context, report: &mut Report) {
     struct Need<'a> {
-        group: &'a RelayGroup,
+        workload: &'a Workload,
         count: usize,
-        /// The nodes of its own relays, when they restart.
+        /// The nodes of its own Pods, when they come back one by one.
         own: BTreeSet<&'a str>,
+        /// The first new Pod has to come before an old one goes.
+        needs_room: bool,
     }
-    let restarted: BTreeSet<&str> = context
-        .kept()
-        .filter(|(old, new)| old.template != new.template)
-        .map(|(_, new)| new.name.as_str())
-        .collect();
+    let replaced: BTreeSet<&ObjectId> = context.replaced().map(|(_, new)| &new.id).collect();
+    let on = |id: &ObjectId| -> BTreeSet<&str> {
+        context
+            .live()
+            .into_iter()
+            .flat_map(|live| live.pods.iter())
+            .filter(|pod| pod.workload.as_ref() == Some(id) && !pod.finished)
+            .filter_map(|pod| pod.node.as_deref())
+            .collect()
+    };
     let mut needs: Vec<Need> = context
         .after
         .running()
-        .filter_map(|group| {
-            let old = context.before.groups.get(&group.name);
-            let restarts = restarted.contains(group.name.as_str());
+        .filter(|new| new.is_one_per_node() && new.id.kind != "DaemonSet")
+        .filter_map(|new| {
+            let restarts = replaced.contains(&new.id);
             let runs = if restarts {
                 0
             } else {
+                let old = context.before.workloads.get(&new.id);
                 old.map_or(0, |old| old.replicas)
             };
-            (group.replicas > runs).then(|| Need {
-                group,
-                count: (group.replicas - runs) as usize,
+            (new.replicas > runs).then(|| Need {
+                workload: new,
+                count: (new.replicas - runs) as usize,
                 own: if restarts {
-                    context.nodes_of(&group.name)
+                    on(&new.id)
                 } else {
                     BTreeSet::new()
                 },
+                needs_room: restarts
+                    && matches!(new.rollout, Rollout::Rolling { unavailable: 0, .. }),
             })
         })
         .collect();
@@ -1123,125 +1014,161 @@ fn nodes(context: &Context, report: &mut Report) {
                 .add(
                     Level::Unknown,
                     "ノードの空きを確かめていません",
-                    "リレーは 1 ノードに 1 台なので、合うノードが足りないと、起動するリレーが Pending になります。",
+                    "1 ノードに 1 台だけ置くものは、合うノードが足りないと Pending になります。",
                     "ノードを見られる人に、空きを確認してもらいます。",
                 )
+                .because(needs.iter().map(|need| need.workload.name().to_owned()))
                 .because([reason.clone()])
-                .documented_in(README_RELAYS);
+                .documented_in(KUBERNETES);
             return;
         }
     };
-    let taken: BTreeSet<&str> = live
-        .pods
-        .iter()
-        .filter(|pod| pod.component.as_deref() == Some("relay") && !pod.finished)
-        .filter_map(|pod| pod.node.as_deref())
-        .collect();
-    let mut free: BTreeSet<&str> = nodes
-        .iter()
-        .map(|node| node.name.as_str())
-        .filter(|name| !taken.contains(name))
+    let all = || context.before.running().chain(context.after.running());
+    let mut taken: Vec<(&Workload, &str)> = all()
+        .flat_map(|workload| {
+            on(&workload.id)
+                .into_iter()
+                .map(move |node| (workload, node))
+        })
         .collect();
     let (mut stranded, mut short) = (Vec::new(), Vec::new());
     let mut can_be_made = false;
     let serving = context.before.serving();
-    // The group with the fewest choices picks first.
-    needs.sort_by_key(|need| nodes.iter().filter(|node| node.accepts(need.group)).count());
-    for Need { group, count, own } in needs {
+    let accepts =
+        |node: &Node, workload: &Workload| node.takes(&workload.node_selector, &workload.requests);
+    // The one with the fewest choices picks first.
+    needs.sort_by_key(|need| {
+        nodes
+            .iter()
+            .filter(|node| accepts(node, need.workload))
+            .count()
+    });
+    for need in needs {
+        let Need {
+            workload,
+            count,
+            own,
+            needs_room,
+        } = need;
+        let is_free = |name: &str| {
+            !taken
+                .iter()
+                .any(|(other, node)| *node == name && workload.avoids(other))
+        };
         let mut fitting: Vec<&Node> = nodes
             .iter()
             .filter(|node| {
                 let name = node.name.as_str();
-                node.accepts(group) && (own.contains(name) || free.contains(name))
+                accepts(node, workload) && (own.contains(name) || is_free(name))
             })
             .collect();
         fitting.sort_by_key(|node| !own.contains(node.name.as_str()));
-        let fits = places(group, &fitting);
+        let has_room = fitting.iter().any(|node| !own.contains(node.name.as_str()));
+        let fits = if needs_room && !has_room {
+            0
+        } else {
+            places(workload, &fitting)
+        };
         if fits < count {
             let line = format!(
                 "{}: 必要 {count} ノード、置けるノード {fits}（条件: {}）",
-                group.name,
-                conditions(group)
+                workload.name(),
+                conditions(workload)
             );
             // Fewer than run now: the change itself takes the place away.
-            if fits < own.len().min(count) && serving.contains(group.name.as_str()) {
-                can_be_made |= makes_nodes(group);
+            let is_lost = fits < own.len().min(count) && serving.contains(&workload.id);
+            if is_lost && !needs_room {
+                can_be_made |= makes_nodes(workload);
                 stranded.push(line);
             } else {
                 short.push(line);
             }
         }
-        for node in fitting.into_iter().take(count) {
-            free.remove(node.name.as_str());
-        }
+        let used: Vec<&str> = fitting
+            .into_iter()
+            .take(count)
+            .map(|node| node.name.as_str())
+            .collect();
+        taken.extend(used.into_iter().map(|node| (workload, node)));
     }
     if stranded.is_empty() && short.is_empty() {
-        report.pass("リレーを置けるノードの数が足りている");
+        report.pass("1 ノードに 1 台だけ置くものにも、ノードの数が足りている");
     }
     if !stranded.is_empty() {
         let (level, title, action) = if can_be_made {
             (
                 Level::Unknown,
-                "再起動する現用のリレーを置けるノードが、いまはありません",
-                "GKE が条件に合うノードを自動で作れることを確かめます。relay.groups に新しいグループを足す BG 手順なら、現用を止めずに確かめられます。",
+                "入れ替わる Pod を置けるノードが、いまはありません",
+                "条件に合うノードが自動で作られることを確かめます。別の Workload を立ててから入口を切り替えると、いまの Pod を止めずに確かめられます。",
             )
         } else {
             (
                 Level::Stop,
-                "再起動する現用のリレーを、置けるノードがありません",
-                "合うノードを先に用意するか、relay.groups に新しいグループを足す BG 手順にします。",
+                "入れ替わる Pod を、置けるノードがありません",
+                "合うノードを先に用意するか、別の Workload を立ててから入口を切り替えます。",
             )
         };
         report
             .add(
                 level,
                 title,
-                "リレーは番号の大きいほうから 1 台ずつ作り直されます。止まった 1 台が Pending のまま戻らず、更新はそこで止まります。現用が 1 台なら、全員がつながらなくなります。",
+                "Pod は 1 台ずつ作り直されます。止まった 1 台が Pending のまま戻らず、入れ替えはそこで止まります。1 台だけで動いているものは、つながらなくなります。",
                 action,
             )
             .because(stranded)
-            .documented_in(README_RELAYS);
+            .documented_in(KUBERNETES);
     }
     if !short.is_empty() {
         report
             .add(
                 Level::Caution,
-                "リレーを置くノードが足りません",
-                "リレーは 1 ノードに 1 台です。ノードが自動で増えないと Pending のまま起動しません。",
+                "Pod を置くノードが足りません",
+                "1 ノードに 1 台だけ置く決まりがあります。ノードが自動で増えないと Pending のまま起動せず、入れ替えは進みません。",
                 "ノードプールの自動スケールの上限を確かめるか、先にノードを増やします。",
             )
             .because(short)
-            .documented_in(README_RELAYS);
+            .documented_in(KUBERNETES);
     }
 }
 
 /// GKE makes nodes for a compute class when a Pod asks for one, and what the
-/// template tolerates is more than `Node::accepts` knows.
-fn makes_nodes(group: &RelayGroup) -> bool {
-    group
+/// template tolerates is more than `Node::takes` knows.
+fn makes_nodes(workload: &Workload) -> bool {
+    workload
         .node_selector
         .contains_key("cloud.google.com/compute-class")
-        || group.template["spec"]["tolerations"].is_array()
+        || workload.template["spec"]["tolerations"].is_array()
 }
 
-/// What a relay needs to come back after its restart, where nobody can tell from
-/// here whether it gets it.
+/// What a Pod needs to come back, where nobody can tell from here whether it
+/// gets it.
 fn new_demands(context: &Context, report: &mut Report) {
     let serving = context.before.serving();
     let used: BTreeSet<&str> = context
         .before
         .running()
-        .flat_map(RelayGroup::storage_classes)
+        .flat_map(Workload::storage_classes)
         .collect();
     let mut demands = Vec::new();
-    for (old, new) in context.kept() {
-        if !serving.contains(new.name.as_str()) {
+    let mut safe = Vec::new();
+    for (old, new) in context.replaced() {
+        if !serving.contains(&new.id) {
+            continue;
+        }
+        // The old Pods stay until a new one is Ready.
+        let is_safe = !new.is_stateful()
+            && matches!(new.rollout, Rollout::Rolling { surge: 1.., .. })
+            && left_over(new) > 0
+            && new.has_readiness_probe();
+        let name = new.name();
+        if is_safe {
+            safe.push(name);
             continue;
         }
         if !old.requests.holds(&new.requests) {
             demands.push(format!(
-                "{}: 要求が {} → {}",
-                new.name, old.requests, new.requests
+                "{name}: 要求が {} → {}",
+                old.requests, new.requests
             ));
         }
         let runs_somewhere = context.live().is_some_and(|live| {
@@ -1251,13 +1178,19 @@ fn new_demands(context: &Context, report: &mut Report) {
         });
         if old.image != new.image && !runs_somewhere {
             demands.push(format!(
-                "{}: まだ動いたことのないイメージ {}",
-                new.name, new.image
+                "{name}: まだ動いたことのないイメージ {}",
+                new.image
             ));
         }
         for class in new.storage_classes().difference(&used) {
-            demands.push(format!("{}: ディスクの StorageClass {class}", new.name));
+            demands.push(format!("{name}: ディスクの StorageClass {class}"));
         }
+    }
+    if !safe.is_empty() {
+        report.pass(format!(
+            "新しい Pod が起動しなくても、{} の前の Pod が残る",
+            join(safe)
+        ));
     }
     if demands.is_empty() {
         return;
@@ -1265,41 +1198,31 @@ fn new_demands(context: &Context, report: &mut Report) {
     report
         .add(
             Level::Unknown,
-            "再起動した現用のリレーが起動できるかを、確かめきれていません",
-            "起動できないと、止まった 1 台が戻らず、更新はそこで止まります。",
-            "イメージがレジストリにあること、ノードの残りの容量、StorageClass の名前を確かめます。新しいグループを足す BG 手順なら、現用を止めずに確かめられます。",
+            "入れ替わった Pod が起動できるかを、確かめきれていません",
+            "起動できないと、止めた Pod の分が戻らず、入れ替えはそこで止まります。",
+            "イメージがレジストリにあること、ノードの残りの容量、StorageClass の名前を確かめます。別の Workload を立ててから入口を切り替えると、いまの Pod を止めずに確かめられます。",
         )
         .because(demands)
-        .documented_in(README_RELAYS);
+        .documented_in(KUBERNETES);
 }
 
-/// Whether some node takes the Pods of the other services, when what they ask
-/// for changes. `nodes` says it for the relays.
+/// Whether some node takes the new Pods, when what they ask for changes.
+/// `nodes` says it for those that keep apart.
 fn placement(context: &Context, report: &mut Report) {
     let Some(live) = context.live() else { return };
-    let mut lost = Vec::new();
-    for change in context.changes {
-        if change.component.as_deref() == Some("relay")
-            || !matches!(change.effect, Effect::Started | Effect::Restarted)
-        {
-            continue;
-        }
-        let asks = |objects: &ManifestSet| {
-            let object = objects.get(&change.id.kind, &change.id.name)?;
-            let pod = &object["spec"]["template"]["spec"];
-            Some((node_selector(pod), requests(pod)))
-        };
-        let asked = asks(context.input.after);
-        if asked == asks(context.input.before) {
-            continue;
-        }
-        let Some((labels, requests)) = asked else {
-            continue;
-        };
-        let taken = matches!(&live.nodes, Fetched::Known(nodes) if nodes.iter().any(|node| node.takes(&labels, &requests)));
+    let mut lost: Vec<String> = Vec::new();
+    for new in context
+        .replaced()
+        .filter(|(old, new)| {
+            (&old.node_selector, old.requests) != (&new.node_selector, new.requests)
+        })
+        .map(|(_, new)| new)
+        .chain(context.started())
+        .filter(|new| !new.is_one_per_node())
+    {
+        let taken = matches!(&live.nodes, Fetched::Known(nodes) if nodes.iter().any(|node| node.takes(&new.node_selector, &new.requests)));
         if !taken {
-            let conditions = list_conditions(&labels, &requests, None);
-            lost.push(format!("{}（条件: {conditions}）", change.id));
+            lost.push(format!("{}（条件: {}）", new.id, conditions(new)));
         }
     }
     if lost.is_empty() {
@@ -1311,23 +1234,22 @@ fn placement(context: &Context, report: &mut Report) {
     report
         .add(
             Level::Unknown,
-            "置けるノードが見あたらないサービスがあります",
-            "合うノードがないと、新しい Pod は Pending のまま起動しません。1 台で動くサービスは、その間止まります。",
-            "nodeSelector とリソースの要求を、kubectl get nodes --show-labels と見比べます。GKE がノードを自動で作る場合は、作れる条件かを確かめます。",
+            "置けるノードが見あたらない Pod があります",
+            "合うノードがないと、新しい Pod は Pending のまま起動しません。1 台で動くものは、その間止まります。",
+            "nodeSelector とリソースの要求を、kubectl get nodes --show-labels と見比べます。ノードが自動で作られる場合は、作れる条件かを確かめます。",
         )
         .because(lost)
         .documented_in(KUBERNETES);
 }
 
 fn capacity(context: &Context, report: &mut Report) {
-    let Phase::Cutover { from, to } = context.phase else {
+    let (Phase::Cutover { from, to } | Phase::Switch { from, to }) = context.phase else {
         return;
     };
-    let count = |topology: &Topology, names: &[String]| -> u32 {
-        names
-            .iter()
-            .filter_map(|name| topology.groups.get(name))
-            .map(|group| group.replicas)
+    let count = |topology: &Topology, ids: &[ObjectId]| -> u32 {
+        ids.iter()
+            .filter_map(|id| topology.workloads.get(id))
+            .map(|workload| workload.replicas)
             .sum()
     };
     let (old, new) = (count(context.before, from), count(context.after, to));
@@ -1338,58 +1260,83 @@ fn capacity(context: &Context, report: &mut Report) {
     report
         .add(
             Level::Caution,
-            "切り替え先のリレーが少なくなります",
-            "1 台あたりのクライアントが増えます。",
-            "この台数で足りることを、CPU と帯域の実績で確かめます。",
+            "切り替え先の Pod が少なくなります",
+            "1 台あたりの接続が増えます。",
+            "この台数で足りることを、CPU やメモリの実績で確かめます。",
         )
-        .because([format!(
-            "{} {old} 台 → {} {new} 台",
-            from.join("・"),
-            to.join("・")
-        )]);
+        .because([format!("{} {old} 台 → {} {new} 台", list(from), list(to))]);
 }
 
-fn stop_time(context: &Context, report: &mut Report) {
-    // A Pod stops by the rules it was started with.
-    let stopping = context.before.running().filter(|old| {
-        context
-            .after
-            .groups
-            .get(&old.name)
-            .is_none_or(|new| new.replicas < old.replicas || new.template != old.template)
-    });
-    let mut checked = false;
-    let mut short = false;
-    for group in stopping {
-        checked = true;
-        if group.stop_secs() > group.grace_secs {
-            short = true;
-            report
-                .add(
-                    Level::Caution,
-                    format!("{} は、クライアントを移し終える前に強制終了されます", group.name),
-                    "残ったクライアントは通知なしに切れ、アイドルタイムアウトまで気づきません。",
-                    "RELAY_DRAIN_TIMEOUT_SECS を terminationGracePeriodSeconds より 5 秒以上短くします。",
-                )
-                .because([format!(
-                    "停止に最大 {} 秒必要 / 猶予 {} 秒",
-                    group.stop_secs(),
-                    group.grace_secs
-                )])
-                .documented_in(RELAY_SHUTDOWN);
+fn autoscaler(context: &Context, report: &mut Report) {
+    let mut reset = Vec::new();
+    for id in autoscaled(context.input.after).keys() {
+        let written =
+            |objects: &ManifestSet| objects.get(&id.kind, &id.name)?["spec"]["replicas"].as_u64();
+        let Some(count) = written(context.input.after) else {
+            continue;
+        };
+        let now = context.live().and_then(|live| written(&live.objects));
+        if now.is_some_and(|now| now != count) {
+            reset.push(format!(
+                "{}: いま {} 台 → {count} 台",
+                id.name,
+                now.unwrap_or_default()
+            ));
         }
     }
-    if checked && !short {
-        report.pass("停止の猶予は、クライアントを移す時間より長い");
+    if !reset.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "自動で増えた台数が、適用で values の台数に戻ります",
+                "HorizontalPodAutoscaler が台数を決めていますが、チャートも replicas を書いています。適用した直後は Pod が減り、また増えるまで足りないことがあります。",
+                "自動で台数を決めるときは、チャートに replicas を書かないようにします。",
+            )
+            .because(reset)
+            .documented_in("Kubernetes ドキュメント「Horizontal Pod Autoscaling」");
     }
+    let limits: Vec<String> = context
+        .changes
+        .iter()
+        .filter(|change| change.id.kind == "HorizontalPodAutoscaler")
+        .flat_map(|change| {
+            let fields = change.fields.iter();
+            let target = change.id.to_string();
+            fields
+                .filter(|field| field.path.starts_with("spec."))
+                .map(move |field| evidence(&target, field))
+        })
+        .collect();
+    if !limits.is_empty() {
+        report
+            .add(
+                Level::Caution,
+                "自動で台数を決める条件が変わります",
+                "上限を下げると、混んだときに足りなくなります。下限を下げると、空いている時間に Pod が減ります。",
+                "いまの台数と、混む時間の台数が、新しい範囲に入ることを確かめます。",
+            )
+            .because(limits);
+    }
+}
+
+/// Tags that a registry points at another build from time to time.
+fn is_moving(tag: &str) -> bool {
+    matches!(
+        tag,
+        "latest" | "main" | "master" | "stable" | "edge" | "nightly" | "dev" | "develop"
+    )
 }
 
 fn image(context: &Context, report: &mut Report) {
-    let moving: Vec<String> = context
-        .after
-        .running()
-        .filter(|group| matches!(group.tag(), "master" | "main" | "latest"))
-        .map(|group| format!("{}: {}", group.name, group.image))
+    let fresh = || {
+        context
+            .replaced()
+            .map(|(_, new)| new)
+            .chain(context.started())
+    };
+    let moving: Vec<String> = fresh()
+        .filter(|new| is_moving(image_tag(&new.image)))
+        .map(|new| format!("{}: {}", new.name(), new.image))
         .collect();
     if !moving.is_empty() {
         report
@@ -1397,30 +1344,33 @@ fn image(context: &Context, report: &mut Report) {
                 Level::Caution,
                 "イメージのタグが、中身の変わるタグです",
                 "再起動やノードの移動のたびに、違うビルドが動く可能性があります。",
-                "本番では image.tag にコミット SHA を指定します。",
+                "values のタグに、コミットの SHA かバージョンを指定します。",
             )
-            .because(moving)
-            .documented_in(README_INSTALL);
-    } else if context.after.running().next().is_some() {
-        report.pass("リレーのイメージは固定されている");
+            .because(moving);
+    } else if fresh().next().is_some() {
+        report.pass("新しく動く Pod のイメージは固定されている");
     }
-    if let Phase::Prepare { groups } = context.phase {
-        for name in groups {
-            let Some(new) = context.after.groups.get(name) else {
-                continue;
-            };
+    if let Phase::Prepare { workloads } = context.phase {
+        for new in workloads
+            .iter()
+            .filter_map(|id| context.after.workloads.get(id))
+        {
             if let Some(old) = context.before.running().find(|old| old.image == new.image) {
                 report
                     .add(
                         Level::Caution,
-                        format!("新しい {name} のイメージが、今の {} と同じです", old.name),
-                        "切り替えてもリレーのバージョンは変わりません。",
                         format!(
-                            "更新が目的なら、relay.groups.{name}.image.tag を新しいタグにします。"
+                            "新しい {} のイメージが、今の {} と同じです",
+                            new.name(),
+                            old.name()
+                        ),
+                        "切り替えても、動く版は変わりません。",
+                        format!(
+                            "更新が目的なら、{} のタグを新しいものにします。",
+                            new.name()
                         ),
                     )
-                    .because([new.image.clone()])
-                    .documented_in(README_UPDATE);
+                    .because([new.image.clone()]);
             }
         }
     }
@@ -1468,175 +1418,87 @@ fn image_name(context: &Context, report: &mut Report) {
         .documented_in(KUBERNETES);
 }
 
-fn sessions(context: &Context, report: &mut Report) {
-    if !context.phase.moves_clients() {
+/// How much is cut off, when the team measures it.
+fn load(context: &Context, report: &mut Report) {
+    if !context.phase.cuts_connections() {
         return;
     }
     let Some(live) = context.live() else { return };
-    let served = context.before.serving();
-    let reason = match &live.sessions {
-        Fetched::Unavailable(reason) => Some(reason.clone()),
-        Fetched::Known(_) => None,
-    };
-    let counts: Option<Vec<(&str, u64)>> = served
-        .iter()
-        .map(|group| Some((*group, live.group_sessions(group)?)))
-        .collect();
-    let advice = "クライアントの少ない時間に適用します。";
-    let effect = if context.targets().is_empty() {
-        "リレーが止まるたびに、そのリレーのセッションが移るか、切れます。"
-    } else {
-        "切り替え後の約 10 秒は、共有アドレスへの新しい接続に数秒かかるか、失敗します。"
-    };
+    let Some(measure) = &live.load else { return };
+    let name = &measure.name;
+    let counts: Option<Vec<(&ObjectId, u64)>> = context
+        .before
+        .serving()
+        .into_iter()
+        // It may count only some of the programs.
+        .filter(|id| measure.counts.known().is_none() || live.is_measured(id))
+        .map(|id| Some((id, live.total_load(id)?)))
+        .collect::<Option<Vec<_>>>()
+        .filter(|counts| !counts.is_empty());
+    let effect = "Pod が止まるたびに、その Pod の分が切れます。";
+    let advice = "少ない時間に適用します。";
     match counts {
         Some(counts) => {
             let total: u64 = counts.iter().map(|(_, count)| count).sum();
             report
                 .add(
                     Level::Note,
-                    format!("いま {total} セッションがつながっています"),
+                    format!("いま {total} {name}あります"),
                     effect,
                     advice,
                 )
                 .because(
                     counts
                         .iter()
-                        .map(|(group, count)| format!("{group}: {count} セッション")),
-                )
-                .documented_in(README_UPDATE);
+                        .map(|(id, count)| format!("{}: {count} {name}", id.name)),
+                );
         }
         None => {
+            let reason = measure.counts.reason().map(str::to_owned);
             report
                 .add(
                     Level::Unknown,
-                    "接続中のセッション数が分かりません",
-                    format!("影響を受けるクライアントの数を示せません。{effect}"),
+                    format!("いまの{name}の数が分かりません"),
+                    format!("影響を受ける数を示せません。{effect}"),
                     advice,
                 )
-                .because([reason
-                    .unwrap_or_else(|| "一部のリレーが Redis に登録されていません".to_owned())])
-                .documented_in(README_UPDATE);
+                .because([reason.unwrap_or_else(|| "数を読めない Pod があります".to_owned())]);
         }
     }
 }
 
-/// What operators notice when a service other than the relays restarts.
-const SERVICES: &[(&str, Level, &str)] = &[
-    (
-        "vts",
-        Level::Caution,
-        "認証が止まる間、リレーへの新しい接続は失敗します。接続中のセッションは続きます。",
-    ),
-    (
-        "redis",
-        Level::Caution,
-        "リレー間の経路情報が消え、リレーが登録し直すまで約 5 秒、別のリレーの配信を新しく視聴できません。",
-    ),
-    (
-        "ingest-gateway",
-        Level::Caution,
-        "取り込み中の RTMP・RTMPS・SRT の配信がすべて切れます。配信側の再接続が必要です。",
-    ),
-    (
-        "bot-dispatcher",
-        Level::Note,
-        "再起動の間、ボットと録画を開始できません。動作中のボットは続きます。",
-    ),
-    (
-        "recorder",
-        Level::Note,
-        "再生中の録画が切れることがあります。録画中の Job は続きます。",
-    ),
-    (
-        "temporary-apps",
-        Level::Note,
-        "再起動の間、一時アプリのトークンを発行できません。",
-    ),
-    (
-        "observability",
-        Level::Note,
-        "統計の表示が一時的に止まります。",
-    ),
-    (
-        "otel-collector",
-        Level::Note,
-        "再起動の間のログとトレースが欠けることがあります。",
-    ),
-    (
-        "clickhouse",
-        Level::Note,
-        "統計とログの保存と表示が一時的に止まります。",
-    ),
-    (
-        "hyperdx",
-        Level::Note,
-        "ログの検索画面が一時的に止まります。",
-    ),
-    (
-        "hyperdx-mongo",
-        Level::Note,
-        "ログの検索画面が一時的に止まります。",
-    ),
-    ("qdrant", Level::Note, "録画の検索が一時的に止まります。"),
-];
-
-fn services(context: &Context, report: &mut Report) {
-    for change in context.changes {
-        let Some(component) = change.component.as_deref().filter(|name| *name != "relay") else {
-            continue;
-        };
-        let stops = match change.effect {
-            Effect::Stopped => true,
-            Effect::Restarted => false,
-            _ => continue,
-        };
-        let known = SERVICES.iter().find(|(name, ..)| *name == component);
-        // Redis comes and goes with the number of relays; the redis rule says so.
-        if stops && component == "redis" {
-            continue;
-        }
-        let (level, impact) = known.map_or(
-            (
-                Level::Caution,
-                "影響は登録されていません。サービスの担当者に確認します。",
-            ),
-            |(_, level, impact)| (*level, *impact),
-        );
-        let evidence = change
-            .fields
-            .iter()
-            .filter(|field| field.path.starts_with("spec.template"))
-            .map(|field| {
-                format!(
-                    "{}: {} → {}",
-                    field
-                        .path
-                        .trim_start_matches("spec.template.spec.")
-                        .trim_start_matches("spec.template."),
-                    field.before.as_deref().unwrap_or("なし"),
-                    field.after.as_deref().unwrap_or("なし")
-                )
-            });
-        if stops {
-            report
-                .add(
-                    Level::Caution,
-                    format!("{component} がなくなります"),
-                    "このサービスは変更後に動きません。",
-                    "使っている人がいないことを確かめます。",
-                )
-                .because([change.id.to_string()]);
-        } else {
-            report
-                .add(
-                    level,
-                    format!("{component} が再起動します"),
-                    impact,
-                    "影響を受ける人に知らせてから適用します。",
-                )
-                .because(evidence);
-        }
+/// Helm runs these around the change, and undoing the change does not undo
+/// what they did.
+fn hooks(context: &Context, report: &mut Report) {
+    let is_first = context.input.before.is_empty();
+    let runs: Vec<String> = context
+        .input
+        .hooks
+        .iter()
+        .filter_map(|(id, value)| {
+            let hook = value["metadata"]["annotations"]["helm.sh/hook"].as_str()?;
+            let when = hook.split(',').map(str::trim).find_map(|hook| match hook {
+                "pre-install" if is_first => Some("適用の前"),
+                "pre-upgrade" if !is_first => Some("適用の前"),
+                "post-install" if is_first => Some("適用の後"),
+                "post-upgrade" if !is_first => Some("適用の後"),
+                _ => None,
+            })?;
+            matches!(id.kind.as_str(), "Job" | "Pod").then(|| format!("{when}: {id}"))
+        })
+        .collect();
+    if runs.is_empty() {
+        return;
     }
+    report
+        .add(
+            Level::Note,
+            "適用のときに、Helm のフックが動きます",
+            "失敗すると適用も失敗します。データベースの移行などは、前の版に戻しても元には戻りません。",
+            "何をするフックかを確かめ、データを変えるものなら控えを取ってから適用します。",
+        )
+        .because(runs)
+        .documented_in("Helm ドキュメント「Chart Hooks」");
 }
 
 /// The Secrets the Pods cannot start without, each with who needs it.
@@ -1714,7 +1576,7 @@ fn missing_secrets(context: &Context, report: &mut Report) {
                 .add(
                     Level::Stop,
                     "必要な Secret がクラスタにありません",
-                    "Pod が起動できません。1 台ずつ入れ替わるリレーは、最初の 1 台が止まったまま進まなくなります。",
+                    "Pod が起動できません。1 台ずつ入れ替わるものは、最初の 1 台が止まったまま進まなくなります。",
                     "先に Secret を作るか、values の名前を直します。",
                 )
                 .because(missing)

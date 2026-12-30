@@ -7,7 +7,10 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{object::ManifestSet, relay::RelayGroup};
+use crate::{
+    object::{ManifestSet, ObjectId},
+    topology::Workload,
+};
 
 /// Something Cutover asked for. What it could not read stays visible as such:
 /// a rule must handle `Unavailable`, and may never read it as "fine".
@@ -50,8 +53,29 @@ pub struct LiveState {
     pub objects: ManifestSet,
     pub pods: Vec<Pod>,
     pub nodes: Fetched<Vec<Node>>,
-    /// Client sessions by relay, that is, by Pod name.
-    pub sessions: Fetched<BTreeMap<String, RelayPresence>>,
+    /// `None` when the team has not said what to count.
+    #[serde(default)]
+    pub load: Option<Load>,
+}
+
+/// How much each Pod carries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Load {
+    /// What is counted, such as 接続.
+    pub name: String,
+    /// By Pod name.
+    pub counts: Fetched<BTreeMap<String, Count>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Count {
+    pub value: u64,
+    /// The Pod says that it is sending its clients away.
+    #[serde(default)]
+    pub leaving: bool,
+    /// When the Pod itself wrote this down. `None` when somebody measured it.
+    #[serde(default)]
+    pub written_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,8 +126,11 @@ impl Release {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pod {
     pub name: String,
-    pub component: Option<String>,
-    pub relay_group: Option<String>,
+    /// What made it. `None` for the Pod of a Job, and for one on its own.
+    pub workload: Option<ObjectId>,
+    /// Made from the template the workload has now. `None` when nothing tells.
+    #[serde(default)]
+    pub is_current: Option<bool>,
     pub node: Option<String>,
     pub ready: bool,
     pub terminating: bool,
@@ -195,16 +222,7 @@ fn quantity(text: &str) -> Option<f64> {
     Some(number.parse::<f64>().ok()? * factor)
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RelayPresence {
-    pub client_sessions: u64,
-    pub draining: bool,
-    pub public_host: String,
-    /// When the relay last wrote this; it does so every 5 s.
-    pub updated_at_ms: i64,
-}
-
-/// What a relay's public name answers, seen from this machine.
+/// What a public name answers, seen from this machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Endpoint {
     pub addresses: Vec<IpAddr>,
@@ -258,14 +276,31 @@ impl Pod {
         !self.ready && self.restarts == 0 && self.problem.is_some() && !self.finished
     }
 
-    pub fn all(objects: &ManifestSet) -> Vec<Self> {
-        objects
-            .of_kind("Pod")
-            .map(|(name, value)| Self::parse(name, value))
+    pub(crate) fn serves(&self) -> bool {
+        self.ready && !self.terminating
+    }
+
+    /// The Pods of these workloads.
+    pub fn of(workloads: &ManifestSet, pods: &ManifestSet) -> Vec<Self> {
+        pods.of_kind("Pod")
+            .filter_map(|(name, value)| {
+                let id = owner(value)?;
+                let workload = workloads.get(&id.kind, &id.name)?;
+                Some(Self {
+                    is_current: is_current(&id, workload, value),
+                    workload: Some(id),
+                    ..Self::parse(name, value)
+                })
+            })
             .collect()
     }
 
-    fn parse(name: &str, value: &Value) -> Self {
+    /// Whether it runs what its workload asks for now.
+    pub fn is_up_to_date(&self, workload: &Workload) -> bool {
+        self.is_current.unwrap_or(self.image == workload.image)
+    }
+
+    pub(crate) fn parse(name: &str, value: &Value) -> Self {
         let phase = value["status"]["phase"].as_str().unwrap_or_default();
         let containers = value["status"]["containerStatuses"].as_array();
         let waiting = containers.into_iter().flatten().find_map(|container| {
@@ -291,8 +326,8 @@ impl Pod {
         });
         Self {
             name: name.to_owned(),
-            component: text(value, "/metadata/labels/app.kubernetes.io~1name"),
-            relay_group: text(value, "/metadata/labels/moq-wasm.io~1relay-group"),
+            workload: None,
+            is_current: None,
             node: text(value, "/spec/nodeName"),
             ready: is_true(condition(value, "Ready")),
             terminating: value["metadata"]["deletionTimestamp"].is_string(),
@@ -315,6 +350,41 @@ impl Pod {
                 end - SignedDuration::from_secs(grace.unwrap_or(0))
             }),
         }
+    }
+}
+
+/// The Deployment, StatefulSet or DaemonSet a Pod belongs to.
+fn owner(pod: &Value) -> Option<ObjectId> {
+    let owner = &pod["metadata"]["ownerReferences"][0];
+    let (kind, name) = (owner["kind"].as_str()?, owner["name"].as_str()?);
+    if kind != "ReplicaSet" {
+        return Some(ObjectId::new(kind, name));
+    }
+    let hash = pod["metadata"]["labels"]["pod-template-hash"].as_str()?;
+    let deployment = name.strip_suffix(hash)?.strip_suffix('-')?;
+    Some(ObjectId::new("Deployment", deployment))
+}
+
+/// ponytail: a DaemonSet does not say which revision is the newest, so its
+/// Pods are told apart by their image. Its ControllerRevisions would tell.
+fn is_current(id: &ObjectId, workload: &Value, pod: &Value) -> Option<bool> {
+    let status = &workload["status"];
+    // Until the controller has seen a new template, every Pod is of an old one.
+    if status["observedGeneration"].as_u64()? < workload["metadata"]["generation"].as_u64()? {
+        return Some(false);
+    }
+    match id.kind.as_str() {
+        "StatefulSet" => Some(
+            pod["metadata"]["labels"]["controller-revision-hash"].as_str()?
+                == status["updateRevision"].as_str()?,
+        ),
+        "Deployment" => {
+            // It names its new ReplicaSet in quotes, whatever it says about it.
+            let progress = condition(workload, "Progressing")?["message"].as_str()?;
+            let newest = progress.split('"').nth(1)?;
+            Some(newest == pod["metadata"]["ownerReferences"][0]["name"].as_str()?)
+        }
+        _ => None,
     }
 }
 
@@ -351,11 +421,6 @@ impl Node {
         }
     }
 
-    /// Whether a relay of `group` can run here once the node is free.
-    pub fn accepts(&self, group: &RelayGroup) -> bool {
-        self.takes(&group.node_selector, &group.requests)
-    }
-
     /// Whether a Pod that asks for this can run here once the node is free.
     pub(crate) fn takes(&self, labels: &BTreeMap<String, String>, requests: &Resources) -> bool {
         self.ready
@@ -369,9 +434,45 @@ impl Node {
     }
 }
 
-/// Parses what the read-only Redis script in `collect` prints: one JSON object
-/// per relay, or an empty table.
-pub fn parse_presence(output: &str) -> Result<BTreeMap<String, RelayPresence>> {
+/// The counts in what Prometheus answers to a query, by the label `pod`.
+pub fn parse_prometheus(text: &str) -> Result<BTreeMap<String, Count>> {
+    let value: Value = serde_json::from_str(text).context("Prometheus の応答を読めません")?;
+    let result = value["data"]["result"].as_array();
+    let result = result.with_context(|| match value["error"].as_str() {
+        Some(error) => format!("Prometheus がエラーを返しました: {error}"),
+        None => "Prometheus の応答に結果がありません".to_owned(),
+    })?;
+    anyhow::ensure!(
+        result
+            .iter()
+            .all(|series| series["metric"]["pod"].is_string()),
+        "Prometheus の結果に pod のラベルがありません。sum by (pod) (…) の形にしてください"
+    );
+    let mut counts: BTreeMap<String, Count> = BTreeMap::new();
+    for series in result {
+        let number = series["value"][1]
+            .as_str()
+            .and_then(|text| text.parse().ok());
+        let Some((pod, number)) = series["metric"]["pod"].as_str().zip(number) else {
+            continue;
+        };
+        let number: f64 = number;
+        if number.is_finite() {
+            let count = counts.entry(pod.to_owned()).or_insert(Count {
+                value: 0,
+                leaving: false,
+                written_at: None,
+            });
+            // Only nothing at all is 0.
+            count.value += number.ceil().max(0.0) as u64;
+        }
+    }
+    Ok(counts)
+}
+
+/// Parses what the read-only Redis script in `exec` prints: one JSON object
+/// per relay of moq-wasm, or an empty table.
+pub fn parse_registry(output: &str) -> Result<BTreeMap<String, Count>> {
     let value: Value = serde_json::from_str(output.trim()).context("Redis の応答を読めません")?;
     // Lua's cjson prints an empty table as `{}`.
     let Some(relays) = value.as_array() else {
@@ -385,13 +486,15 @@ pub fn parse_presence(output: &str) -> Result<BTreeMap<String, RelayPresence>> {
             anyhow::ensure!(!id.is_empty(), "relay_id のない登録があります");
             Ok((
                 id.to_owned(),
-                RelayPresence {
-                    client_sessions: field("client_sessions")
+                Count {
+                    value: field("client_sessions")
                         .parse()
                         .with_context(|| format!("{id} の client_sessions を読めません"))?,
-                    draining: field("status") == "draining",
-                    public_host: field("public_host").to_owned(),
-                    updated_at_ms: field("updated_at").parse().unwrap_or_default(),
+                    leaving: field("status") == "draining",
+                    written_at: field("updated_at")
+                        .parse()
+                        .ok()
+                        .and_then(|at| Timestamp::from_millisecond(at).ok()),
                 },
             ))
         })
@@ -399,55 +502,142 @@ pub fn parse_presence(output: &str) -> Result<BTreeMap<String, RelayPresence>> {
 }
 
 impl LiveState {
-    /// Relay Pods of a group that exist now, finished ones left out.
-    pub fn relay_pods<'a>(&'a self, group: &'a str) -> impl Iterator<Item = &'a Pod> {
-        self.pods.iter().filter(move |pod| {
-            pod.component.as_deref() == Some("relay")
-                && pod.relay_group.as_deref().unwrap_or("main") == group
-                && !pod.finished
-        })
+    /// The Pods of a workload that exist now, finished ones left out.
+    pub fn pods_of<'a>(&'a self, id: &'a ObjectId) -> impl Iterator<Item = &'a Pod> {
+        self.pods
+            .iter()
+            .filter(move |pod| pod.workload.as_ref() == Some(id) && !pod.finished)
     }
 
-    /// The client sessions of a relay, or `None` when nobody can tell.
-    pub fn sessions_of(&self, pod: &Pod) -> Option<u64> {
+    fn counts(&self) -> Option<&BTreeMap<String, Count>> {
+        self.load.as_ref()?.counts.known()
+    }
+
+    /// What a Pod carries, or `None` when nobody can tell.
+    pub fn load_of(&self, pod: &Pod) -> Option<u64> {
         // What an earlier Pod with its name wrote stays there for a while.
-        let own = |presence: &&RelayPresence| {
-            presence.updated_at_ms == 0
-                || pod
-                    .created_at
-                    .is_none_or(|created| presence.updated_at_ms >= created.as_millisecond())
+        let own = |count: &&Count| {
+            count
+                .written_at
+                .zip(pod.created_at)
+                .is_none_or(|(written, created)| written >= created)
         };
-        match self.sessions.known()?.get(&pod.name).filter(own) {
-            Some(presence) => Some(presence.client_sessions),
-            // A relay registers when it starts, so this one has yet to.
+        match self.counts()?.get(&pod.name).filter(own) {
+            Some(count) => Some(count.value),
+            // Nobody is sent to a Pod before it is Ready.
             None if !pod.ready && !pod.terminating && pod.restarts == 0 => Some(0),
             None => None,
         }
     }
 
-    /// The sessions of a group, or `None` when any of its relays is unknown.
-    pub fn group_sessions(&self, group: &str) -> Option<u64> {
-        self.sessions.known()?;
-        self.relay_pods(group)
-            .map(|pod| self.sessions_of(pod))
-            .sum()
+    /// Whether the counts say anything about the Pods of a workload.
+    pub fn is_measured(&self, id: &ObjectId) -> bool {
+        self.counts()
+            .is_some_and(|counts| self.pods_of(id).any(|pod| counts.contains_key(&pod.name)))
     }
 
-    /// The addresses of the Service a relay has for itself, which has the name
-    /// of its Pod. `None` when that is no load balancer.
-    pub fn own_addresses(&self, relay: &str) -> Option<Vec<IpAddr>> {
-        let service = self.objects.get("Service", relay)?;
-        (service["spec"]["type"] == "LoadBalancer").then(|| self.load_balancer_ips(relay))
+    /// What a workload carries, or `None` when any of its Pods is unknown.
+    pub fn total_load(&self, id: &ObjectId) -> Option<u64> {
+        self.counts()?;
+        self.pods_of(id).map(|pod| self.load_of(pod)).sum()
     }
 
-    /// The external addresses of a Service.
-    pub fn load_balancer_ips(&self, service: &str) -> Vec<IpAddr> {
+    /// The new Pods of a Deployment did not come up in time.
+    pub fn is_overdue(&self, id: &ObjectId) -> bool {
         self.objects
-            .get("Service", service)
-            .and_then(|service| service["status"]["loadBalancer"]["ingress"].as_array())
+            .get(&id.kind, &id.name)
+            .and_then(|object| condition(object, "Progressing"))
+            .is_some_and(|condition| condition["reason"] == "ProgressDeadlineExceeded")
+    }
+
+    /// The external addresses of a Service or an Ingress.
+    pub fn addresses(&self, id: &ObjectId) -> Vec<IpAddr> {
+        self.objects
+            .get(&id.kind, &id.name)
+            .and_then(|object| object["status"]["loadBalancer"]["ingress"].as_array())
             .into_iter()
             .flatten()
             .filter_map(|ingress| ingress["ip"].as_str()?.parse().ok())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn objects(value: Value) -> ManifestSet {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn pod(name: &str, set: &str, hash: &str) -> Value {
+        json!({"kind": "Pod", "metadata": {
+            "name": name,
+            "labels": {"pod-template-hash": hash, "controller-revision-hash": hash},
+            "ownerReferences": [{"kind": if set.ends_with(hash) { "ReplicaSet" } else { "StatefulSet" }, "name": set}],
+        }})
+    }
+
+    #[test]
+    fn old_pods_are_told_from_new_ones() {
+        let workloads = |seen: u64| {
+            objects(json!([
+                {"kind": "Deployment", "metadata": {"name": "web", "generation": 4}, "status": {
+                    "observedGeneration": seen,
+                    "conditions": [{"type": "Progressing", "message": "ReplicaSet \"web-new1\" is progressing."}],
+                }},
+                {"kind": "StatefulSet", "metadata": {"name": "db", "generation": 1},
+                 "status": {"observedGeneration": 1, "updateRevision": "db-b"}},
+            ]))
+        };
+        let pods = objects(json!([
+            pod("web-old1-a", "web-old1", "old1"),
+            pod("web-new1-b", "web-new1", "new1"),
+            pod("db-0", "db", "db-a"),
+            pod("db-1", "db", "db-b"),
+            // Of another release in the same namespace.
+            pod("mail-x-c", "mail-x", "x"),
+        ]));
+        let current = |seen| -> Vec<(String, Option<bool>)> {
+            Pod::of(&workloads(seen), &pods)
+                .into_iter()
+                .map(|pod| (pod.name, pod.is_current))
+                .collect()
+        };
+        assert_eq!(
+            current(4),
+            [
+                ("db-0".to_owned(), Some(false)),
+                ("db-1".to_owned(), Some(true)),
+                ("web-new1-b".to_owned(), Some(true)),
+                ("web-old1-a".to_owned(), Some(false)),
+            ]
+        );
+        assert!(
+            current(3)
+                .iter()
+                .filter(|(name, _)| name.starts_with("web"))
+                .all(|(_, current)| *current == Some(false))
+        );
+    }
+
+    #[test]
+    fn counts_from_prometheus() {
+        let answer = |result: Value| json!({"status": "success", "data": {"result": result}});
+        let counts = parse_prometheus(
+            &answer(json!([
+                {"metric": {"pod": "web-a"}, "value": [1.0, "12.4"]},
+                {"metric": {"pod": "web-b"}, "value": [1.0, "NaN"]},
+            ]))
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(counts["web-a"].value, 13);
+        assert!(!counts.contains_key("web-b"));
+        let without = answer(json!([{"metric": {}, "value": [1.0, "3"]}])).to_string();
+        assert!(parse_prometheus(&without).is_err());
+        assert!(parse_prometheus(r#"{"status": "error", "error": "parse error"}"#).is_err());
     }
 }

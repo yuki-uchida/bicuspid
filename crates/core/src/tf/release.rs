@@ -1,4 +1,4 @@
-//! The Helm release a plan changes, so that its effect on the relays is judged
+//! The Helm release a plan changes, so that its effect on the Pods is judged
 //! exactly like a `helm upgrade`.
 
 use std::{
@@ -177,7 +177,7 @@ mod tests {
 
     fn plan(after: Value, unknown: Value) -> String {
         json!({"resource_changes": [
-            {"type": "helm_release", "change": {"after": {"name": "other", "namespace": "moqt"}, "after_unknown": {}}},
+            {"type": "helm_release", "change": {"after": {"name": "other", "namespace": "shop"}, "after_unknown": {}}},
             {"type": "helm_release", "change": {"after": after, "after_unknown": unknown}}
         ]})
         .to_string()
@@ -185,10 +185,10 @@ mod tests {
 
     #[test]
     fn everything_terraform_passes_to_helm_is_passed_on() {
-        let after = json!({"name": "moqt", "namespace": "moqt", "chart": "../chart", "values": ["a: 1", "a: 2"],
+        let after = json!({"name": "shop", "namespace": "shop", "chart": "../chart", "values": ["a: 1", "a: 2"],
             "set": [{"name": "x", "value": "1", "type": "string"}], "set_sensitive": [{"name": "auth.token", "value": "hunter2"}],
             "set_list": [{"name": "l", "value": ["p", "q"]}], "reuse_values": false, "postrender": null});
-        let inputs = inputs(&plan(after, json!({})), Path::new("/infra"), "moqt", "moqt").unwrap();
+        let inputs = inputs(&plan(after, json!({})), Path::new("/infra"), "shop", "shop").unwrap();
         assert_eq!(inputs.chart, Path::new("/infra/../chart"));
         assert_eq!(std::fs::read_to_string(&inputs.values[1]).unwrap(), "a: 2");
         assert_eq!(inputs.set[0], ("--set", "l={p,q}".into()));
@@ -206,11 +206,11 @@ mod tests {
 
     #[test]
     fn what_cannot_be_rendered_faithfully_is_refused() {
-        let base = || json!({"name": "moqt", "namespace": "moqt", "chart": "../chart", "values": ["a: 1"]});
+        let base = || json!({"name": "shop", "namespace": "shop", "chart": "../chart", "values": ["a: 1"]});
         let refuse = |edit: fn(&mut Value), unknown: Value, reason: &str| {
             let mut after = base();
             edit(&mut after);
-            let error = inputs(&plan(after, unknown), Path::new("/infra"), "moqt", "moqt")
+            let error = inputs(&plan(after, unknown), Path::new("/infra"), "shop", "shop")
                 .err()
                 .unwrap()
                 .to_string();

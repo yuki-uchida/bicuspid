@@ -1,9 +1,9 @@
-//! The place, seen from above at an angle. A relay is a block as high as it has
-//! clients. Every box is what the drawing takes up on the screen: the lowest
-//! part of it is the ground the thing stands on.
+//! The place, seen from above at an angle. A Pod is a block as high as what is
+//! counted for it. Every box is what the drawing takes up on the screen: the
+//! lowest part of it is the ground the thing stands on.
 
 use cutover_core::{
-    map::State,
+    map::{Group, State},
     scene::{Key, Scene},
 };
 use gpui_kit::assets::IconName;
@@ -12,16 +12,20 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{
-    Frame, Shot, at,
+    Amount, Frame, Shot, at, called,
     flow::corner,
     ink::{At, Pen, Rect},
-    mark_color, number, place, sign, state_color,
+    lanes, mark_color, number, place, sign, state_color,
 };
 use crate::draw::mono;
 
 /// Height over width of a square on the ground.
 const FLAT: f32 = 0.577;
 const TALL: f32 = 108.;
+/// All alike where nothing is counted.
+const SAME: f32 = 34.;
+/// How wide a block is that has a cell for itself.
+const BLOCK: f32 = 0.62;
 /// How far cells are apart, in cells.
 const STEP: f32 = 1.14;
 
@@ -54,15 +58,21 @@ fn grid(cells: usize) -> (usize, usize) {
 }
 
 pub fn arrange(scene: &Scene, width: f32) -> Frame {
-    // Clients, address and groups are above, as in the flat picture.
+    // Clients, entries and lanes are above, as in the flat picture.
     let mut frame = Frame {
         boxes: place::arrange(scene, width)
             .boxes
             .into_iter()
-            .filter(|(key, _)| matches!(key, Key::Clients | Key::Address | Key::Group(_)))
+            .filter(|(key, _)| match key {
+                Key::Clients | Key::Entry(_) => true,
+                Key::Group(id) => scene.front.contains(id),
+                _ => false,
+            })
             .collect(),
         height: 0.,
     };
+    let above = frame.boxes.values().map(|rect| rect.bottom());
+    let above = above.fold(80., f32::max) + 38.;
     let zones = place::zones(scene);
     let sizes: Vec<(usize, usize)> = zones
         .iter()
@@ -78,8 +88,8 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
     let half = At(cell / 2., cell * FLAT / 2.);
     let wide = (long + deep) * half.0;
     let left = (width - wide) / 2. + deep * half.0;
-    let top = 118. + TALL;
-    let most = scene.map.most_sessions().max(1) as f32;
+    let top = above + TALL;
+    let most = scene.map.most_load().max(1) as f32;
     let mut along = 0.;
     for (zone, (columns, rows)) in zones.iter().zip(&sizes) {
         let spot = |index: usize| {
@@ -92,20 +102,29 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
                 cell * FLAT,
             )
         };
-        let block = |ground: Rect, name: &str| {
-            let sessions = scene
-                .map
-                .groups
-                .iter()
-                .flat_map(|group| &group.relays)
-                .find(|relay| relay.name == name)
-                .and_then(|relay| relay.sessions)
-                .unwrap_or(0) as f32;
-            let wide = cell * 0.62;
-            let high = 14. + sessions / most * (TALL - 14.);
+        // One of `count` blocks that share a cell.
+        let block = |tile: Rect, name: &str, index: usize, count: usize| {
+            let group = |group: &&Group| group.pods.iter().any(|pod| pod.name == name);
+            let is_measured = lanes(scene).find(group).is_some_and(|one| one.is_measured);
+            let load = scene.map.pods().find(|pod| pod.name == name);
+            let load = load.and_then(|pod| pod.load).unwrap_or(0) as f32;
+            let high = if is_measured {
+                14. + load / most * (TALL - 14.)
+            } else {
+                SAME
+            };
+            let across = (count as f32).sqrt().ceil().max(1.);
+            let (wide, room) = match count {
+                1 => (cell * BLOCK, 0.),
+                _ => (cell * 0.76 / across, 0.84),
+            };
+            // How far from the middle of the ground, along its two sides.
+            let off = |index: f32| ((index + 0.5) / across - 0.5) * room;
+            let index = index as f32;
+            let (x, y) = (off(index % across), off((index / across).floor()));
             Rect::new(
-                ground.middle().0 - wide / 2.,
-                ground.middle().1 + wide * FLAT / 2. - wide * FLAT - high,
+                tile.middle().0 + (x - y) * half.0 - wide / 2.,
+                tile.middle().1 + (x + y) * half.1 - wide * FLAT / 2. - high,
                 wide,
                 wide * FLAT + high,
             )
@@ -118,19 +137,20 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
             for part in place::parts_on(scene, &node.node) {
                 let place = Rect::new(sign.0, sign.1, place::slot(scene, part), place::SIGN);
                 sign.0 = place.right();
-                let key = Key::Part(part.name.clone());
+                let key = Key::Group(part.id.clone());
                 frame.boxes.entry(key).or_insert(place);
             }
-            for relay in place::on_node(scene, &node.node) {
-                frame
-                    .boxes
-                    .insert(Key::Relay(relay.to_owned()), block(tile, relay));
+            let pods = place::on_node(scene, &node.node);
+            let count = pods.len();
+            for (index, pod) in pods.into_iter().enumerate() {
+                let place = block(tile, pod, index, count);
+                frame.boxes.insert(Key::Pod(pod.to_owned()), place);
             }
         }
         for (index, key) in zone.loose.iter().enumerate() {
             let tile = spot(zone.nodes.len() + index);
             let place = match key {
-                Key::Relay(relay) => block(tile, relay),
+                Key::Pod(pod) => block(tile, pod, 0, 1),
                 _ => {
                     let (wide, middle) = (tile.w.min(150.), tile.middle());
                     Rect::new(
@@ -141,6 +161,7 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
                     )
                 }
             };
+            frame.boxes.insert(key.clone(), place);
             frame.boxes.insert(key.clone(), place);
         }
         // From the corner at the back to the one in front.
@@ -158,11 +179,16 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
 
 /// A zone keeps its size in cells, because its outline is no box.
 fn plate(shot: &Shot, rect: Rect) -> Option<[At; 4]> {
-    let cell = shot.boxes.iter().find_map(|(key, (rect, _))| match key {
-        Key::Node(_) => Some(rect.w),
-        Key::Relay(_) => Some(rect.w / 0.62),
-        _ => None,
-    })?;
+    // One of several on a node is smaller than a cell.
+    let cell = shot
+        .boxes
+        .iter()
+        .filter_map(|(key, (rect, _))| match key {
+            Key::Node(_) => Some(rect.w),
+            Key::Pod(_) => Some(rect.w / BLOCK),
+            _ => None,
+        })
+        .reduce(f32::max)?;
     let half = At(cell / 2., cell * FLAT / 2.);
     let go = |x: f32, y: f32| At(rect.x + (x - y) * half.0, rect.y + (x + y) * half.1);
     let (edge, far) = (-0.12, 0.02);
@@ -204,20 +230,19 @@ pub fn paint(shot: &Shot, pen: &mut Pen) {
     let mut things: Vec<(&Key, Rect)> = shot
         .boxes
         .iter()
-        .filter(|(key, _)| matches!(key, Key::Node(_) | Key::Relay(_)))
+        .filter(|(key, _)| matches!(key, Key::Node(_) | Key::Pod(_)))
         .map(|(key, (rect, _))| (key, *rect))
         .collect();
+    // All nodes first: a small block at the back of its node would be under it.
     things.sort_by(|(a, one), (b, other)| {
-        let depth = |key: &Key, rect: &Rect| {
-            let middle = rect.bottom() - rect.w * FLAT / 2.;
-            middle + if matches!(key, Key::Relay(_)) { 1. } else { 0. }
-        };
-        depth(a, one).total_cmp(&depth(b, other))
+        let depth = |rect: &Rect| rect.bottom() - rect.w * FLAT / 2.;
+        let is_pod = |key: &Key| matches!(key, Key::Pod(_));
+        (is_pod(a).cmp(&is_pod(b))).then(depth(one).total_cmp(&depth(other)))
     });
     for (key, rect) in things {
         match key {
             Key::Node(name) => slab(shot, key, name, rect, pen),
-            Key::Relay(name) => block(shot, key, name, rect, pen),
+            Key::Pod(name) => block(shot, key, name, rect, pen),
             _ => {}
         }
     }
@@ -257,17 +282,20 @@ fn slab(shot: &Shot, key: &Key, name: &str, rect: Rect, pen: &mut Pen) {
 
 fn block(shot: &Shot, key: &Key, name: &str, rect: Rect, pen: &mut Pen) {
     let ink = &shot.ink;
-    let Some((group, relay)) = shot.relay(name) else {
+    let Some((_, pod)) = shot.pod(name) else {
         return;
     };
     let alpha = shot.alpha(key);
-    let hue = shot.tint(key, &group.name);
     let base = up(ground(rect), 5.);
     let high = (rect.h - rect.w * FLAT).max(4.);
-    let (coming, leaving) = (relay.state.is_coming(), relay.state.is_leaving());
+    let (coming, leaving) = (pod.state.is_coming(), pod.state.is_leaving());
     // Nobody could count, so the height says nothing.
-    let is_unknown = !coming && shot.count(name).is_none();
-    let hue = if is_unknown { ink.unknown } else { hue };
+    let is_unknown = !coming && shot.amount(name) == Amount::Unknown;
+    let hue = if is_unknown {
+        ink.unknown
+    } else {
+        shot.pod_hue(name)
+    };
     let solid = if coming || is_unknown {
         0.18
     } else if leaving {
@@ -277,11 +305,11 @@ fn block(shot: &Shot, key: &Key, name: &str, rect: Rect, pen: &mut Pen) {
     };
     prism(pen, base, high, hue, alpha * solid, ink.is_dark);
     let mark = shot.scene.mark(key);
-    if coming || leaving || is_unknown || mark.is_some() || relay.state == State::Problem {
+    if coming || leaving || is_unknown || mark.is_some() || pod.state == State::Problem {
         let color = match mark {
             Some(mark) => mark_color(mark, ink),
-            None if is_unknown && relay.state == State::Ready => ink.unknown,
-            None => state_color(relay.state, ink),
+            None if is_unknown && pod.state == State::Ready => ink.unknown,
+            None => state_color(pod.state, ink),
         };
         let top = up(base, high);
         let mut outline = vec![top[0], top[1], base[1], base[2], base[3], top[3], top[0]];
@@ -335,7 +363,7 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                         .into_any_element(),
                 );
             }
-            Key::Part(name) => all.extend(place::part(shot, key, name, *rect, cx)),
+            Key::Group(id) => all.extend(place::part(shot, id, *rect, cx)),
             Key::Node(name) => {
                 let start = signs(*rect);
                 all.push(
@@ -356,12 +384,13 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                         .into_any_element(),
                 );
             }
-            Key::Relay(name) => {
-                let Some((_, relay)) = shot.relay(name) else {
+            Key::Pod(name) => {
+                let Some((group, pod)) = shot.pod(name) else {
                     continue;
                 };
-                let count = number(relay);
-                let wide = if shot.is_crowded() { 72. } else { 150. };
+                // Many names would hide each other.
+                let is_small = shot.is_crowded() || rect.w < 60.;
+                let wide = if is_small { 72. } else { 150. };
                 let box_ = Rect::new(rect.middle().0 - wide / 2., rect.y - 34., wide, 22.);
                 all.push(
                     at(box_)
@@ -377,18 +406,19 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                                 .border_1()
                                 .border_color(ink.line)
                                 .bg(cx.theme().popover)
-                                .child(sign(relay.state, shot).size_3().flex_shrink_0())
-                                // Many names would hide each other.
-                                .when(!shot.is_crowded(), |chip| {
+                                .child(sign(pod.state, shot).size_3().flex_shrink_0())
+                                .when(!is_small, |chip| {
                                     chip.child(
-                                        mono(relay.name.clone(), cx)
+                                        mono(called(pod, 100.), cx)
                                             .text_size(px(10.))
                                             .min_w_0()
-                                            .truncate()
-                                            .text_ellipsis_start(),
+                                            .truncate(),
                                     )
                                 })
-                                .child(div().text_xs().font_bold().child(count)),
+                                .children(
+                                    number(group, pod)
+                                        .map(|count| div().text_xs().font_bold().child(count)),
+                                ),
                         )
                         .children(corner(shot, key, box_))
                         .into_any_element(),

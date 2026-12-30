@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use cutover_core::{
     live::Fetched,
-    map::{self, Map, Place, Service},
+    map::{Group, Place},
+    scene::Scene,
     tf::{self, Area, Resource},
 };
 use gpui_kit::component::{
@@ -16,7 +17,7 @@ use gpui_kit::*;
 
 use crate::{
     app::Workspace,
-    draw::{card, chip, clock, heading, hue, mono, muted, relay_map, short},
+    draw::{Tints, card, chip, clock, heading, mono, muted, release_list},
     estate::View,
     space::{Load, Space},
     stage::Look,
@@ -27,24 +28,25 @@ const SLOW: Duration = Duration::from_secs(10);
 
 impl Workspace {
     pub fn now_page(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
-        let Some(live) = space.live() else {
+        let (Some(live), Some(watch)) = (space.live(), &space.watch) else {
             return self.waiting(space, cx);
         };
-        let map = Map::now(live);
-        let services = map::services(live);
+        let scene = watch.scene();
+        let load = live.load.as_ref();
         let unread = [
-            live.sessions
-                .reason()
-                .map(|reason| ("セッション数を読めていません", reason)),
+            load.and_then(|load| {
+                let reason = load.counts.reason()?;
+                Some((format!("{}を読めていません", load.name), reason))
+            }),
             live.nodes
                 .reason()
-                .map(|reason| ("ノードを読めていません", reason)),
+                .map(|reason| ("ノードを読めていません".to_owned(), reason)),
         ];
         v_flex()
             .w_full()
             .gap_4()
             .children(self.lost(space, cx))
-            .child(div().text_lg().font_medium().child(map.summary()))
+            .child(div().text_lg().font_medium().child(scene.map.summary()))
             .children(
                 unread
                     .into_iter()
@@ -55,22 +57,27 @@ impl Workspace {
                     }),
             )
             .child(self.picture(
-                "リレーと、その周り",
+                "リリースの全体",
                 |cx| {
                     v_flex()
                         .w_full()
                         .gap_4()
-                        .child(relay_map(&map, None, cx))
+                        .child(release_list(
+                            &scene,
+                            &space.tints,
+                            scene.map.most_load(),
+                            cx,
+                        ))
                         .child(
                             h_flex()
                                 .w_full()
                                 .items_start()
                                 .gap_4()
-                                .child(
-                                    places(live.nodes.known().map(|_| map::places(live)), cx)
-                                        .flex_1(),
-                                )
-                                .child(others(&services, cx).w(px(320.)).flex_shrink_0()),
+                                .child(places(&scene, &space.tints, cx).flex_1())
+                                .children(
+                                    others(&scene, cx)
+                                        .map(|others| others.w(px(320.)).flex_shrink_0()),
+                                ),
                         )
                         .into_any_element()
                 },
@@ -230,14 +237,35 @@ impl Workspace {
     }
 }
 
-fn places(places: Option<Fetched<Vec<Place>>>, cx: &App) -> Div {
+fn places(scene: &Scene, tints: &Tints, cx: &App) -> Div {
     let theme = cx.theme();
-    let known = places.as_ref().and_then(Fetched::known);
+    let known = Fetched::known(&scene.nodes);
     let free = known.map_or(0, |places| places.iter().filter(|place| place.free).count());
+    let what = |place: &Place| match (place.ready, place.free) {
+        (false, _) => vec![chip("ノードが Ready ではない", theme.danger)],
+        (true, true) => vec![chip("空き", theme.success)],
+        (true, false) if place.pods.is_empty() => {
+            vec![chip("ほかの用途", theme.muted_foreground)]
+        }
+        (true, false) => {
+            let pods = place.pods.iter().map(|(pod, group)| {
+                let color = if scene.front.contains(group) {
+                    tints.of(&group.name, theme.is_dark())
+                } else {
+                    theme.muted_foreground
+                };
+                chip(pod.clone(), color)
+            });
+            pods.collect()
+        }
+    };
     card(cx)
         .child(v_flex().child(heading("ノード")).child(match known {
-            Some(_) => muted(
-                format!("リレーは 1 ノードに 1 台。空きは {free} ノードです"),
+            Some(all) => muted(
+                format!(
+                    "{} ノード。このリリースの Pod がなく、置けるのは {free} ノードです",
+                    all.len()
+                ),
                 cx,
             ),
             None => muted("読めていません", cx),
@@ -249,12 +277,6 @@ fn places(places: Option<Fetched<Vec<Place>>>, cx: &App) -> Div {
                 .flex_wrap()
                 .gap_2()
                 .children(known.into_iter().flatten().map(|place| {
-                    let what = match (place.relays.first(), place.ready, place.free) {
-                        (_, false, _) => chip("ノードが Ready ではない", theme.danger),
-                        (Some((relay, group)), ..) => chip(relay.clone(), hue(group, cx)),
-                        (None, _, true) => chip("空き", theme.success),
-                        (None, ..) => chip("リレーは置けない", theme.muted_foreground),
-                    };
                     let zone: Vec<&str> = [place.pool.as_deref(), place.zone.as_deref()]
                         .into_iter()
                         .flatten()
@@ -268,7 +290,13 @@ fn places(places: Option<Fetched<Vec<Place>>>, cx: &App) -> Div {
                         .border_color(theme.border)
                         .when(place.free, |tile| tile.border_dashed())
                         .child(mono(place.node.clone(), cx))
-                        .child(h_flex().child(what))
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .overflow_hidden()
+                                .children(what(place)),
+                        )
                         .when(!zone.is_empty(), |tile| {
                             tile.child(
                                 div()
@@ -282,45 +310,51 @@ fn places(places: Option<Fetched<Vec<Place>>>, cx: &App) -> Div {
         )
 }
 
-fn others(services: &[Service], cx: &App) -> Div {
+/// What the list of the lanes leaves out.
+fn others(scene: &Scene, cx: &App) -> Option<Div> {
     let theme = cx.theme();
-    card(cx)
-        .child(heading("ほかのサービス"))
-        .children(services.iter().map(|service| {
-            let color = match (&service.problem, service.ready >= service.wanted) {
-                (Some(_), _) => theme.danger,
-                (None, true) => theme.success,
-                (None, false) => theme.warning,
-            };
-            v_flex()
-                .w_full()
-                .gap_0p5()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .gap_2()
-                        .text_sm()
-                        .child(div().truncate().child(service.name.clone()))
-                        .child(chip(
-                            format!("{} / {} 台", service.ready, service.wanted),
-                            color,
-                        )),
-                )
-                .child(
-                    mono(short(&service.tag), cx)
-                        .truncate()
-                        .text_color(theme.muted_foreground),
-                )
-                .when(service.restarts > 0, |row| {
-                    row.child(muted(format!("再起動 {} 回", service.restarts), cx))
-                })
-                .children(
-                    service
-                        .problem
-                        .clone()
-                        .map(|problem| div().text_xs().text_color(theme.danger).child(problem)),
-                )
-        }))
+    let groups = scene.map.groups.iter();
+    let groups: Vec<&Group> = groups
+        .filter(|group| !scene.front.contains(&group.id))
+        .collect();
+    if groups.is_empty() {
+        return None;
+    }
+    let rows = groups.into_iter().map(|group| {
+        let (ready, wanted) = (group.ready(), group.wanted());
+        let color = match (group.problem(), ready >= wanted) {
+            (Some(_), _) => theme.danger,
+            (None, true) => theme.success,
+            (None, false) => theme.warning,
+        };
+        let restarts: u64 = group.pods.iter().map(|pod| pod.restarts).sum();
+        v_flex()
+            .w_full()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().truncate().child(group.name().to_owned()))
+                    .child(chip(format!("{ready} / {wanted} 台"), color)),
+            )
+            .child(
+                mono(group.tag.clone(), cx)
+                    .truncate()
+                    .text_color(theme.muted_foreground),
+            )
+            .when(restarts > 0, |row| {
+                row.child(muted(format!("再起動 {restarts} 回"), cx))
+            })
+            .children(group.problem().map(|problem| {
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(problem.to_owned())
+            }))
+    });
+    Some(card(cx).child(heading("ほかのワークロード")).children(rows))
 }
 
 fn area(area: Area, all: &[Resource], cx: &App) -> Option<Div> {

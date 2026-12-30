@@ -2,7 +2,7 @@
 
 use crate::{
     collect::Reader,
-    config::SessionSource,
+    config::LoadSource,
     exec::{Query, Target},
 };
 
@@ -85,18 +85,41 @@ impl Reader<'_> {
                 "secrets",
                 "Helm がリリースの記録を読むのに使います",
             ),
-            ("Pod の読み取り", "list", "pods", "リレーの状態を読めません"),
+            (
+                "Pod の読み取り",
+                "list",
+                "pods",
+                "いま動いているものを読めません",
+            ),
+            (
+                "Deployment の読み取り",
+                "list",
+                "deployments.apps",
+                "リリースの構成を読めません",
+            ),
             (
                 "StatefulSet の読み取り",
                 "list",
                 "statefulsets.apps",
-                "リレーの構成を読めません",
+                "リリースの構成を読めません",
+            ),
+            (
+                "DaemonSet の読み取り",
+                "list",
+                "daemonsets.apps",
+                "リリースの構成を読めません",
             ),
             (
                 "Service の読み取り",
                 "list",
                 "services",
-                "共有アドレスの宛先を読めません",
+                "接続がどの Pod に届くかを読めません",
+            ),
+            (
+                "Ingress の読み取り",
+                "list",
+                "ingresses.networking.k8s.io",
+                "接続の入口を読めません",
             ),
             (
                 "ノードの読み取り",
@@ -105,13 +128,20 @@ impl Reader<'_> {
                 "ノードの空きは「未確認」になります",
             ),
         ];
-        if environment.sessions == SessionSource::RedisExec {
-            needed.push((
+        match &environment.load {
+            Some(LoadSource::Prometheus { .. }) => needed.push((
+                "Prometheus への問い合わせ（services/proxy）",
+                "get",
+                "services/proxy",
+                "Pod ごとの数は「未確認」になります",
+            )),
+            Some(LoadSource::MoqWasm) => needed.push((
                 "セッション数の読み取り（pods/exec）",
                 "create",
                 "pods/exec",
                 "セッション数は「未確認」になります",
-            ));
+            )),
+            None => {}
         }
         for (name, verb, resource, without) in needed {
             // `can-i` exits with 1 for "no", so an error is a "no" too.

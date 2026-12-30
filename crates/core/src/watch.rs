@@ -7,9 +7,14 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    assess::{autoscaled, drain_secs},
     collect::Snapshot,
     live::{LiveState, Pod, in_short},
-    relay::{RelayGroup, Topology, image_tag},
+    map::Map,
+    object::{ManifestSet, ObjectId},
+    phase::{is_replaced, list},
+    scene::Scene,
+    topology::{Topology, Workload, version},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -37,20 +42,34 @@ pub struct Gap {
     pub reason: String,
 }
 
-/// What became of the clients of a relay that is gone.
+/// What a Pod that is gone still carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Left {
-    /// It was never Ready, so it had none.
+    /// It was never Ready, so it carried nothing.
     NeverRan,
-    /// The sessions it still had.
-    Sessions(u64),
+    /// It had handed everything over.
+    Moved,
+    /// Its last count.
+    Count(u64),
     /// It went while nobody looked, so its last count says nothing.
     Unseen,
     Unknown,
 }
 
-/// `left` is about the relays that are gone, by Pod name.
-fn events(before: &LiveState, after: &LiveState, left: &BTreeMap<String, Left>) -> Vec<Event> {
+/// A Pod whose load is counted and that is gone.
+#[derive(Debug, Clone, Copy)]
+struct Gone {
+    left: Left,
+    /// It waits for its clients to move before it stops.
+    hands_over: bool,
+}
+
+/// `gone` is by Pod name.
+fn events(
+    (before, old): (&LiveState, &Topology),
+    (after, new): (&LiveState, &Topology),
+    gone: &BTreeMap<String, Gone>,
+) -> Vec<Event> {
     let mut events = Vec::new();
     // The clock of the cluster may be off, but the order of the looks is not.
     let mut add = |kind, at: Option<Timestamp>, text: String| {
@@ -93,34 +112,48 @@ fn events(before: &LiveState, after: &LiveState, left: &BTreeMap<String, Left>) 
         );
     }
 
-    let (old, new) = (
-        Topology::from_manifests(&before.objects),
-        Topology::from_manifests(&after.objects),
-    );
-    let target = |topology: &Topology| topology.shared.as_ref().map(|shared| shared.group.clone());
-    if let (Some(from), Some(to)) = (target(&old), target(&new))
-        && from != to
-    {
-        let name = |group: Option<String>| group.unwrap_or_else(|| "全グループ".to_owned());
-        add(
-            EventKind::Change,
-            None,
-            format!("共有アドレスの宛先が {} から {} へ", name(from), name(to)),
-        );
-    }
-    for (name, group) in &new.groups {
-        let was = old.groups.get(name).map_or(0, |group| group.replicas);
-        if was != group.replicas {
+    let was_behind: BTreeMap<_, _> = old
+        .entries
+        .iter()
+        .map(|entry| (&entry.id, old.behind(entry)))
+        .collect();
+    for entry in &new.entries {
+        let behind = new.behind(entry);
+        if let Some(was) = was_behind.get(&entry.id)
+            && *was != behind
+        {
+            let name = |ids: &BTreeSet<&ObjectId>| match ids.is_empty() {
+                true => "なし".to_owned(),
+                false => list(ids.iter().copied()),
+            };
             add(
                 EventKind::Change,
                 None,
-                format!("{name} の台数の指定が {was} から {} へ", group.replicas),
+                format!(
+                    "入口 {} の先が {} から {} へ",
+                    entry.id.name,
+                    name(was),
+                    name(&behind)
+                ),
+            );
+        }
+    }
+    for (id, workload) in &new.workloads {
+        let was = old.workloads.get(id).map_or(0, |old| old.replicas);
+        if was != workload.replicas {
+            add(
+                EventKind::Change,
+                None,
+                format!(
+                    "{} の台数の指定が {was} から {} へ",
+                    id.name, workload.replicas
+                ),
             );
         }
     }
 
-    pods(before, after, left, &mut add);
-    sessions(before, after, &mut add);
+    pods(before, after, gone, &mut add);
+    load(before, after, &mut add);
     events.sort_by_key(|event| event.at);
     events
 }
@@ -128,10 +161,10 @@ fn events(before: &LiveState, after: &LiveState, left: &BTreeMap<String, Left>) 
 fn pods(
     before: &LiveState,
     after: &LiveState,
-    left: &BTreeMap<String, Left>,
+    gone: &BTreeMap<String, Gone>,
     add: &mut impl FnMut(EventKind, Option<Timestamp>, String),
 ) {
-    // Bots and recording Jobs come and go on their own.
+    // What a Job started ends on its own.
     fn watched(state: &LiveState) -> BTreeMap<&str, &Pod> {
         state
             .pods
@@ -147,7 +180,7 @@ fn pods(
             None => add(
                 EventKind::Progress,
                 pod.created_at,
-                format!("{name} を作成（{}）", image_tag(&pod.image)),
+                format!("{name} を作成（{}）", version(&pod.image)),
             ),
             Some(was) if !was.terminating && pod.terminating => {
                 add(
@@ -183,65 +216,73 @@ fn pods(
             }
         }
     }
-    for (name, pod) in &old {
-        if new.get(name).is_none_or(|now| now.uid != pod.uid) {
-            match left.get(*name) {
-                Some(Left::NeverRan) => add(
-                    EventKind::Progress,
-                    None,
-                    format!("{name} を削除（一度も Ready になっていない）"),
-                ),
-                Some(Left::Sessions(0)) => add(
-                    EventKind::Done,
-                    None,
-                    format!("{name} が停止（セッションはすべて移動済み）"),
-                ),
-                Some(Left::Sessions(left)) => add(
-                    EventKind::Problem,
-                    None,
-                    format!("{name} が停止（直前に {left} セッションが残っていた）"),
-                ),
-                Some(Left::Unseen) => add(
-                    EventKind::Progress,
-                    None,
-                    format!("{name} が、見ていない間に停止（セッションが移れたかは不明）"),
-                ),
-                Some(Left::Unknown) => add(
-                    EventKind::Problem,
-                    None,
-                    format!("{name} が停止（セッションが移れたかは不明）"),
-                ),
-                None => add(EventKind::Progress, None, format!("{name} が停止")),
-            }
-        }
+    let measure = after.load.as_ref().map_or("", |load| &load.name);
+    for (name, _) in old
+        .iter()
+        .filter(|(name, pod)| new.get(*name).is_none_or(|now| now.uid != pod.uid))
+    {
+        let gone = gone.get(*name);
+        let worry = match gone {
+            Some(gone) if gone.hands_over => EventKind::Problem,
+            _ => EventKind::Progress,
+        };
+        let (kind, text) = match gone.map(|gone| gone.left) {
+            None => (EventKind::Progress, format!("{name} が停止")),
+            Some(Left::NeverRan) => (
+                EventKind::Progress,
+                format!("{name} を削除（一度も Ready になっていない）"),
+            ),
+            Some(Left::Moved) => (
+                EventKind::Done,
+                format!("{name} が停止（{measure}はすべて移動済み）"),
+            ),
+            Some(Left::Count(0)) => (
+                EventKind::Done,
+                format!("{name} が停止（直前の{measure}は 0）"),
+            ),
+            Some(Left::Count(left)) => (
+                worry,
+                format!("{name} が停止（直前に {left} {measure}が残っていた）"),
+            ),
+            Some(Left::Unseen) => (
+                EventKind::Progress,
+                format!("{name} が、見ていない間に停止（残っていた{measure}の数は不明）"),
+            ),
+            Some(Left::Unknown) => (
+                worry,
+                format!("{name} が停止（残っていた{measure}の数は不明）"),
+            ),
+        };
+        add(kind, None, text);
     }
 }
 
-fn sessions(
+fn load(
     before: &LiveState,
     after: &LiveState,
     add: &mut impl FnMut(EventKind, Option<Timestamp>, String),
 ) {
-    let (Some(old), Some(new)) = (before.sessions.known(), after.sessions.known()) else {
+    let Some((old, new)) = before.load.as_ref().zip(after.load.as_ref()) else {
         return;
     };
-    for (relay, now) in new {
-        let Some(was) = old.get(relay) else { continue };
-        if now.draining && !was.draining {
+    let measure = &new.name;
+    let Some((old, new)) = old.counts.known().zip(new.counts.known()) else {
+        return;
+    };
+    for (pod, now) in new.iter().filter(|(_, now)| now.leaving) {
+        let Some(was) = old.get(pod) else { continue };
+        if !was.leaving {
             add(
                 EventKind::Progress,
                 None,
-                format!(
-                    "{relay} が GOAWAY を送信（{} セッションを移動中）",
-                    now.client_sessions
-                ),
+                format!("{pod} が移動を促し始めた（{} {measure}）", now.value),
             );
         }
-        if now.draining && was.client_sessions > 0 && now.client_sessions == 0 {
+        if was.value > 0 && now.value == 0 {
             add(
                 EventKind::Done,
                 None,
-                format!("{relay} のセッションがすべて移動"),
+                format!("{pod} の{measure}がすべて移動"),
             );
         }
     }
@@ -282,7 +323,7 @@ pub enum StepKind {
     Resource,
 }
 
-/// The sessions of each relay group at one moment, for the chart.
+/// What each workload carried at one moment, for the chart.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Sample {
     pub at: Timestamp,
@@ -293,36 +334,78 @@ pub struct Sample {
 #[derive(Debug, Clone)]
 struct Plan {
     before: Topology,
+    /// What the manifests leave open is as the cluster has it now.
     after: Topology,
+    manifests: ManifestSet,
     /// `ManifestSet::fingerprint` of what it leads to.
     content: String,
     /// The one it was reviewed on.
     revision: u64,
+    /// The generation each workload it changes had then.
+    generations: BTreeMap<ObjectId, u64>,
 }
 
-/// Everything seen since the watch began. What happened to the clients of a
-/// relay cannot be read off the cluster once the relay is gone.
+impl Plan {
+    /// The workloads of which it starts Pods, or sends connections to.
+    fn started(&self) -> impl Iterator<Item = &Workload> {
+        let (served, serves) = (self.before.serving(), self.after.serving());
+        self.after.running().filter(move |new| {
+            if serves.contains(&new.id) && !served.contains(&new.id) {
+                return true;
+            }
+            self.before
+                .workloads
+                .get(&new.id)
+                .is_none_or(|old| old.replicas < new.replicas || is_replaced(old, new))
+        })
+    }
+
+    /// The workloads of which only fewer Pods stay.
+    fn shrunk(&self) -> impl Iterator<Item = &Workload> {
+        self.after.running().filter(|new| {
+            self.before
+                .workloads
+                .get(&new.id)
+                .is_some_and(|old| old.replicas > new.replicas && !is_replaced(old, new))
+        })
+    }
+
+    fn stopped(&self) -> impl Iterator<Item = &ObjectId> {
+        self.before.running().map(|old| &old.id).filter(|id| {
+            self.after
+                .workloads
+                .get(id)
+                .is_none_or(|new| new.replicas == 0)
+        })
+    }
+}
+
+/// Everything seen since the watch began. What a Pod carried cannot be read off
+/// the cluster once the Pod is gone.
 #[derive(Debug, Clone)]
 pub struct Watch {
     plan: Option<Plan>,
     pub last: LiveState,
+    now: Topology,
+    /// The look before showed the release in the same state, so what else was
+    /// read in this one is not older than that.
+    is_settled: bool,
     pub samples: Vec<Sample>,
     pub events: Vec<Event>,
-    /// The last count of each relay. A relay may leave the registry before its
-    /// Pod is gone.
+    /// The last count of each Pod. It may be gone before the Pod is.
     counts: BTreeMap<String, u64>,
     /// The last look before a Pod was seen stopping, by its uid.
     stopping: BTreeMap<String, Timestamp>,
-    /// Sessions relays still had when they went, by group. `None` when a count
+    /// What Pods still carried when they went, by workload. `None` when a count
     /// was never readable.
-    left: BTreeMap<String, Option<u64>>,
-    /// The sessions of the old serving groups before the change was applied.
+    left: BTreeMap<ObjectId, Option<u64>>,
+    /// What took connections carried before the change was applied.
     baseline: Option<u64>,
     /// The cluster has been specified as the review expects. If it no longer
     /// is, somebody changed it again.
     applied: bool,
-    /// As many clients as before have been on the new serving groups. Clients
-    /// that leave later on their own do not undo that.
+    /// What takes connections now has carried as much as what did before.
+    /// Clients that leave later on their own do not undo that.
     arrived: bool,
     /// Pods that have not been Ready in any look so far, by uid.
     never_ready: BTreeSet<String>,
@@ -331,13 +414,13 @@ pub struct Watch {
     pub finished_at: Option<Timestamp>,
     /// The last look before that, when nobody looked for a while in between.
     pub finished_since: Option<Timestamp>,
-    /// When the relays were no longer as the change left them, for the first
-    /// time.
+    /// When the Pods were no longer as the change left them, for the first time.
     pub disturbed_at: Option<Timestamp>,
     /// Revisions that hold something else than what was reviewed.
     strangers: BTreeSet<u64>,
-    /// Groups that had clients, or may have had.
-    served: BTreeSet<String>,
+    /// Workloads whose load is counted, and those that carried any.
+    counted: BTreeSet<ObjectId>,
+    served: BTreeSet<ObjectId>,
     /// Not over yet.
     gap: Option<Gap>,
     /// From the last look before each to the first look after it.
@@ -357,6 +440,8 @@ impl Watch {
     pub fn new(first: LiveState, review: Option<&Snapshot>) -> Self {
         let mut watch = Self {
             plan: None,
+            now: Topology::now(&first),
+            is_settled: false,
             samples: vec![sample(&first)],
             events: Vec::new(),
             counts: BTreeMap::new(),
@@ -375,6 +460,7 @@ impl Watch {
             finished_since: None,
             disturbed_at: None,
             strangers: BTreeSet::new(),
+            counted: BTreeSet::new(),
             served: BTreeSet::new(),
             gap: None,
             gaps: Vec::new(),
@@ -393,17 +479,30 @@ impl Watch {
         self.finished_at = None;
         self.finished_since = None;
         self.disturbed_at = None;
-        self.plan = review.map(|review| Plan {
-            before: Topology::from_manifests(&review.before),
-            after: Topology::from_manifests(&review.after),
-            content: review.after.fingerprint(),
-            revision: review
-                .live
-                .known()
-                .map_or(self.last.release.revision, |live| live.release.revision),
+        self.plan = review.map(|review| {
+            let live = review.live.known();
+            let changed = |id: &ObjectId| {
+                let spec = |set: &ManifestSet| Some(set.get(&id.kind, &id.name)?["spec"].clone());
+                spec(&review.before) != spec(&review.after)
+            };
+            let after = Topology::new(&review.after, Some(&self.last));
+            Plan {
+                before: Topology::new(&review.before, live),
+                generations: after
+                    .workloads
+                    .keys()
+                    .filter(|id| changed(id))
+                    .filter_map(|id| Some((id.clone(), generation(&live?.objects, id)?)))
+                    .collect(),
+                after,
+                manifests: review.after.clone(),
+                content: review.after.fingerprint(),
+                revision: live.map_or(self.last.release.revision, |live| live.release.revision),
+            }
         });
         self.left.clear();
         self.strangers.clear();
+        self.counted.clear();
         self.served.clear();
         self.note_counts();
         self.note_stranger();
@@ -412,18 +511,25 @@ impl Watch {
         self.note_end();
     }
 
-    fn drain_secs(&self, group: &str) -> Option<u64> {
-        let now = Topology::from_manifests(&self.last.objects);
+    /// How long the Pods of a workload wait for their clients to move. `None`
+    /// when they do not.
+    fn drain_secs(&self, id: &ObjectId) -> Option<u64> {
         let before = self.plan.as_ref().map(|plan| &plan.before);
-        Some(
-            now.groups
-                .get(group)
-                .or_else(|| before?.groups.get(group))?
-                .drain_secs,
-        )
+        let workload = self.now.workloads.get(id);
+        drain_secs(workload.or_else(|| before?.workloads.get(id))?)
     }
 
     /// Whether anybody said what a finished watch has to look like.
+    /// What is there now, with what the reviewed change touches in front.
+    pub fn scene(&self) -> Scene {
+        let Some(plan) = &self.plan else {
+            return Scene::now(&self.last);
+        };
+        let touched = plan.started().chain(plan.shrunk()).map(|one| &one.id);
+        let touched = touched.chain(plan.stopped()).cloned();
+        Scene::watched(&self.last, &plan.after, touched)
+    }
+
     pub fn has_review(&self) -> bool {
         self.plan.is_some()
     }
@@ -464,34 +570,50 @@ impl Watch {
         }
     }
 
+    /// Whether the cluster is specified as the review expects.
+    fn is_applied(&self) -> bool {
+        let Some(plan) = &self.plan else { return false };
+        if !is_alike(&self.now, &plan.after, &plan.manifests) {
+            return false;
+        }
+        let release = &self.last.release;
+        // Helm writes the revision down before it changes anything.
+        let changed = || {
+            plan.generations
+                .iter()
+                .all(|(id, old)| generation(&self.last.objects, id) != Some(*old))
+        };
+        match self.is_as_reviewed() {
+            Some(is_reviewed) => {
+                is_reviewed && (release.status == "deployed" && self.is_settled || changed())
+            }
+            None => release.content.is_none(),
+        }
+    }
+
     fn note_counts(&mut self) {
-        for pod in &self.last.pods {
-            if let Some(group) = &pod.relay_group
-                && self.last.sessions_of(pod) != Some(0)
-            {
-                self.served.insert(group.clone());
+        let map = Map::now(&self.last);
+        for group in map.groups.iter().filter(|group| group.is_measured) {
+            self.counted.insert(group.id.clone());
+            if group.pods.iter().any(|pod| pod.load != Some(0)) {
+                self.served.insert(group.id.clone());
             }
         }
-        let Some(sessions) = self.last.sessions.known() else {
-            return;
-        };
-        self.counts.extend(
-            sessions
-                .iter()
-                .map(|(relay, presence)| (relay.clone(), presence.client_sessions)),
-        );
+        let counts = self.last.load.as_ref().and_then(|load| load.counts.known());
+        for (pod, count) in counts.into_iter().flatten() {
+            self.counts.insert(pod.clone(), count.value);
+        }
     }
 
     fn note_baseline(&mut self) {
-        let Some(Plan { before, after, .. }) = &self.plan else {
-            return;
-        };
-        self.applied |= same_relays(&Topology::from_manifests(&self.last.objects), after);
+        self.applied |= self.is_applied();
+        let Some(plan) = &self.plan else { return };
         if !self.applied {
-            self.baseline = before
+            self.baseline = plan
+                .before
                 .serving()
                 .iter()
-                .map(|group| self.last.group_sessions(group))
+                .map(|id| self.last.total_load(id))
                 .sum();
         }
     }
@@ -551,31 +673,42 @@ impl Watch {
         {
             let count = self.counts.remove(&gone.name);
             let stopping = self.stopping.remove(&gone.uid);
-            let Some(group) = &gone.relay_group else {
+            let never_ran = self.never_ready.remove(&gone.uid);
+            let Some(id) = gone
+                .workload
+                .as_ref()
+                .filter(|id| self.counted.contains(*id))
+            else {
                 continue;
             };
-            // A relay stops early only once its last client has moved. The
-            // count is up to 5 s old, so it still shows some of them.
-            let early = stopping
-                .zip(self.drain_secs(group))
-                .is_some_and(|(since, drain)| {
-                    now.taken_at.duration_since(since).as_secs().unsigned_abs() < drain
-                });
+            let drain = self.drain_secs(id);
+            // It stops early only once its last client has moved. The count is
+            // some seconds old, so it still shows some of them.
+            let early = stopping.zip(drain).is_some_and(|(since, drain)| {
+                now.taken_at.duration_since(since).as_secs().unsigned_abs() < drain
+            });
             let fate = match count {
                 // The count of an earlier Pod with its name may still be there.
-                _ if self.never_ready.remove(&gone.uid) => Left::NeverRan,
-                _ if early => Left::Sessions(0),
+                _ if never_ran => Left::NeverRan,
+                _ if early => Left::Moved,
                 _ if gap.is_some() => Left::Unseen,
-                Some(count) => Left::Sessions(count),
+                Some(0) if drain.is_some() => Left::Moved,
+                Some(count) => Left::Count(count),
                 None => Left::Unknown,
             };
-            let total = self.left.entry(group.clone()).or_insert(Some(0));
+            let total = self.left.entry(id.clone()).or_insert(Some(0));
             *total = match fate {
-                Left::NeverRan => *total,
-                Left::Sessions(count) => total.map(|total| total + count),
+                Left::NeverRan | Left::Moved => *total,
+                Left::Count(count) => total.map(|total| total + count),
                 Left::Unseen | Left::Unknown => None,
             };
-            left.insert(gone.name.clone(), fate);
+            left.insert(
+                gone.name.clone(),
+                Gone {
+                    left: fate,
+                    hands_over: drain.is_some(),
+                },
+            );
         }
         let known = self.events.len();
         if let Some((secs, gap)) = &gap {
@@ -589,12 +722,18 @@ impl Watch {
                 ),
             });
         }
-        self.events.extend(events(&self.last, &now, &left));
+        let topology = Topology::now(&now);
+        self.events
+            .extend(events((&self.last, &self.now), (&now, &topology), &left));
         if self.samples.len() == MAX_SAMPLES {
             self.samples.remove(0);
         }
         self.samples.push(sample(&now));
-        self.last = now;
+        self.is_settled = self.last.release == now.release;
+        (self.last, self.now) = (now, topology);
+        if let Some(plan) = &mut self.plan {
+            plan.after = Topology::new(&plan.manifests, Some(&self.last));
+        }
         self.note_stranger();
         self.note_counts();
         self.note_baseline();
@@ -608,7 +747,7 @@ impl Watch {
 
     /// How far the cluster has come towards the reviewed change.
     pub fn steps(&self) -> Vec<Step> {
-        let Some(Plan { before, after, .. }) = &self.plan else {
+        let Some(plan) = &self.plan else {
             return Vec::new();
         };
         let live = &self.last;
@@ -622,9 +761,10 @@ impl Watch {
             })
         };
 
-        let applied = same_relays(&Topology::from_manifests(&live.objects), after);
+        let applied = self.is_applied();
+        let is_as_reviewed = self.is_as_reviewed();
         let revision = live.release.revision;
-        let (state, detail) = match (self.is_as_reviewed(), applied, self.applied) {
+        let (state, detail) = match (is_as_reviewed, applied, self.applied) {
             (Some(false), ..) => (
                 StepState::Problem,
                 format!(
@@ -634,7 +774,7 @@ impl Watch {
             (_, true, _) => (StepState::Done, format!("revision {revision}")),
             (_, false, true) => (
                 StepState::Problem,
-                "適用した後に、リレーの指定が確認した内容から変わりました".to_owned(),
+                "適用した後に、台数やイメージの指定が確認した内容から変わりました".to_owned(),
             ),
             (Some(true), ..) => (
                 StepState::Doing,
@@ -660,35 +800,20 @@ impl Watch {
                 ),
             );
         }
-        for group in after.running() {
-            let ready = ready(live, group);
-            let problem = live
-                .relay_pods(&group.name)
-                .filter(|pod| !pod.terminating)
-                .find_map(|pod| Some(format!("{}: {}", pod.name, in_short(pod.problem.as_ref()?))));
-            let done = ready >= group.replicas as usize;
-            // The relays there now are those of another change.
-            if self.is_as_reviewed() == Some(false) && !applied && !done {
-                add(
-                    StepKind::Start,
-                    format!("{} が全台 Ready", group.name),
+        for workload in plan.started() {
+            let (state, detail) = match (is_as_reviewed, applied) {
+                (Some(false), _) => (
                     StepState::Unknown,
-                    "いまのリレーは、確認した変更のものではないので比べられません".to_owned(),
-                );
-                continue;
-            }
+                    "いまの Pod は、確認した変更のものではないので比べられません".to_owned(),
+                ),
+                (_, true) => rollout(live, workload),
+                _ => (StepState::Waiting, format!("{} 台", renewed(workload).1)),
+            };
             add(
                 StepKind::Start,
-                format!("{} が全台 Ready", group.name),
-                match (done, &problem) {
-                    (true, _) => StepState::Done,
-                    (false, Some(_)) => StepState::Problem,
-                    (false, None) if applied => StepState::Doing,
-                    (false, None) => StepState::Waiting,
-                },
-                problem
-                    .filter(|_| !done)
-                    .unwrap_or_else(|| format!("{ready} / {} 台", group.replicas)),
+                format!("{} が全台 Ready", workload.name()),
+                state,
+                detail,
             );
         }
         let working = if applied {
@@ -696,49 +821,42 @@ impl Watch {
         } else {
             StepState::Waiting
         };
-        for name in stopped(before, after) {
-            let pods = live.relay_pods(name).count();
-            let (state, detail) = if pods > 0 {
-                match live.group_sessions(name) {
-                    Some(0) => (StepState::Done, "残り 0 セッション".to_owned()),
-                    Some(left) => (working, format!("残り {left} セッション")),
-                    None => (StepState::Unknown, "セッション数を読めません".to_owned()),
-                }
-            } else {
-                match self.left.get(name) {
-                    Some(Some(0)) if !self.served.contains(name) => {
-                        (StepState::Done, "クライアントはいませんでした".to_owned())
-                    }
-                    Some(Some(0)) => (StepState::Done, "すべて移ってから停止しました".to_owned()),
-                    Some(Some(left)) => (
-                        StepState::DoneBadly,
-                        format!(
-                            "停止の直前に {left} セッションが残っていました。移れずに切断された可能性があります"
-                        ),
-                    ),
-                    _ => (
-                        StepState::Unknown,
-                        "停止しましたが、移れたかどうかは分かりません。接続先のセッション数で確かめます"
-                            .to_owned(),
-                    ),
-                }
-            };
-            add(
-                StepKind::Leave,
-                format!("{name} のクライアントが移動"),
-                state,
-                detail,
-            );
+        for workload in plan.shrunk() {
+            let there = live.pods_of(&workload.id).count();
+            let wanted = workload.replicas as usize;
+            let rest = there.saturating_sub(wanted);
             add(
                 StepKind::Stop,
-                format!("{name} が停止"),
+                format!("{} が {wanted} 台に減る", workload.name()),
+                if applied && rest == 0 {
+                    StepState::Done
+                } else {
+                    working
+                },
+                format!("いま {there} 台"),
+            );
+        }
+        for id in plan.stopped() {
+            let pods = live.pods_of(id).count();
+            if self.counted.contains(id) {
+                let (state, detail) = self.leaving(id, pods, working);
+                add(
+                    StepKind::Leave,
+                    format!("{} の{}が移動", id.name, self.measure()),
+                    state,
+                    detail,
+                );
+            }
+            add(
+                StepKind::Stop,
+                format!("{} が停止", id.name),
                 if pods == 0 { StepState::Done } else { working },
                 format!("残り {pods} 台"),
             );
         }
         // Whoever was cut off has to come back on their own.
         if let Some(Arrival { to, now, was }) = self.arrival() {
-            let title = format!("クライアントが {to} に接続");
+            let title = format!("{}が {to} に移る", self.measure());
             match (now, was) {
                 (Some(now), Some(was)) => add(
                     StepKind::Arrive,
@@ -748,50 +866,92 @@ impl Watch {
                     } else {
                         working
                     },
-                    format!("{now} セッション（切り替え前は {was}）"),
+                    format!("{now} {}（切り替え前は {was}）", self.measure()),
                 ),
                 _ => add(
                     StepKind::Arrive,
                     title,
                     StepState::Unknown,
-                    "セッション数を読めません".to_owned(),
+                    format!("{}の数を読めません", self.measure()),
                 ),
             }
         }
         steps
     }
 
+    /// What is counted.
+    fn measure(&self) -> &str {
+        self.last.load.as_ref().map_or("接続", |load| &load.name)
+    }
+
+    /// Whether what a stopping workload carries has moved on.
+    fn leaving(&self, id: &ObjectId, pods: usize, working: StepState) -> (StepState, String) {
+        let measure = self.measure();
+        if pods > 0 {
+            return match self.last.total_load(id) {
+                Some(0) => (StepState::Done, format!("残り 0 {measure}")),
+                Some(left) => (working, format!("残り {left} {measure}")),
+                None => (StepState::Unknown, format!("{measure}の数を読めません")),
+            };
+        }
+        let hands_over = self.drain_secs(id).is_some();
+        match self.left.get(id) {
+            Some(Some(0)) if !self.served.contains(id) => {
+                (StepState::Done, format!("{measure}はありませんでした"))
+            }
+            Some(Some(0)) if hands_over => {
+                (StepState::Done, "すべて移ってから停止しました".to_owned())
+            }
+            Some(Some(0)) => (StepState::Done, format!("停止の直前の{measure}は 0 でした")),
+            Some(Some(left)) if hands_over => (
+                StepState::DoneBadly,
+                format!(
+                    "停止の直前に {left} {measure}が残っていました。移れずに切断された可能性があります"
+                ),
+            ),
+            Some(Some(left)) => (
+                StepState::Done,
+                format!(
+                    "停止の直前に {left} {measure}が残っていました。切れた分は、つなぎ直しになります"
+                ),
+            ),
+            _ => (
+                StepState::Unknown,
+                format!(
+                    "停止しましたが、移れたかどうかは分かりません。移る先の{measure}の数で確かめます"
+                ),
+            ),
+        }
+    }
+
     fn arrival(&self) -> Option<Arrival> {
-        let Plan { before, after, .. } = self.plan.as_ref()?;
-        let (from, to) = (before.serving(), after.serving());
-        (from.is_disjoint(&to) && !to.is_empty() && self.baseline != Some(0)).then(|| Arrival {
-            now: to.iter().map(|group| self.last.group_sessions(group)).sum(),
-            to: to.into_iter().collect::<Vec<_>>().join("・"),
+        let plan = self.plan.as_ref()?;
+        let (from, to) = (plan.before.serving(), plan.after.serving());
+        (from.iter().any(|id| self.counted.contains(*id))
+            && from.is_disjoint(&to)
+            && !to.is_empty()
+            && self.baseline != Some(0))
+        .then(|| Arrival {
+            now: to.iter().map(|id| self.last.total_load(id)).sum(),
+            to: list(to),
             was: self.baseline,
         })
     }
 
     /// Whether nothing of the reviewed change is left to wait for.
     pub fn is_finished(&self) -> bool {
-        self.plan
-            .as_ref()
-            .is_some_and(|Plan { before, after, .. }| {
-                same_relays(&Topology::from_manifests(&self.last.objects), after)
-                    && after
-                        .running()
-                        .all(|group| ready(&self.last, group) >= group.replicas as usize)
-                    && stopped(before, after)
-                        .iter()
-                        .all(|name| self.last.relay_pods(name).count() == 0)
-                    && !self
-                        .steps()
-                        .iter()
-                        .any(|step| step.state == StepState::Doing)
+        self.plan.is_some()
+            && !self.steps().iter().any(|step| {
+                matches!(
+                    step.state,
+                    StepState::Waiting | StepState::Doing | StepState::Problem
+                )
             })
     }
 }
 
-/// The clients of the old serving groups on their way to the new ones.
+/// What the workloads that took connections carried, on its way to those that
+/// take them now.
 struct Arrival {
     to: String,
     /// `None` when a count could not be read.
@@ -800,47 +960,98 @@ struct Arrival {
 }
 
 fn sample(state: &LiveState) -> Sample {
-    let names: BTreeSet<&String> = state
+    let ids: BTreeSet<&ObjectId> = state
         .pods
         .iter()
-        .filter_map(|pod| pod.relay_group.as_ref())
+        .filter_map(|pod| pod.workload.as_ref())
+        .filter(|id| state.is_measured(id))
         .collect();
     Sample {
         at: state.taken_at,
-        groups: names
+        groups: ids
             .into_iter()
-            .filter_map(|name| Some((name.clone(), state.group_sessions(name)?)))
+            .filter_map(|id| Some((id.name.clone(), state.total_load(id)?)))
             .collect(),
     }
 }
 
-fn ready(live: &LiveState, group: &RelayGroup) -> usize {
-    live.relay_pods(&group.name)
-        .filter(|pod| !pod.terminating && pod.ready && pod.image == group.image)
-        .count()
+/// Kubernetes counts this up with every change of what is asked for.
+fn generation(objects: &ManifestSet, id: &ObjectId) -> Option<u64> {
+    objects.get(&id.kind, &id.name)?["metadata"]["generation"].as_u64()
 }
 
-fn stopped<'a>(before: &'a Topology, after: &Topology) -> BTreeSet<&'a str> {
-    before
-        .running()
-        .map(|group| group.name.as_str())
-        .filter(|name| {
-            after
-                .groups
-                .get(*name)
-                .is_none_or(|group| group.replicas == 0)
-        })
-        .collect()
+/// The first Pod of a workload that gets the new template, and how many do.
+fn renewed(workload: &Workload) -> (u32, u32) {
+    let first = if workload.is_stateful() {
+        workload.partition.min(workload.replicas)
+    } else {
+        0
+    };
+    (first, workload.replicas - first)
 }
 
-/// The relays of the cluster are specified as the review expects.
-fn same_relays(now: &Topology, after: &Topology) -> bool {
-    let shape = |topology: &Topology| -> BTreeMap<String, (u32, String)> {
+/// How far the new Pods of a workload have taken over.
+fn rollout(live: &LiveState, workload: &Workload) -> (StepState, String) {
+    let (first, wanted) = renewed(workload);
+    let is_kept = |pod: &&Pod| {
+        let ordinal = pod.name.rsplit('-').next().and_then(|n| n.parse().ok());
+        first > 0 && ordinal.is_some_and(|ordinal: u32| ordinal < first)
+    };
+    let (new, old): (Vec<&Pod>, Vec<&Pod>) = live
+        .pods_of(&workload.id)
+        .filter(|pod| !is_kept(pod))
+        .partition(|pod| !pod.terminating && pod.is_up_to_date(workload));
+    let ready = new.iter().filter(|pod| pod.ready).count();
+    if ready >= wanted as usize && old.is_empty() {
+        return (StepState::Done, format!("{ready} / {wanted} 台"));
+    }
+    let trouble = new
+        .iter()
+        .find_map(|pod| Some(format!("{}: {}", pod.name, in_short(pod.problem.as_ref()?))))
+        .or_else(|| {
+            live.is_overdue(&workload.id)
+                .then(|| "期限までに入れ替えが終わりませんでした".to_owned())
+        });
+    match trouble {
+        Some(trouble) => (StepState::Problem, trouble),
+        None if old.is_empty() => (StepState::Doing, format!("{ready} / {wanted} 台")),
+        None => (
+            StepState::Doing,
+            format!(
+                "{ready} / {wanted} 台。前の Pod が {} 台残っています",
+                old.len()
+            ),
+        ),
+    }
+}
+
+/// Whether the cluster runs what the manifests ask for, as far as the numbers,
+/// the images and the addresses tell.
+fn is_alike(now: &Topology, after: &Topology, manifests: &ManifestSet) -> bool {
+    let scaled = autoscaled(manifests);
+    let workloads = |topology: &Topology| -> BTreeMap<ObjectId, (Option<u32>, String)> {
         topology
             .running()
-            .map(|group| (group.name.clone(), (group.replicas, group.image.clone())))
+            .map(|one| {
+                let count = (!scaled.contains_key(&one.id)).then_some(one.replicas);
+                (one.id.clone(), (count, one.image.clone()))
+            })
             .collect()
     };
-    let target = |topology: &Topology| topology.shared.as_ref().map(|shared| shared.group.clone());
-    shape(now) == shape(after) && target(now) == target(after)
+    let services = |topology: &Topology| -> BTreeMap<String, BTreeSet<ObjectId>> {
+        let services = topology.services.values();
+        services
+            .map(|service| (service.name.clone(), service.targets.clone()))
+            .collect()
+    };
+    let ingresses = |topology: &Topology| -> BTreeMap<ObjectId, BTreeSet<String>> {
+        let entries = topology.entries.iter();
+        entries
+            .filter(|entry| entry.id.kind == "Ingress")
+            .map(|entry| (entry.id.clone(), entry.services.clone()))
+            .collect()
+    };
+    workloads(now) == workloads(after)
+        && services(now) == services(after)
+        && ingresses(now) == ingresses(after)
 }

@@ -649,7 +649,7 @@ impl StateVersion {
     }
 }
 
-const SNAPSHOT_SCHEMA: u32 = 1;
+const SNAPSHOT_SCHEMA: u32 = 2;
 
 impl Snapshot {
     pub fn parse(text: &str) -> Result<Self> {
@@ -736,7 +736,7 @@ impl Snapshot {
             ),
             findings,
             passed: judged.report.passed,
-            relays: Vec::new(),
+            pods: Vec::new(),
             changes,
             inputs: vec![self.digest.clone()],
             command: if self.is_fresh {

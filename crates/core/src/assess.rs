@@ -1,9 +1,11 @@
 //! Judges a change before it is applied. A pure function of what was read, so a
 //! saved snapshot gives the same verdict anywhere.
 
+mod moq_wasm;
 mod rules;
 
-pub(crate) use rules::{named_in_goaway, needed_secrets};
+pub(crate) use moq_wasm::{drain_secs, hosts_to_probe};
+pub(crate) use rules::{autoscaled, needed_secrets};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,10 +14,10 @@ use serde::Serialize;
 use crate::{
     diff::{ObjectChange, diff},
     live::{Endpoint, Fetched, LiveState},
-    object::ManifestSet,
-    phase::Phase,
-    relay::Topology,
+    object::{ManifestSet, ObjectId},
+    phase::{Phase, is_replaced},
     review,
+    topology::Topology,
 };
 
 pub struct Input<'a> {
@@ -23,8 +25,10 @@ pub struct Input<'a> {
     pub before: &'a ManifestSet,
     pub after: &'a ManifestSet,
     pub live: &'a Fetched<LiveState>,
-    /// The public `host:port` of relays that will take clients.
+    /// The public `host:port` that clients will be sent to.
     pub endpoints: &'a BTreeMap<String, Fetched<Endpoint>>,
+    /// What Helm runs around the change.
+    pub hooks: &'a ManifestSet,
     /// The names of the Secrets that exist, of those the Pods need.
     pub secrets: &'a Fetched<BTreeSet<String>>,
     /// Whether the Terraform plan was made on the state as it is now. `None`
@@ -74,7 +78,7 @@ pub struct Finding {
     pub action: String,
     /// The values and observations the finding rests on.
     pub evidence: Vec<String>,
-    /// Where moq-wasm documents this.
+    /// Where this is documented.
     pub source: Option<&'static str>,
 }
 
@@ -207,14 +211,15 @@ pub struct Assessment {
     pub findings: Vec<Finding>,
     pub passed: Vec<Passed>,
     pub changes: Vec<ObjectChange>,
-    pub relays: Vec<RelayFate>,
+    pub pods: Vec<PodFate>,
 }
 
-/// What happens to one relay.
+/// What happens to one Pod.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RelayFate {
+pub struct PodFate {
+    /// Its name, or what to call one that has none yet.
     pub pod: String,
-    pub group: String,
+    pub workload: ObjectId,
     pub fate: Fate,
 }
 
@@ -223,15 +228,17 @@ pub struct RelayFate {
 pub enum Fate {
     Keeps,
     Starts,
-    /// Stops for good; its clients get GOAWAY.
-    Drains,
-    /// Stops and comes back; its clients get GOAWAY too.
-    Restarts,
+    Stops,
+    /// Stops, and a new one comes in its place.
+    Replaced,
+    /// Some of these stop, and Kubernetes decides which.
+    MayStop,
 }
 
 pub fn assess(input: &Input) -> Assessment {
-    let before = Topology::from_manifests(input.before);
-    let after = Topology::from_manifests(input.after);
+    let live = input.live.known();
+    let before = Topology::new(input.before, live);
+    let after = Topology::new(input.after, live);
     let changes = diff(input.before, input.after);
     let phase = Phase::classify(&before, &after);
     let context = rules::Context {
@@ -248,7 +255,7 @@ pub fn assess(input: &Input) -> Assessment {
     findings.sort_by_key(|finding| finding.level);
     Assessment {
         verdict: review::verdict(&findings, !changes.is_empty()),
-        relays: relay_fates(&before, &after),
+        pods: fates(&before, &after, live),
         phase,
         findings,
         passed,
@@ -256,33 +263,69 @@ pub fn assess(input: &Input) -> Assessment {
     }
 }
 
-fn relay_fates(before: &Topology, after: &Topology) -> Vec<RelayFate> {
-    let mut names: Vec<&String> = before.groups.keys().chain(after.groups.keys()).collect();
-    names.sort();
-    names.dedup();
-    names
+/// The Pods a workload has now, those that are missing included.
+fn pods_now(id: &ObjectId, replicas: u32, live: Option<&LiveState>) -> Vec<String> {
+    if id.kind == "StatefulSet" {
+        return (0..replicas)
+            .map(|ordinal| format!("{}-{ordinal}", id.name))
+            .collect();
+    }
+    let mut pods: Vec<_> = live
         .into_iter()
-        .flat_map(|name| {
-            let (old, new) = (before.groups.get(name), after.groups.get(name));
-            let count =
-                |group: Option<&crate::relay::RelayGroup>| group.map_or(0, |group| group.replicas);
-            let same_template = match (old, new) {
-                (Some(old), Some(new)) => old.template == new.template,
-                _ => false,
+        .flat_map(|live| live.pods_of(id))
+        .filter(|pod| !pod.terminating)
+        .collect();
+    pods.sort_by(|a, b| (a.created_at, &a.name).cmp(&(b.created_at, &b.name)));
+    let mut names: Vec<String> = pods.into_iter().map(|pod| pod.name.clone()).collect();
+    for number in names.len() + 1..=replicas as usize {
+        names.push(format!("{} の Pod {number}", id.name));
+    }
+    names
+}
+
+fn fates(before: &Topology, after: &Topology, live: Option<&LiveState>) -> Vec<PodFate> {
+    let ids: BTreeSet<&ObjectId> = before
+        .workloads
+        .keys()
+        .chain(after.workloads.keys())
+        .collect();
+    let mut fates = Vec::new();
+    for id in ids {
+        let (old, new) = (before.workloads.get(id), after.workloads.get(id));
+        let now = old.map_or_else(Vec::new, |old| pods_now(id, old.replicas, live));
+        let count = now.len();
+        let wanted = new.map_or(0, |new| new.replicas as usize);
+        let is_stateful = id.kind == "StatefulSet";
+        let first = match old.zip(new).filter(|(old, new)| is_replaced(old, new)) {
+            Some((_, new)) if is_stateful => new.partition as usize,
+            Some(_) => 0,
+            None => usize::MAX,
+        };
+        for (index, pod) in now.into_iter().enumerate() {
+            let fate = match () {
+                () if wanted == 0 => Fate::Stops,
+                () if index >= first && index < wanted => Fate::Replaced,
+                () if index < wanted && (is_stateful || count <= wanted) => Fate::Keeps,
+                () if is_stateful || first == 0 => Fate::Stops,
+                () => Fate::MayStop,
             };
-            (0..count(old).max(count(new))).filter_map(move |ordinal| {
-                let fate = match (ordinal < count(old), ordinal < count(new)) {
-                    (true, true) if same_template => Fate::Keeps,
-                    (true, true) => Fate::Restarts,
-                    (true, false) => Fate::Drains,
-                    (false, _) => Fate::Starts,
-                };
-                Some(RelayFate {
-                    pod: new.or(old)?.pod(ordinal),
-                    group: name.clone(),
-                    fate,
-                })
-            })
-        })
-        .collect()
+            fates.push(PodFate {
+                pod,
+                workload: id.clone(),
+                fate,
+            });
+        }
+        for number in count..wanted {
+            fates.push(PodFate {
+                pod: if is_stateful {
+                    format!("{}-{number}", id.name)
+                } else {
+                    format!("{} の新しい Pod {}", id.name, number - count + 1)
+                },
+                workload: id.clone(),
+                fate: Fate::Starts,
+            });
+        }
+    }
+    fates
 }

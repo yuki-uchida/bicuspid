@@ -55,10 +55,22 @@ impl<'de> Deserialize<'de> for ManifestSet {
 impl ManifestSet {
     /// Parses the YAML stream `helm template` and `helm get manifest` print.
     pub fn parse_yaml(text: &str) -> Result<Self> {
-        let documents: Vec<Value> = serde_saphyr::from_multiple(text)
+        Ok(Self::from_values(Self::documents(text)?))
+    }
+
+    fn documents(text: &str) -> Result<Vec<Value>> {
+        serde_saphyr::from_multiple(text)
             .map_err(|error| anyhow::anyhow!("{error}"))
-            .context("マニフェストを YAML として読めません")?;
-        Ok(Self::from_values(documents))
+            .context("マニフェストを YAML として読めません")
+    }
+
+    /// What `helm template` prints: the release, and the hooks around it.
+    pub fn parse_rendered(text: &str) -> Result<(Self, Self)> {
+        let documents = Self::documents(text)?;
+        let (hooks, release) = documents
+            .into_iter()
+            .partition(|value| value["metadata"]["annotations"]["helm.sh/hook"].is_string());
+        Ok((Self::from_values(release), Self::from_values(hooks)))
     }
 
     /// Parses `kubectl get -o json`, a `List` or a single object.
@@ -88,6 +100,14 @@ impl ManifestSet {
                 })
                 .collect(),
         )
+    }
+
+    /// Without what Helm did not write for this release.
+    pub fn of_release(mut self, release: &str) -> Self {
+        self.0.retain(|_, value| {
+            value["metadata"]["annotations"]["meta.helm.sh/release-name"] == release
+        });
+        self
     }
 
     pub fn get(&self, kind: &str, name: &str) -> Option<&Value> {
@@ -123,13 +143,6 @@ impl ManifestSet {
         }
         crate::collect::hex(&hash.finalize())
     }
-}
-
-/// The component label the chart puts on every workload.
-pub fn component(value: &Value) -> Option<&str> {
-    value
-        .pointer("/metadata/labels/app.kubernetes.io~1name")
-        .and_then(Value::as_str)
 }
 
 const HIDDEN: &str = "非表示";
@@ -207,6 +220,10 @@ static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
         r"^(\d{1,9}(\.\d+)?[a-zA-Z%]{0,2}|true|false|/[\w./-]*|(localhost|[\w-]+(\.[\w-]+)+)?:\d{1,5}|\$\([\w]+\))$",
     )
 });
+/// `cache.shop.svc:6379`. A word before a number alone could be a password.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^([a-z0-9-]+(\.[a-z0-9-]+)+:\d{1,5}|[a-z0-9-]+(\.[a-z0-9-]+)*\.svc(\.[a-z0-9-]+)*)$")
+});
 /// `NAME=value` and `name: value`, in a URL, a script or a message.
 static ASSIGNMENT: LazyLock<Regex> =
     LazyLock::new(|| regex(r#"([A-Za-z0-9_.-]+)(["']? *[=:] *["']?)([^\s"'&;,]+)"#));
@@ -268,7 +285,8 @@ fn hide_variable(name: &str, value: &mut Value) {
         Value::String(text) => text.clone(),
         Value::Number(number) => number.to_string(),
     };
-    let says_nothing = matches!(text.as_str(), "" | "true" | "false" | "on" | "off");
+    let says_nothing =
+        matches!(text.as_str(), "" | "true" | "false" | "on" | "off") || ADDRESS.is_match(&text);
     if is_sensitive_name(name) && !text.is_empty() {
         *value = Value::String(mark(&text));
     } else if says_nothing || SETTING_NAME.is_match(name) {

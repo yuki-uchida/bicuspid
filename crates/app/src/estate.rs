@@ -10,6 +10,7 @@ use cutover_core::{
     tf::PlannedAction,
     tf::estate::Nodes,
     tf::{Area, estate::Site, progress::Progress},
+    topology::short,
     watch::StepState,
 };
 use gpui_kit::assets::IconName;
@@ -21,7 +22,7 @@ use gpui_kit::*;
 
 use crate::{
     app::Workspace,
-    draw::{action_color, chip, field_rows, level_color, mono, muted, pin, short, step_mark},
+    draw::{action_color, chip, field_rows, level_color, mono, muted, pin, step_mark},
     icons,
 };
 

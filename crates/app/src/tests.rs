@@ -72,7 +72,8 @@ impl Desk {
             at.join("cutover.toml"),
             "schema = 1\n[[environment]]\nname = \"production\"\nlabel = \"東京本番\"\n\
              production = true\ncontext = \"gke\"\nnamespace = \"moqt\"\nrelease = \"moqt\"\n\
-             chart = \"chart\"\nvalues = [\"next.yaml\"]\nsessions = \"redis-exec\"\n",
+             chart = \"chart\"\nvalues = [\"next.yaml\"]\n\
+             [environment.load]\nsource = \"moq-wasm\"\n",
         )
         .unwrap();
         let desk = Self { folder };
@@ -117,12 +118,18 @@ impl Desk {
             relays[0]["client_sessions"] = json!("22");
         });
         self.change("workloads.json", |objects| {
-            for object in objects["items"].as_array_mut().unwrap() {
+            let objects = objects["items"].as_array_mut().unwrap();
+            objects.retain(|object| !old(&object["metadata"]["name"]));
+            for object in objects {
                 if object["metadata"]["name"] != "moqt-relay" {
                     continue;
                 }
                 match object["kind"].as_str().unwrap() {
-                    "StatefulSet" => object["spec"]["replicas"] = json!(0),
+                    "StatefulSet" => {
+                        object["spec"]["replicas"] = json!(0);
+                        object["metadata"]["generation"] = json!(7);
+                        object["status"]["observedGeneration"] = json!(7);
+                    }
                     _ => object["spec"]["selector"]["moq-wasm.io/relay-group"] = json!("next"),
                 }
             }
@@ -669,7 +676,7 @@ async fn every_page_fits_the_smallest_window(cx: &mut TestAppContext) {
 fn plan(desk: &Desk) -> PathBuf {
     let plan = Plan::parse(include_str!("../../core/tests/terraform/plan.json")).unwrap();
     let snapshot = tf::Snapshot {
-        schema: 1,
+        schema: 2,
         taken_at: plan.planned_at.unwrap(),
         environment: "test".to_owned(),
         title: "検証".to_owned(),
@@ -712,9 +719,9 @@ async fn the_chosen_picture_stays(cx: &mut TestAppContext) {
             let is_drawn = shows(window, "stage", cx);
             assert_eq!(is_drawn, look != Look::List, "{page:?} {look:?}");
             // Whatever is drawn tells more when somebody clicks on it.
-            // A relay lies on its group or its node, which is not meant.
+            // A Pod lies on its group or its node, which is not meant.
             if is_drawn {
-                click(window, r#"Relay("moqt-relay-0")"#, cx);
+                click(window, r#"Pod("moqt-relay-0")"#, cx);
                 cx.update_window(window.into(), |_, window, cx| {
                     window.render_frame(cx);
                     let panel = window.find("panel");
@@ -746,7 +753,7 @@ async fn the_moments_of_a_change_follow_each_other(cx: &mut TestAppContext) {
         workspace.read_with(cx, |workspace, _| assert_eq!(workspace.beat, Some(beat)));
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            for id in [r#"Relay("moqt-relay-0")"#, "Clients"] {
+            for id in [r#"Pod("moqt-relay-0")"#, "Clients"] {
                 let part = window.find(id);
                 let label = part.label().unwrap();
                 assert_eq!(label.contains("（予想）"), is_expected, "{beat} {label}");

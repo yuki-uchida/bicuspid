@@ -43,8 +43,9 @@ impl Fate {
         match self {
             Self::Keeps => "そのまま",
             Self::Starts => "起動",
-            Self::Drains => "クライアントを移して停止",
-            Self::Restarts => "クライアントを移して再起動",
+            Self::Stops => "停止",
+            Self::Replaced => "入れ替わる",
+            Self::MayStop => "どれかが止まる",
         }
     }
 }
@@ -208,15 +209,15 @@ pub fn html(review: &Review, record: Option<&Record>) -> String {
     if let Some(way_back) = review.way_back {
         let _ = write!(body, "<p>戻すとき: {way_back}</p>");
     }
-    if !review.relays.is_empty() {
-        body.push_str("<table><tr><th>リレー</th><th>グループ</th><th>どうなるか</th></tr>");
-        for relay in &review.relays {
+    if !review.pods.is_empty() {
+        body.push_str("<table><tr><th>Pod</th><th>ワークロード</th><th>どうなるか</th></tr>");
+        for pod in &review.pods {
             let _ = write!(
                 body,
                 "<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
-                escape(&relay.pod),
-                escape(&relay.group),
-                relay.fate.label()
+                escape(&pod.pod),
+                escape(&pod.workload.name),
+                pod.fate.label()
             );
         }
         body.push_str("</table>");

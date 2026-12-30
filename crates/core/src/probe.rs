@@ -1,5 +1,5 @@
-//! Looks at a relay's public name the way a client does: DNS, then TLS on the
-//! TCP port, which serves the same certificate as QUIC.
+//! Looks at a public name the way a client does: DNS, then TLS on the TCP port.
+//! What also speaks QUIC serves the same certificate there.
 
 use std::{
     collections::BTreeMap,
@@ -14,7 +14,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::{
     live::{Endpoint, Fetched},
-    relay::host_of,
+    topology::host_of,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(4);

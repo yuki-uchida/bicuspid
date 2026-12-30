@@ -10,8 +10,8 @@ use super::{Change, Plan, PlannedAction};
 use crate::{
     assess::{Level, Report},
     diff::{Effect, FieldChange},
-    live::{Fetched, LiveState},
-    object::component,
+    live::{Fetched, LiveState, Pod},
+    topology::Topology,
 };
 
 const NODE_POOLS: &str = "GKE ドキュメント「Add and manage node pools」";
@@ -558,8 +558,8 @@ fn cluster(case: &mut Case, report: &mut Report) {
         case.whole(KIND, deletes, Effect::Stopped),
         Level::Stop,
         "GKE クラスタがなくなります",
-        "リレーを含めて、クラスタの中のものがすべて止まります。作り直しても、中身は戻りません。",
-        "別のクラスタを先に作り、リレーを動かしてクライアントを移してから消します。",
+        "クラスタの中のものがすべて止まります。作り直しても、中身は戻りません。",
+        "別のクラスタを先に作り、接続を移してから消します。",
         PROVIDER,
     );
     let zonal = case
@@ -585,7 +585,7 @@ fn cluster(case: &mut Case, report: &mut Report) {
         } else {
             "リージョンクラスタなので、Kubernetes API は使えたままです。ノードはこの変更だけでは入れ替わりません。"
         },
-        "リレーの切り替えと同じ時間に重ねません。",
+        "リリースの適用と同じ時間に重ねません。",
         CLUSTER_UPGRADES,
     );
     say(
@@ -627,8 +627,11 @@ fn cluster(case: &mut Case, report: &mut Report) {
 
 struct OnPool {
     nodes: usize,
-    relays: Vec<String>,
+    /// The Pods that take connections.
+    serving: Vec<String>,
     others: usize,
+    /// The nodes that Pods of one workload need, because no two share one.
+    apart: usize,
 }
 
 /// What runs on a pool now. `None` when it cannot be told.
@@ -649,31 +652,45 @@ fn on_pool(live: Option<&LiveState>, pool: &str) -> Option<OnPool> {
             !pod.finished && pod.node.as_deref().is_some_and(|node| nodes.contains(node))
         })
     };
-    let relays = here()
-        .filter(|pod| pod.component.as_deref() == Some("relay"))
-        .map(|pod| match live.sessions_of(pod) {
-            Some(count) => format!("{}（{count} セッション）", pod.name),
-            None => format!("{}（セッション数不明）", pod.name),
+    let topology = Topology::now(live);
+    let serves = topology.serving();
+    let is_serving = |pod: &&Pod| pod.workload.as_ref().is_some_and(|id| serves.contains(id));
+    let serving: Vec<String> = here()
+        .filter(is_serving)
+        .map(|pod| match (&live.load, live.load_of(pod)) {
+            (Some(load), Some(count)) => format!("{}（{count} {}）", pod.name, load.name),
+            _ => pod.name.clone(),
         })
-        .collect::<Vec<_>>();
+        .collect();
+    let apart = topology
+        .workloads
+        .values()
+        // A DaemonSet follows the nodes.
+        .filter(|one| one.is_one_per_node() && one.id.kind != "DaemonSet")
+        .map(|one| {
+            here()
+                .filter(|pod| pod.workload.as_ref() == Some(&one.id))
+                .count()
+        });
     Some(OnPool {
         nodes: nodes.len(),
-        others: here().count() - relays.len(),
-        relays,
+        others: here().count() - serving.len(),
+        apart: apart.max().unwrap_or(0),
+        serving,
     })
 }
 
 impl OnPool {
     fn describe(&self) -> String {
-        match self.relays.as_slice() {
+        let nodes = self.nodes;
+        match self.serving.as_slice() {
             [] => format!(
-                "ノード {} 台で、リレー以外の Pod {} 個が動いている",
-                self.nodes, self.others
+                "ノード {nodes} 台で、このリリースの Pod {} 個が動いている（接続を受けるものはない）",
+                self.others
             ),
-            relays => format!(
-                "ノード {} 台で、リレー {}が動いている",
-                self.nodes,
-                relays.join("・")
+            serving => format!(
+                "ノード {nodes} 台で、接続を受ける Pod が動いている: {}",
+                serving.join("・")
             ),
         }
     }
@@ -691,7 +708,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         let ahead = item.change.action == PlannedAction::CreateThenDelete;
         match on_pool(live, &pool) {
             None => lost.0.extend([line, unread()]),
-            Some(now) if !now.relays.is_empty() && !ahead => lost.1.extend([line, now.describe()]),
+            Some(now) if !now.serving.is_empty() && !ahead => lost.1.extend([line, now.describe()]),
             Some(now) => lost.2.extend([line, now.describe()]),
         }
     }
@@ -700,9 +717,9 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         report,
         lost.1,
         Level::Stop,
-        "リレーが動いているノードプールがなくなります",
-        "代わりのノードができる前に、このプールのリレーがすべて止まります。",
-        "新しい名前でノードプールを足し、リレーを移してから、古いプールを消します。",
+        "接続を受ける Pod が動いているノードプールがなくなります",
+        "代わりのノードができる前に、このプールの Pod がすべて止まります。",
+        "新しい名前でノードプールを足し、Pod を移してから、古いプールを消します。",
         NODE_POOLS,
     );
     say(
@@ -710,7 +727,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         lost.0,
         Level::Unknown,
         gone,
-        "このプールの Pod はすべて止まります。リレーが動いているかどうかを、Cutover は確かめられていません。",
+        "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Cutover は確かめられていません。",
         "このプールで動いている Pod を調べ、ほかのプールに空きがあることを確かめます。",
         NODE_POOLS,
     );
@@ -730,7 +747,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         Level::Caution,
         "ノードのラベルが変わります",
         "ノードは入れ替わりません。nodeSelector が合わなくなった Pod は、次に起動するときに置き場所がなくなります。",
-        "リレーの nodeSelector と合っていることを確かめます。",
+        "チャートの nodeSelector と合っていることを確かめます。",
         NODE_POOLS,
     );
     say(
@@ -738,13 +755,13 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         case.fields(KIND, &["node_config.tags"], Effect::Settings),
         Level::Caution,
         "ノードのネットワークタグが変わります",
-        "タグを宛先にしたファイアウォールの規則は、タグが外れたノードにはすぐに効かなくなります。許可の規則なら、リレーへの UDP も届かなくなります。",
+        "タグを宛先にしたファイアウォールの規則は、タグが外れたノードにはすぐに効かなくなります。許可の規則なら、外からの接続が届かなくなります。",
         "ファイアウォールの target_tags と、変更後のタグが合っていることを確かめます。",
         NODE_POOLS,
     );
     taints(case, report);
     let mut recreated = Vec::new();
-    let mut relays = false;
+    let mut serves = false;
     let (mut resized, mut too_few, mut unread_empty) = (Vec::new(), Vec::new(), Vec::new());
     let mut automatic = Vec::new();
     for item in case.of(KIND) {
@@ -752,7 +769,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         if !lines.is_empty() {
             recreated.extend(lines);
             let now = on_pool(live, item.change.name());
-            relays |= now.as_ref().is_none_or(|now| !now.relays.is_empty());
+            serves |= now.as_ref().is_none_or(|now| !now.serving.is_empty());
             recreated.push(now.map_or_else(unread, |now| now.describe()));
         }
         let mut sizes = item.claim_fields(
@@ -773,7 +790,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
             }
             sizes.push(now.as_ref().map_or_else(unread, OnPool::describe));
             match (most, &now) {
-                (Some(most), Some(now)) if most < now.relays.len() as u64 => {
+                (Some(most), Some(now)) if most < now.apart as u64 => {
                     item.explain(Effect::Stopped);
                     &mut too_few
                 }
@@ -797,8 +814,8 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         automatic,
         Level::Note,
         "GKE がノードを自動で更新する条件が変わります",
-        "適用しただけでは、動いているものは変わりません。自動更新が始まると、ノードが入れ替わり、リレーは GOAWAY を送って移ります。",
-        "自動更新がリレーの切り替えや利用の多い時間に重ならないことを、メンテナンスの時間帯で確かめます。",
+        "適用しただけでは、動いているものは変わりません。自動更新が始まると、ノードが入れ替わり、その上の Pod は別のノードに移ります。",
+        "自動更新がリリースの適用や利用の多い時間に重ならないことを、メンテナンスの時間帯で確かめます。",
         CLUSTER_UPGRADES,
     );
     say(
@@ -806,21 +823,21 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         recreated,
         Level::Caution,
         "ノードが 1 台ずつ入れ替わります",
-        if relays {
-            "Terraform には「変更」と出ますが、このプールのノードはすべて作り直しになります。リレーはそのたびに GOAWAY を送って止まり、別のノードで起動します。何度も移るリレーもあります。適用するとすぐ始まり、メンテナンスの時間帯は待ちません。"
+        if serves {
+            "Terraform には「変更」と出ますが、このプールのノードはすべて作り直しになります。上の Pod はそのたびに止まり、接続が切れて、別のノードで起動します。何度も移る Pod もあります。適用するとすぐ始まり、メンテナンスの時間帯は待ちません。"
         } else {
             "Terraform には「変更」と出ますが、このプールのノードはすべて作り直しになり、上の Pod は別のノードに移ります。適用するとすぐ始まり、メンテナンスの時間帯は待ちません。"
         },
-        "接続の少ない時間に行い、ライブでノードとセッションの動きを見ます。リレーの切り替えとは重ねません。",
+        "接続の少ない時間に行い、ライブでノードと Pod の動きを見ます。リリースの適用とは重ねません。",
         NODE_POOLS,
     );
     say(
         report,
         too_few,
         Level::Stop,
-        "ノードの台数が、動いているリレーより少なくなります",
-        "リレーは 1 ノードに 1 台だけ置かれます。なくなったノードのリレーは止まり、置けるノードがないので戻れません。",
-        "リレーを別のノードプールへ移すか、リレーの台数を減らしてから、ノードを減らします。",
+        "ノードの台数が、1 ノードに 1 台だけ置かれる Pod より少なくなります",
+        "なくなったノードの Pod は止まり、置けるノードがないので戻れません。",
+        "その Pod を別のノードプールへ移すか、台数を減らしてから、ノードを減らします。",
         NODE_POOLS,
     );
     say(
@@ -828,7 +845,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         unread_empty,
         Level::Unknown,
         "ノードプールのノードが 0 台になります",
-        "このプールの Pod はすべて止まります。リレーが動いているかどうかを、Cutover は確かめられていません。",
+        "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Cutover は確かめられていません。",
         "このプールで動いている Pod を調べ、ほかのプールに空きがあることを確かめます。",
         NODE_POOLS,
     );
@@ -837,8 +854,8 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         resized,
         Level::Caution,
         "ノードの台数が変わります",
-        "リレーは 1 ノードに 1 台だけ置かれます。減らすと、そのノードのリレーは GOAWAY を送って止まり、空きノードがなければ戻れません。",
-        "変更後のノードの数が、リレーの数と切り替えのときに足す数に足りることを確かめます。リージョンクラスタの台数はゾーンごとの数です。",
+        "減らすと、そのノードの Pod は止まって別のノードへ移ります。空きがなければ起動できずに待ちます。",
+        "変更後のノードに、Pod の数と、適用のときに一時的に増える数が収まることを確かめます。リージョンクラスタの台数はゾーンごとの数です。",
         NODE_POOLS,
     );
 }
@@ -904,9 +921,9 @@ fn taints(case: &mut Case, report: &mut Report) {
             || "このプールで今何が動いているかは読めていない".to_owned(),
             OnPool::describe,
         ));
-        let relays_stay = now.is_some_and(|now| now.relays.is_empty())
-            || expelling.iter().all(|taint| relays_tolerate(live, taint));
-        if relays_stay {
+        let is_harmless = now.is_some_and(|now| now.serving.is_empty())
+            || expelling.iter().all(|taint| is_tolerated(live, taint));
+        if is_harmless {
             &mut pushed_out
         } else {
             &mut evicted
@@ -918,9 +935,9 @@ fn taints(case: &mut Case, report: &mut Report) {
         report,
         evicted,
         Level::Stop,
-        "リレーがノードから一斉に追い出されます",
-        "NO_EXECUTE の taint は、toleration のない Pod をすぐに追い出します。PodDisruptionBudget は効かず、このプールのリレーがまとめて止まります。",
-        "リレーに toleration を付けて先に適用するか、新しいノードプールを足してリレーを移します。",
+        "接続を受ける Pod が、ノードから一斉に追い出されます",
+        "NO_EXECUTE の taint は、toleration のない Pod をすぐに追い出します。PodDisruptionBudget は効かず、このプールの Pod がまとめて止まります。",
+        "Pod に toleration を付けて先に適用するか、新しいノードプールを足して Pod を移します。",
         TAINTS,
     );
     say(
@@ -937,22 +954,24 @@ fn taints(case: &mut Case, report: &mut Report) {
         blocked,
         Level::Caution,
         "ノードの taint が変わります",
-        "今動いている Pod はそのままです。toleration が合わない Pod は、次に起動するときに置き場所がなくなります。リレーの切り替えやノードの更新で困ります。",
-        "リレーの tolerations と合っていることを確かめます。",
+        "今動いている Pod はそのままです。toleration が合わない Pod は、次に起動するときに置き場所がなくなります。次のリリースやノードの更新で困ります。",
+        "チャートの tolerations と合っていることを確かめます。",
         TAINTS,
     );
 }
 
-fn relays_tolerate(live: Option<&LiveState>, taint: &Value) -> bool {
+/// Whether everything that takes connections can stay on a node with this.
+fn is_tolerated(live: Option<&LiveState>, taint: &Value) -> bool {
     let Some(live) = live else { return false };
-    let mut relays = live
-        .objects
-        .of_kind("StatefulSet")
-        .filter(|(_, set)| component(set) == Some("relay") && set["spec"]["replicas"] != 0)
+    let topology = Topology::now(live);
+    let mut serving = topology
+        .serving()
+        .into_iter()
+        .filter_map(|id| topology.workloads.get(id))
         .peekable();
-    relays.peek().is_some()
-        && relays.all(|(_, set)| {
-            set["spec"]["template"]["spec"]["tolerations"]
+    serving.peek().is_some()
+        && serving.all(|workload| {
+            workload.template["spec"]["tolerations"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -1499,8 +1518,8 @@ fn network(case: &mut Case, report: &mut Report) {
         rules,
         Level::Caution,
         "ファイアウォールの許可が変わります",
-        "許可から外れた通信は、すぐに届かなくなります。リレーは UDP を使います。",
-        "リレーの UDP ポートと、使っている通信が変更後も許可されることを確かめます。",
+        "許可から外れた通信は、すぐに届かなくなります。",
+        "使っているポートとプロトコル（TCP・UDP）が、変更後も許可されることを確かめます。",
         PROVIDER,
     );
     // Which traffic a rule, a route or a policy catches depends on the others
@@ -1535,7 +1554,7 @@ fn network(case: &mut Case, report: &mut Report) {
         Level::Unknown,
         "通信の許可や経路が変わります",
         "拒否の規則や経路は、動いているものの通信をすぐに止めることがあります。止まるかどうかは、優先順位とほかの規則で決まるため、Cutover は判断できません。",
-        "リレーへの UDP、ロードバランサーのヘルスチェック（35.191.0.0/16、130.211.0.0/22 など）、Pod とノードの範囲が、変更後も通ることを確かめます。",
+        "入口のポートへの通信、ロードバランサーのヘルスチェック（35.191.0.0/16、130.211.0.0/22 など）、Pod とノードの範囲が、変更後も通ることを確かめます。",
         "VPC ドキュメント「Firewall policies」「Routes」",
     );
     let mut names = case.whole(&["google_dns_record_set"], deletes, Effect::Settings);
@@ -1559,12 +1578,11 @@ fn address(case: &mut Case, report: &mut Report) {
     const KIND: &[&str] = &["google_compute_address", "google_compute_global_address"];
     let live = case.live;
     let in_use: Option<Vec<(String, String)>> = live.map(|live| {
-        live.objects
-            .of_kind("Service")
-            .flat_map(|(name, _)| {
-                live.load_balancer_ips(name)
-                    .into_iter()
-                    .map(move |ip| (ip.to_string(), name.to_owned()))
+        let ids = live.objects.iter().map(|(id, _)| id);
+        ids.filter(|id| matches!(id.kind.as_str(), "Service" | "Ingress"))
+            .flat_map(|id| {
+                let ips = live.addresses(id).into_iter();
+                ips.map(move |ip| (ip.to_string(), id.to_string()))
             })
             .collect()
     });
@@ -1579,9 +1597,7 @@ fn address(case: &mut Case, report: &mut Report) {
         match &in_use {
             None => unknown.push(line),
             Some(services) => match services.iter().find(|(candidate, _)| *candidate == ip) {
-                Some((_, service)) => {
-                    used.push(format!("{line} を Service {service} が使っている"))
-                }
+                Some((_, service)) => used.push(format!("{line} を {service} が使っている")),
                 None => free.push(line),
             },
         }
@@ -1590,9 +1606,9 @@ fn address(case: &mut Case, report: &mut Report) {
         report,
         used,
         Level::Stop,
-        "リレーが使っている IP アドレスを手放します",
+        "このリリースが使っている IP アドレスを手放します",
         "使用中なら削除は失敗します。手放せた場合は、同じ IP は二度と取れず、クライアントはつながらなくなります。",
-        "この IP を使う Service と DNS を先に新しい IP へ移します。",
+        "この IP を使う Service や Ingress と DNS を、先に新しい IP へ移します。",
         PROVIDER,
     );
     say(
@@ -1609,7 +1625,7 @@ fn address(case: &mut Case, report: &mut Report) {
         free,
         Level::Caution,
         "IP アドレスを手放します",
-        "このリリースの Service は使っていません。同じ IP は二度と取れません。",
+        "このリリースは使っていません。同じ IP は二度と取れません。",
         "DNS や、ほかのシステムの許可リストに残っていないことを確かめます。",
         PROVIDER,
     );
@@ -1640,7 +1656,7 @@ fn helm_release(case: &mut Case, report: &mut Report) {
             .add(
                 Level::Unknown,
                 "この plan は Helm リリースも変えます",
-                "リレーへの影響は、この plan だけでは分かりません。",
+                "リリースの中身への影響は、この plan だけでは分かりません。",
                 "「変更」で、この plan の Helm リリースを開いて確かめます（コマンドでは cutover check --plan）。",
             )
             .because(evidence);

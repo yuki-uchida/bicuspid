@@ -226,7 +226,7 @@ impl Workspace {
         this
     }
 
-    fn space(&mut self, id: u64) -> Option<&mut Space> {
+    pub fn space(&mut self, id: u64) -> Option<&mut Space> {
         self.spaces.iter_mut().find(|space| space.id == id)
     }
 
@@ -1023,14 +1023,14 @@ impl Workspace {
         };
         let steps = v_flex()
             .gap_4()
-            .child(step("現状", "どのリレーが動き、新しい接続がどこへ行くかを、図で見ます。"))
+            .child(step("現状", "何がどこで動き、新しい接続がどこへ行くかを、図で見ます。"))
             .child(step("変更", "Helm や Terraform で何が変わるかを、適用する前に同じ図で見ます。止めるべき理由があれば教えます。"))
-            .child(step("ライブ", "適用している間、セッションが移っていく様子を同じ図で見守ります。"));
+            .child(step("ライブ", "適用している間、Pod が入れ替わっていく様子を同じ図で見守ります。"));
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .w(px(640.))
                 .gap_6()
-                .child(div().text_2xl().font_semibold().child("moq-wasm の変更を、分かったうえで進める"))
+                .child(div().text_2xl().font_semibold().child("デプロイを、分かったうえで進める"))
                 .children(self.config_error.clone().map(|error| {
                     Alert::error("config-error", error).title("設定を読めません")
                 }))

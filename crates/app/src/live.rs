@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cutover_core::{
-    map::Map,
     review::Tool,
     tf::progress::{Outcome, Progress},
     watch::{Event, EventKind, Sample, Step, StepState, Watch},
@@ -18,7 +17,7 @@ use jiff::Timestamp;
 
 use crate::{
     app::Workspace,
-    draw::{card, clock, event_color, heading, hue, muted, relay_map, stamp, step_mark},
+    draw::{Tints, card, clock, event_color, heading, muted, release_list, stamp, step_mark},
     estate::View,
     icons,
     space::{Playback, Space, Tape},
@@ -123,8 +122,12 @@ impl Workspace {
                 }))
             })
             .child(self.picture(
-                "リレーと、その周り",
-                |cx| relay_map(&Map::now(&watch.last), None, cx).into_any_element(),
+                "リリースの全体",
+                |cx| {
+                    let scene = watch.scene();
+                    release_list(&scene, &space.tints, scene.map.most_load(), cx)
+                        .into_any_element()
+                },
                 cx,
             ))
             .child(
@@ -132,11 +135,12 @@ impl Workspace {
                     .w_full()
                     .items_start()
                     .gap_4()
-                    .child(sessions(watch, cx).flex_1().min_w_0())
+                    .children(load(watch, &space.tints, cx).map(|chart| chart.flex_1().min_w_0()))
                     .child(
                         timeline(&events, watch.last.taken_at, cx)
-                            .w(px(400.))
-                            .flex_shrink_0(),
+                            .when(watch.last.load.is_some(), |list| {
+                                list.w(px(400.)).flex_shrink_0()
+                            }),
                     ),
             )
             .into_any_element()
@@ -384,7 +388,7 @@ fn finished(space: &Space, at: Timestamp, watch: &Watch, steps: &[Step], cx: &Ap
             IconName::CircleX,
             cx.theme().danger,
             format!(
-                "変更は {at}に終わりましたが、その後でリレーの状態が変わりました。「進み具合」と「できごと」を確かめてください"
+                "変更は {at}に終わりましたが、その後で Pod の状態が変わりました。「進み具合」と「できごと」を確かめてください"
             ),
         )
     };
@@ -407,7 +411,7 @@ fn finished(space: &Space, at: Timestamp, watch: &Watch, steps: &[Step], cx: &Ap
                 .children(watch.disturbed_at.filter(|_| still).map(|at| {
                     muted(
                         format!(
-                            "ただし、終わった後の {} にリレーの状態が一度変わり、また元に戻りました。何が起きたかは「できごと」にあります。",
+                            "ただし、終わった後の {} に Pod の状態が一度変わり、また元に戻りました。何が起きたかは「できごと」にあります。",
                             clock(at)
                         ),
                         cx,
@@ -531,7 +535,7 @@ pub fn stretches(points: &[Sample], group: &str) -> Vec<(Timestamp, Timestamp)> 
         .collect()
 }
 
-fn counts_at(point: &Sample, names: &BTreeSet<String>, cx: &App) -> Div {
+fn counts_at(point: &Sample, names: &BTreeSet<String>, tints: &Tints, cx: &App) -> Div {
     let rows = names.iter().map(|name| {
         let count = point
             .groups
@@ -539,7 +543,12 @@ fn counts_at(point: &Sample, names: &BTreeSet<String>, cx: &App) -> Div {
             .map_or_else(|| "不明".to_owned(), u64::to_string);
         h_flex()
             .gap_1p5()
-            .child(div().size_2().rounded_sm().bg(hue(name, cx)))
+            .child(
+                div()
+                    .size_2()
+                    .rounded_sm()
+                    .bg(tints.of(name, cx.theme().is_dark())),
+            )
             .child(format!("{name} {count}"))
     });
     v_flex()
@@ -548,21 +557,22 @@ fn counts_at(point: &Sample, names: &BTreeSet<String>, cx: &App) -> Div {
         .children(rows)
 }
 
-fn sessions(watch: &Watch, cx: &App) -> Div {
-    let (samples, now) = (&watch.samples, &watch.last);
+/// How what is counted moves. `None` when the team counts nothing.
+fn load(watch: &Watch, tints: &Tints, cx: &App) -> Option<Div> {
+    let samples = &watch.samples;
+    let load = watch.last.load.as_ref()?;
+    let hue = {
+        let (tints, is_dark) = (tints.clone(), cx.theme().is_dark());
+        move |name: &str| tints.of(name, is_dark)
+    };
     let names: BTreeSet<String> = samples
         .iter()
         .flat_map(|sample| sample.groups.keys().cloned())
         .collect();
-    let base = card(cx).child(heading("セッション数の動き"));
+    let base = card(cx).child(heading(format!("{}の動き", load.name)));
     if names.is_empty() {
-        return base.child(muted(
-            now.sessions
-                .reason()
-                .unwrap_or("まだ数えていません")
-                .to_owned(),
-            cx,
-        ));
+        let reason = load.counts.reason().unwrap_or("まだ数えていません");
+        return Some(base.child(muted(reason.to_owned(), cx)));
     }
     let points = points(samples, &watch.gaps);
     let most = points
@@ -571,16 +581,15 @@ fn sessions(watch: &Watch, cx: &App) -> Div {
         .max()
         .copied()
         .unwrap_or(0);
-    // Four steps of whole sessions.
+    // Four steps of whole numbers.
     let top = most.max(1).next_multiple_of(4);
     let legend = h_flex().gap_4().children(names.iter().map(|name| {
-        let count = now
-            .group_sessions(name)
-            .map_or_else(|| "不明".to_owned(), |count| count.to_string());
+        let count = samples.last().and_then(|last| last.groups.get(name));
+        let count = count.map_or_else(|| "不明".to_owned(), u64::to_string);
         h_flex()
             .gap_1p5()
             .text_sm()
-            .child(div().size_2p5().rounded_sm().bg(hue(name, cx)))
+            .child(div().size_2p5().rounded_sm().bg(hue(name)))
             .child(name.clone())
             .child(div().font_semibold().child(count))
     }));
@@ -596,8 +605,8 @@ fn sessions(watch: &Watch, cx: &App) -> Div {
     lines.sort_by_key(|(index, ..)| *index);
     let chart = lines.into_iter().fold(
         AreaChart::new(points)
-            .id("sessions")
-            .accessibility_label("リレーのグループごとのセッション数")
+            .id("load")
+            .accessibility_label(format!("ワークロードごとの{}", load.name))
             .x(|point: &Sample| clock(point.at))
             .y_axis(true)
             .y_domain(0., top as f64)
@@ -605,12 +614,12 @@ fn sessions(watch: &Watch, cx: &App) -> Div {
             .y_tick_format(|count| format!("{count:.0}"))
             .tick_margin(ticks)
             .tooltip_content({
-                let names = names.clone();
-                move |point: &Sample, _, cx| counts_at(point, &names, cx)
+                let (names, tints) = (names.clone(), tints.clone());
+                move |point: &Sample, _, cx| counts_at(point, &names, &tints, cx)
             })
             .appear(false),
         |chart, (_, name, (from, to))| {
-            let (key, color) = (name.clone(), hue(name, cx));
+            let (key, color) = (name.clone(), hue(name));
             chart
                 .y(move |point: &Sample| {
                     point
@@ -631,18 +640,20 @@ fn sessions(watch: &Watch, cx: &App) -> Div {
         };
         format!("{}〜{} は読めていません{more}。", clock(*from), clock(*to))
     });
-    base.child(legend)
-        .child(div().w_full().h(px(170.)).child(chart))
-        .child(
-            muted(
-                format!(
-                    "{}リレーは 5 秒ごとに数を報告します。移っている間は、合計が一時的に多く見えます。",
-                    unseen.unwrap_or_default()
-                ),
-                cx,
-            )
-            .text_xs(),
-        )
+    Some(
+        base.child(legend)
+            .child(div().w_full().h(px(170.)).child(chart))
+            .child(
+                muted(
+                    format!(
+                        "{}つなぎ直している間は、合計が一時的に多く見えることがあります。",
+                        unseen.unwrap_or_default()
+                    ),
+                    cx,
+                )
+                .text_xs(),
+            ),
+    )
 }
 
 fn timeline(events: &[&Event], today: Timestamp, cx: &App) -> Div {

@@ -24,7 +24,7 @@ use cutover_core::{
     watch::{Gap, StepState, Watch},
 };
 
-/// moq-wasm の「今」「変更で何が起きるか」「適用中の動き」を見る道具。クラスタは変更しません。
+/// Kubernetes のリリースの「いま」「変更で何が起きるか」「適用中の動き」を見る道具。クラスタは変更しません。
 #[derive(Parser)]
 #[command(name = "cutover", version, about, disable_help_subcommand = true)]
 struct Cli {

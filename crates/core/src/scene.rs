@@ -1,31 +1,29 @@
-//! Everything the pictures show around the relays: the other workloads, who
-//! talks to whom, what a change does to each of them, and what to expect while
-//! it is applied. How it is drawn is up to the app.
+//! Everything the pictures show around the Pods: who talks to whom, what a
+//! change does to each of them, and what to expect while it is applied. How it
+//! is drawn is up to the app.
 
 use std::collections::{BTreeMap, BTreeSet};
-
-use serde_json::Value;
 
 use crate::{
     assess::{Fate, Finding},
     collect::Snapshot,
     diff::{Action, Effect, ObjectChange, diff},
     live::{Fetched, LiveState},
-    map::{Map, Place, Relay, Role, Service, State, places, services_of, shared},
-    object::{ManifestSet, component},
-    relay::{Topology, host_of},
+    map::{Group, Map, Place, Replica, Role, State, entries, places},
+    object::{ManifestSet, ObjectId},
+    phase::list,
+    topology::{Rollout, Topology, host_of},
 };
 
 /// One thing in the picture.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     Clients,
-    /// The shared address.
-    Address,
-    Group(String),
-    Relay(String),
-    /// Another workload, by component.
-    Part(String),
+    Entry(ObjectId),
+    /// The Pods of one workload.
+    Group(ObjectId),
+    /// By its name, or what stands for one.
+    Pod(String),
     Node(String),
     Zone(String),
 }
@@ -35,7 +33,7 @@ pub enum Key {
 pub enum Mark {
     Unexplained,
     Removes,
-    Restarts,
+    Replaces,
     Redirects,
     Adds,
     Changes,
@@ -46,7 +44,7 @@ impl Mark {
         match self {
             Self::Unexplained => "影響は未確認",
             Self::Removes => "なくなる",
-            Self::Restarts => "再起動する",
+            Self::Replaces => "入れ替わる",
             Self::Redirects => "行き先が変わる",
             Self::Adds => "新しくできる",
             Self::Changes => "設定が変わる",
@@ -59,7 +57,7 @@ impl Mark {
             (_, Action::Delete) => Self::Removes,
             (_, Action::Create) => Self::Adds,
             (Effect::Stopped | Effect::Closed | Effect::DataDeleted, _) => Self::Removes,
-            (Effect::Restarted, _) => Self::Restarts,
+            (Effect::Restarted, _) => Self::Replaces,
             (Effect::Redirected, _) => Self::Redirects,
             _ => Self::Changes,
         }
@@ -69,7 +67,9 @@ impl Mark {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub map: Map,
-    pub parts: Vec<Service>,
+    /// The groups to look at: what takes connections, and what a change
+    /// touches. The others are there for the connections between them.
+    pub front: BTreeSet<ObjectId>,
     /// From the one that calls to the one that is called.
     pub links: BTreeSet<(Key, Key)>,
     pub nodes: Fetched<Vec<Place>>,
@@ -77,8 +77,8 @@ pub struct Scene {
     pub marks: BTreeMap<Key, Vec<(Mark, String)>>,
     /// Changed objects that have no place in the picture.
     pub elsewhere: Vec<String>,
-    /// The group the shared address turns away from.
-    pub turns_from: Option<String>,
+    /// The groups an entry turns away from.
+    pub turns: BTreeSet<(ObjectId, ObjectId)>,
 }
 
 /// The moments of a change, in the order in which they come.
@@ -115,58 +115,96 @@ pub struct Beat {
     pub scene: Scene,
 }
 
+/// What takes connections. In a release that nobody connects to, everything.
+fn front(map: &Map) -> BTreeSet<ObjectId> {
+    let ids = |all: bool| {
+        map.groups
+            .iter()
+            .filter(|group| all || group.role != Role::Internal)
+            .map(|group| group.id.clone())
+            .collect()
+    };
+    let front: BTreeSet<ObjectId> = ids(false);
+    if front.is_empty() { ids(true) } else { front }
+}
+
 impl Scene {
     pub fn now(live: &LiveState) -> Self {
+        let map = Map::now(live);
         Self {
-            map: Map::now(live),
-            parts: services_of(&live.objects, &live.pods),
-            links: links(&live.objects),
+            front: front(&map),
+            map,
+            links: links(&Topology::now(live)),
             nodes: places(live),
             marks: BTreeMap::new(),
             elsewhere: Vec::new(),
-            turns_from: None,
+            turns: BTreeSet::new(),
         }
+    }
+
+    /// Now, while a change is applied: what it touches is in front, and what
+    /// it leads to has the settings that the cluster does not list.
+    pub fn watched(
+        live: &LiveState,
+        after: &Topology,
+        touched: impl Iterator<Item = ObjectId>,
+    ) -> Self {
+        let mut scene = Self::now(live);
+        let touched = touched.filter(|id| scene.map.group(id).is_some());
+        scene.front.extend(touched);
+        scene.links.extend(links(after));
+        scene
     }
 
     /// Now and afterwards in one picture: what goes is still in it, and what
     /// comes already is.
     pub fn planned(review: &Snapshot) -> Self {
         let live = review.live.known();
-        let pods = live.map_or(&[][..], |live| &live.pods);
-        let mut parts = services_of(&review.after, pods);
-        for old in services_of(&review.before, pods) {
-            if parts.iter().all(|part| part.name != old.name) {
-                parts.push(old);
-            }
-        }
-        parts.sort_by(|a, b| a.name.cmp(&b.name));
+        let (before, after) = (
+            Topology::new(&review.before, live),
+            Topology::new(&review.after, live),
+        );
         let mut map = Map::planned(review);
-        // An address that goes is in the picture until it is gone.
-        if map.shared.is_none() {
-            map.shared = shared(&Topology::from_manifests(&review.before));
-        }
-        // A relay is on its node until it stops there.
-        for relay in map.groups.iter_mut().flat_map(|group| &mut group.relays) {
-            if relay.state == State::Planned(Fate::Restarts) {
-                relay.node = pods
-                    .iter()
-                    .find(|pod| pod.name == relay.name)
-                    .and_then(|pod| pod.node.clone());
+        // An entry that goes is in the picture until it is gone.
+        for old in entries(&before) {
+            if map.entries.iter().all(|entry| entry.id != old.id) {
+                map.entries.push(old);
             }
         }
-        let (marks, elsewhere) = marks(review, &map);
-        let mut links = links(&review.after);
-        links.extend(self::links(&review.before));
-        let target = |objects| {
-            Topology::from_manifests(objects)
-                .shared
-                .and_then(|shared| shared.group)
+        map.entries.sort_by(|a, b| a.id.cmp(&b.id));
+        let (marks, elsewhere) = marks(review, &map, &before, &after);
+        let mut links = links(&after);
+        links.extend(self::links(&before));
+        let changes = |group: &Group| {
+            let is_touched =
+                |pod: &Replica| matches!(pod.state, State::Planned(fate) if fate != Fate::Keeps);
+            group.pods.iter().any(is_touched)
         };
-        let (from, to) = (target(&review.before), target(&review.after));
+        let mut front = front(&map);
+        front.extend(
+            map.groups
+                .iter()
+                .filter(|group| changes(group))
+                .map(|group| group.id.clone()),
+        );
         Self {
-            turns_from: from.filter(|from| to.as_ref() != Some(from)),
+            turns: before
+                .entries
+                .iter()
+                .flat_map(|entry| {
+                    let left = after
+                        .entry(&entry.id)
+                        .map_or_else(BTreeSet::new, |entry| after.behind(entry));
+                    before
+                        .behind(entry)
+                        .into_iter()
+                        .filter(|id| !left.contains(id))
+                        .map(|id| (entry.id.clone(), id.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
             map,
-            parts,
+            front,
             links,
             nodes: match &review.live {
                 Fetched::Known(live) => places(live),
@@ -200,199 +238,169 @@ impl Scene {
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
             .filter(|word| !word.is_empty())
             .collect();
-        // `moqt-relay-0.moqt.svc.cluster.local` names the relay as well.
+        // `web.shop.svc.cluster.local` names it as well.
         let named = |name: &str| {
             words.iter().any(|word| {
                 word.strip_prefix(name)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
             })
         };
-        let relays = || self.map.groups.iter().flat_map(|group| &group.relays);
-        let mut keys: Vec<Key> = relays()
-            .filter(|relay| {
-                named(&relay.name)
-                    || relay
-                        .host
-                        .as_deref()
-                        .is_some_and(|host| words.contains(host_of(host)))
-            })
-            .map(|relay| Key::Relay(relay.name.clone()))
+        let mut keys: Vec<Key> = self
+            .map
+            .pods()
+            // One without a name yet is called by what is said of it.
+            .filter(|pod| named(&pod.name) || pod.name.contains(' ') && text.contains(&pod.name))
+            .map(|pod| Key::Pod(pod.name.clone()))
             .collect();
+        let entries = self.map.entries.iter().filter(|entry| {
+            text.contains(&entry.id.to_string())
+                || entry.hosts.iter().any(|host| words.contains(host_of(host)))
+                || named(&entry.id.name)
+                    && self
+                        .map
+                        .groups
+                        .iter()
+                        .all(|group| group.id.name != entry.id.name)
+        });
+        keys.extend(entries.map(|entry| Key::Entry(entry.id.clone())));
         if keys.is_empty() {
             keys.extend(
                 self.map
                     .groups
                     .iter()
-                    .filter(|group| named(&group.name) || named(&group.workload))
-                    .map(|group| Key::Group(group.name.clone())),
+                    .filter(|group| named(group.name()))
+                    .map(|group| Key::Group(group.id.clone())),
             );
         }
-        let is_shared = self
-            .map
-            .shared
-            .as_ref()
-            .is_some_and(|shared| words.contains(shared.service.as_str()));
-        let is_told = self.map.shared.is_some() && text.contains("共有アドレス");
-        if is_shared && keys.is_empty() || is_told {
-            keys.push(Key::Address);
+        if keys.is_empty() && text.contains("入口") {
+            keys.extend(
+                self.map
+                    .entries
+                    .iter()
+                    .map(|entry| Key::Entry(entry.id.clone())),
+            );
         }
-        keys.extend(
-            self.parts
-                .iter()
-                .filter(|part| named(&part.name) || named(&part.workload))
-                .map(|part| Key::Part(part.name.clone())),
-        );
         keys
     }
 }
 
-/// The hosts in every URL below `value`.
-fn hosts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
-    match value {
-        Value::String(text) => found.extend(
-            text.match_indices("://")
-                .map(|(at, _)| {
-                    text[at + 3..]
-                        .split(['/', '"', '\'', '\\', ' ', ','])
-                        .next()
-                        .unwrap_or_default()
+/// What a Service is for those in the release that call it.
+fn called(name: &str, topology: &Topology) -> BTreeSet<Key> {
+    let Some(service) = topology.services.get(name) else {
+        return BTreeSet::new();
+    };
+    match &service.pod {
+        Some(pod) => [Key::Pod(pod.clone())].into(),
+        None => service.targets.iter().cloned().map(Key::Group).collect(),
+    }
+}
+
+fn links(topology: &Topology) -> BTreeSet<(Key, Key)> {
+    topology
+        .calls
+        .iter()
+        .flat_map(|(from, service)| {
+            called(service, topology)
+                .into_iter()
+                .map(|to| (Key::Group(from.clone()), to))
+        })
+        .filter(|(from, to)| from != to)
+        .collect()
+}
+
+/// Where an object belongs in the picture.
+fn place(id: &ObjectId, objects: &ManifestSet, topology: &Topology) -> Vec<Key> {
+    let Some(value) = objects.get(&id.kind, &id.name) else {
+        return Vec::new();
+    };
+    let groups = |matches: &dyn Fn(&crate::topology::Workload) -> bool| -> Vec<Key> {
+        topology
+            .workloads
+            .values()
+            .filter(|workload| matches(workload))
+            .map(|workload| Key::Group(workload.id.clone()))
+            .collect()
+    };
+    if topology.workloads.contains_key(id) {
+        return vec![Key::Group(id.clone())];
+    }
+    match id.kind.as_str() {
+        "Ingress" => vec![Key::Entry(id.clone())],
+        "Service" => {
+            let entries: Vec<Key> = topology
+                .entries
+                .iter()
+                .filter(|entry| entry.services.contains(&id.name))
+                .map(|entry| Key::Entry(entry.id.clone()))
+                .collect();
+            if entries.is_empty() {
+                called(&id.name, topology).into_iter().collect()
+            } else {
+                entries
+            }
+        }
+        "HorizontalPodAutoscaler" => {
+            let target = &value["spec"]["scaleTargetRef"];
+            groups(&|one| target["kind"] == *one.id.kind && target["name"] == *one.id.name)
+        }
+        "PodDisruptionBudget" => {
+            let selector = &value["spec"]["selector"]["matchLabels"];
+            groups(&|one| {
+                selector.as_object().is_some_and(|selector| {
+                    !selector.is_empty()
+                        && selector
+                            .iter()
+                            .all(|(key, value)| one.labels.get(key).is_some_and(|own| value == own))
                 })
-                .map(|authority| host_of(authority.rsplit('@').next().unwrap_or(authority))),
-        ),
-        Value::Array(items) => items.iter().for_each(|item| hosts(item, found)),
-        Value::Object(map) => map.values().for_each(|item| hosts(item, found)),
-        _ => {}
-    }
-}
-
-/// The ConfigMaps a Pod template reads.
-fn config_maps<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
-    match value {
-        Value::Array(items) => items.iter().for_each(|item| config_maps(item, found)),
-        Value::Object(map) => {
-            for (key, item) in map {
-                if matches!(
-                    key.as_str(),
-                    "configMap" | "configMapRef" | "configMapKeyRef"
-                ) {
-                    found.extend(item["name"].as_str());
-                }
-                config_maps(item, found);
-            }
+            })
         }
-        _ => {}
+        _ => groups(&|one| one.uses().contains(id)),
     }
-}
-
-/// What a workload is in the picture.
-fn workload_key(name: &str, value: &Value, topology: &Topology) -> Key {
-    match topology
-        .groups
-        .values()
-        .find(|group| group.stateful_set == name)
-    {
-        Some(group) => Key::Group(group.name.clone()),
-        None => Key::Part(component(value).unwrap_or(name).to_owned()),
-    }
-}
-
-fn workloads(objects: &ManifestSet) -> impl Iterator<Item = (&str, &Value)> {
-    ["Deployment", "StatefulSet"]
-        .into_iter()
-        .flat_map(|kind| objects.of_kind(kind))
-}
-
-/// What the Pods behind a Service are in the picture.
-fn service_key(name: &str, value: &Value, topology: &Topology) -> Option<Key> {
-    if topology
-        .shared
-        .as_ref()
-        .is_some_and(|shared| shared.service == name)
-    {
-        return Some(Key::Address);
-    }
-    let selector = &value["spec"]["selector"];
-    if let Some(pod) = selector["statefulset.kubernetes.io/pod-name"].as_str() {
-        return Some(Key::Relay(pod.to_owned()));
-    }
-    match selector["app.kubernetes.io/name"].as_str()? {
-        "relay" => None,
-        part => Some(Key::Part(part.to_owned())),
-    }
-}
-
-/// Who is set up to call whom, read from the URLs in the settings. A caller
-/// that learns the address some other way is not in it.
-fn links(objects: &ManifestSet) -> BTreeSet<(Key, Key)> {
-    let topology = Topology::from_manifests(objects);
-    let mut links = BTreeSet::new();
-    for (name, value) in workloads(objects) {
-        let from = workload_key(name, value, &topology);
-        let template = &value["spec"]["template"];
-        let (mut found, mut configs) = (BTreeSet::new(), BTreeSet::new());
-        hosts(template, &mut found);
-        config_maps(template, &mut configs);
-        for config in configs {
-            if let Some(config) = objects.get("ConfigMap", config) {
-                hosts(&config["data"], &mut found);
-            }
-        }
-        for host in found {
-            let service = host.split('.').next().unwrap_or(host);
-            let to = objects
-                .get("Service", service)
-                .and_then(|value| service_key(service, value, &topology));
-            if let Some(to) = to.filter(|to| *to != from) {
-                links.insert((from.clone(), to));
-            }
-        }
-    }
-    links
 }
 
 type Marks = BTreeMap<Key, Vec<(Mark, String)>>;
 
-fn marks(review: &Snapshot, map: &Map) -> (Marks, Vec<String>) {
-    let (before, after) = (
-        Topology::from_manifests(&review.before),
-        Topology::from_manifests(&review.after),
-    );
+fn marks(
+    review: &Snapshot,
+    map: &Map,
+    before: &Topology,
+    after: &Topology,
+) -> (Marks, Vec<String>) {
     let mut marks = Marks::new();
     let mut elsewhere = Vec::new();
     for change in diff(&review.before, &review.after) {
-        let (kind, name) = (change.id.kind.as_str(), change.id.name.as_str());
-        let key = [(&review.after, &after), (&review.before, &before)]
-            .into_iter()
-            .find_map(|(objects, topology)| {
-                let value = objects.get(kind, name)?;
-                if kind == "Service" {
-                    return service_key(name, value, topology);
-                }
-                // A ConfigMap or an account has the name of its workload.
-                workloads(objects)
-                    .find(|(workload, _)| *workload == name)
-                    .map(|(workload, value)| workload_key(workload, value, topology))
-            });
         let target = change.id.to_string();
-        match key {
-            Some(key) => marks
+        let mut keys = place(&change.id, &review.after, after);
+        if keys.is_empty() {
+            keys = place(&change.id, &review.before, before);
+        }
+        // An address counts as gone, not as a change to what is behind it.
+        keys.retain(|key| match key {
+            Key::Entry(id) => map.entries.iter().any(|entry| entry.id == *id),
+            _ => true,
+        });
+        if keys.is_empty() {
+            elsewhere.push(target);
+            continue;
+        }
+        for key in keys {
+            marks
                 .entry(key)
                 .or_default()
-                .push((Mark::of(&change), target)),
-            None => elsewhere.push(target),
+                .push((Mark::of(&change), target.clone()));
         }
     }
-    for relay in map.groups.iter().flat_map(|group| &group.relays) {
-        let mark = match relay.state {
+    for pod in map.pods() {
+        let mark = match pod.state {
             State::Planned(Fate::Starts) => Mark::Adds,
-            State::Planned(Fate::Drains) => Mark::Removes,
-            State::Planned(Fate::Restarts) => Mark::Restarts,
+            State::Planned(Fate::Stops | Fate::MayStop) => Mark::Removes,
+            State::Planned(Fate::Replaced) => Mark::Replaces,
             _ => continue,
         };
         marks
-            .entry(Key::Relay(relay.name.clone()))
+            .entry(Key::Pod(pod.name.clone()))
             .or_default()
-            .push((mark, format!("Pod/{}", relay.name)));
+            .push((mark, format!("Pod/{}", pod.name)));
     }
     (marks, elsewhere)
 }
@@ -403,18 +411,25 @@ pub fn story(review: &Snapshot) -> Vec<Beat> {
     let overlay = Scene::planned(review);
     let mut beats = Vec::new();
     if let Fetched::Known(live) = &review.live {
+        let now = Scene::now(live);
         beats.push(Beat {
             when: When::Now,
-            text: Map::now(live).summary(),
+            text: now.map.summary(),
             scene: Scene {
+                front: overlay
+                    .front
+                    .iter()
+                    .filter(|id| now.map.group(id).is_some())
+                    .cloned()
+                    .collect(),
                 // The settings the cluster does not list.
-                links: links(&review.before),
-                ..Scene::now(live)
+                links: links(&Topology::new(&review.before, Some(live))),
+                ..now
             },
         });
     }
     let changed = !overlay.marks.is_empty() || !overlay.elsewhere.is_empty();
-    let after = after(review, &overlay);
+    let after = changed.then(|| after(review, &overlay));
     beats.push(Beat {
         when: When::Difference,
         text: if changed {
@@ -422,174 +437,321 @@ pub fn story(review: &Snapshot) -> Vec<Beat> {
         } else {
             "変わる所はありません。".to_owned()
         },
-        scene: overlay.clone(),
+        scene: overlay,
     });
-    if changed {
-        beats.extend(after);
-    }
+    beats.extend(after.into_iter().flatten());
     beats
 }
 
-fn is_up(relay: &Relay) -> bool {
-    matches!(relay.state, State::Ready | State::Planned(Fate::Keeps))
+fn is_up(pod: &Replica) -> bool {
+    matches!(
+        pod.state,
+        State::Ready | State::Planned(Fate::Keeps | Fate::MayStop)
+    )
 }
 
-fn relays(map: &Map) -> impl Iterator<Item = &Relay> {
-    map.groups.iter().flat_map(|group| &group.relays)
+/// The Pods of a group right after the change is applied, and at the end.
+fn settle(group: &Group, topology: &Topology, is_known: bool) -> (Vec<Replica>, Vec<Replica>) {
+    let workload = topology.workloads.get(&group.id);
+    let wanted = workload.map_or(0, |workload| workload.replicas as usize);
+    let is_stateful = group.id.kind == "StatefulSet";
+    let is_replaced = |pod: &Replica| pod.state == State::Planned(Fate::Replaced);
+    let replaced = group.pods.iter().filter(|pod| is_replaced(pod)).count();
+    let (surge, unavailable) = match workload.map(|workload| workload.rollout) {
+        Some(Rollout::Recreate) => (0, replaced),
+        Some(Rollout::Rolling { surge, unavailable }) => (surge as usize, unavailable as usize),
+        Some(Rollout::OnDelete) | None => (0, 0),
+    };
+    let new = |number: usize, state| Replica {
+        load: Some(0),
+        ..Replica::unseen(
+            format!("{} の新しい Pod {number}", group.name()),
+            &group.id,
+            state,
+            group.tag.clone(),
+        )
+    };
+    let mut at_once: Vec<Replica> = group.pods.clone();
+    // A StatefulSet starts with the last one.
+    let mut to_stop = unavailable;
+    let order: Vec<usize> = if is_stateful {
+        (0..at_once.len()).rev().collect()
+    } else {
+        (0..at_once.len()).collect()
+    };
+    for index in order {
+        let pod = &mut at_once[index];
+        pod.state = match pod.state {
+            State::Planned(Fate::Starts) => State::Starting,
+            State::Planned(Fate::Stops) => State::Draining,
+            State::Planned(Fate::Replaced) if to_stop > 0 => {
+                to_stop -= 1;
+                State::Draining
+            }
+            State::Planned(Fate::Replaced) => {
+                pod.is_old = true;
+                State::Ready
+            }
+            // Nobody saw it run when the cluster could not be read.
+            State::Planned(Fate::Keeps) if is_known => State::Ready,
+            state => state,
+        };
+        if pod.state == State::Starting && pod.load.is_none() {
+            pod.load = Some(0);
+        }
+    }
+    if !is_stateful {
+        let there = at_once.len();
+        at_once.extend((1..=surge.min(replaced)).map(|number| new(number, State::Starting)));
+        debug_assert!(at_once.len() >= there);
+    }
+    let mut settled = Vec::new();
+    let mut fresh = 0;
+    let mut stay = 0;
+    for pod in &group.pods {
+        match pod.state {
+            State::Planned(Fate::Stops) => {}
+            State::Planned(Fate::Replaced) if is_stateful => settled.push(Replica {
+                // It may come back on another node.
+                node: None,
+                load: Some(0),
+                state: State::Ready,
+                tag: group.tag.clone(),
+                ..pod.clone()
+            }),
+            State::Planned(Fate::Replaced | Fate::Starts) => {
+                fresh += 1;
+                settled.push(if is_stateful {
+                    Replica {
+                        load: Some(0),
+                        state: State::Ready,
+                        ..pod.clone()
+                    }
+                } else {
+                    new(fresh, State::Ready)
+                });
+            }
+            State::Planned(Fate::MayStop) => {
+                stay += 1;
+                if stay <= wanted {
+                    settled.push(Replica::unseen(
+                        format!("{} の残る Pod {stay}", group.name()),
+                        &group.id,
+                        State::Ready,
+                        group.tag.clone(),
+                    ));
+                }
+            }
+            State::Planned(Fate::Keeps) if is_known => settled.push(Replica {
+                state: State::Ready,
+                ..pod.clone()
+            }),
+            _ => settled.push(pod.clone()),
+        }
+    }
+    (at_once, settled)
 }
 
 fn after(review: &Snapshot, overlay: &Scene) -> [Beat; 2] {
-    let is_known = review.live.known().is_some();
+    let live = review.live.known();
+    let (before, after) = (
+        Topology::new(&review.before, live),
+        Topology::new(&review.after, live),
+    );
     let mut at_once = Scene {
         marks: BTreeMap::new(),
         elsewhere: Vec::new(),
-        turns_from: None,
-        links: links(&review.after),
+        turns: BTreeSet::new(),
+        links: links(&after),
         ..overlay.clone()
     };
-    if overlay.mark(&Key::Address) == Some(Mark::Removes) {
-        at_once.map.shared = None;
-    }
-    for group in &mut at_once.map.groups {
-        // A StatefulSet restarts its Pods one by one, the last one first.
-        let first = group
-            .relays
-            .iter()
-            .rposition(|relay| relay.state == State::Planned(Fate::Restarts));
-        for (index, relay) in group.relays.iter_mut().enumerate() {
-            relay.state = match relay.state {
-                State::Planned(Fate::Starts) => State::Starting,
-                State::Planned(Fate::Drains) => State::Draining,
-                State::Planned(Fate::Restarts) if Some(index) == first => State::Draining,
-                State::Planned(Fate::Restarts) => State::Ready,
-                // Nobody saw it run when the cluster could not be read.
-                State::Planned(Fate::Keeps) if is_known => State::Ready,
-                state => state,
-            };
-            if relay.state == State::Starting && relay.sessions.is_none() {
-                relay.sessions = Some(0);
-            }
-        }
-    }
-    at_once.parts.retain(|part| {
-        !matches!(
-            overlay.mark(&Key::Part(part.name.clone())),
-            Some(Mark::Removes)
-        )
-    });
-
+    at_once
+        .map
+        .entries
+        .retain(|entry| after.entry(&entry.id).is_some());
     let mut settled = at_once.clone();
-    let had = |name: &str| {
-        relays(&overlay.map)
-            .find(|relay| relay.name == name)
-            .map(|relay| relay.state)
-    };
-    // The clients that are told to go somewhere else, `None` when unknown.
-    let moving: Option<u64> = relays(&overlay.map)
-        .filter(|relay| relay.state.is_leaving() || relay.state == State::Planned(Fate::Restarts))
-        .map(|relay| relay.sessions)
-        .sum();
-    for group in &mut settled.map.groups {
-        group
-            .relays
-            .retain(|relay| had(&relay.name) != Some(State::Planned(Fate::Drains)));
-        for relay in &mut group.relays {
-            match had(&relay.name) {
-                // It may come back on another node.
-                Some(State::Planned(Fate::Restarts) | State::Draining) => {
-                    relay.node = None;
-                    relay.sessions = Some(0);
-                    relay.state = State::Ready;
-                }
-                _ if relay.state == State::Starting => relay.state = State::Ready,
-                _ => {}
-            }
+    // What was counted on the Pods that stop, `None` when unknown.
+    let mut moving: BTreeMap<ObjectId, Option<u64>> = BTreeMap::new();
+    for (index, group) in overlay.map.groups.iter().enumerate() {
+        let (first, last) = settle(group, &after, live.is_some());
+        at_once.map.groups[index].pods = first;
+        settled.map.groups[index].pods = last;
+        let stops = |pod: &&Replica| {
+            matches!(
+                pod.state,
+                State::Draining | State::Planned(Fate::Stops | Fate::Replaced)
+            )
+        };
+        let mut loads = group.pods.iter().filter(stops).peekable();
+        if loads.peek().is_some() && group.is_measured {
+            moving.insert(group.id.clone(), loads.map(|pod| pod.load).sum());
         }
     }
-    spread(&mut settled.map, moving);
+    let lost = spread(&mut settled.map, &moving, &before, &after);
     for scene in [&mut at_once, &mut settled] {
         for group in &mut scene.map.groups {
-            group.sessions = group.relays.iter().map(|relay| relay.sessions).sum();
+            group.load = group.pods.iter().map(|pod| pod.load).sum();
         }
-    }
-    let open = at_once
-        .map
-        .groups
-        .iter()
-        .filter(|group| group.role == Role::Serving)
-        .flat_map(|group| &group.relays)
-        .any(is_up);
-    let leaving: u64 = relays(&at_once.map)
-        .filter(|relay| relay.state == State::Draining)
-        .filter_map(|relay| relay.sessions)
-        .sum();
-    let mut text = Vec::new();
-    if !open {
-        text.push("新しい接続を受けられるリレーがありません。".to_owned());
-    }
-    if leaving > 0 {
-        text.push(format!(
-            "{leaving} セッションに、別のリレーへつなぎ直すよう知らせます。"
-        ));
-    }
-    if text.is_empty() {
-        text.push("いまの接続には触れません。".to_owned());
-    }
-    let mut end = vec![match moving {
-        None => "いまのセッション数が分からないので、移った後の数も分かりません。".to_owned(),
-        Some(1..) if serving(&settled.map) == 0 => {
-            "つなぎ直す先がなく、セッションは切れたままになります。".to_owned()
-        }
-        Some(1..) => {
-            "移るセッションが均等に分かれた場合の図です。実際の数はライブで確かめます。".to_owned()
-        }
-        Some(0) => "起動するリレーが、すべて起動した後の図です。".to_owned(),
-    }];
-    let broken = relays(&settled.map)
-        .filter(|relay| matches!(relay.state, State::Problem | State::Missing))
-        .count();
-    if broken > 0 {
-        let note = format!("いま動いていない {broken} 台には、この変更は触れません。");
-        text.push(note.clone());
-        end.push(note);
     }
     [
         Beat {
             when: When::Applied,
-            text: text.concat(),
+            text: tell_at_once(&at_once.map, overlay, &before),
             scene: at_once,
         },
         Beat {
             when: When::Settled,
-            text: end.concat(),
+            text: tell_settled(&settled.map, overlay, &moving, lost),
             scene: settled,
         },
     ]
 }
 
-/// The relays that take the clients of others.
-fn serving(map: &Map) -> usize {
-    map.groups
-        .iter()
-        .filter(|group| group.role == Role::Serving)
-        .flat_map(|group| &group.relays)
-        .filter(|relay| is_up(relay))
-        .count()
+/// What the change leaves broken.
+fn broken(map: &Map) -> Option<String> {
+    let count = map
+        .pods()
+        .filter(|pod| matches!(pod.state, State::Problem | State::Missing))
+        .count();
+    (count > 0).then(|| format!("いま動いていない {count} 台には、この変更は触れません。"))
 }
 
-/// Hands the clients that move to the relays that take new ones.
-fn spread(map: &mut Map, moving: Option<u64>) {
-    let count = serving(map) as u64;
-    let taking = map
-        .groups
-        .iter_mut()
-        .filter(|group| group.role == Role::Serving)
-        .flat_map(|group| &mut group.relays)
-        .filter(|relay| is_up(relay));
-    for (index, relay) in (0..).zip(taking) {
-        relay.sessions = relay
-            .sessions
-            .zip(moving)
-            .map(|(own, moving)| own + moving / count + u64::from(index < moving % count));
+/// The groups of which some Pods stop, and nobody can tell which.
+fn shrinking(overlay: &Scene) -> Vec<String> {
+    let all = overlay.map.groups.iter();
+    all.filter(|group| {
+        let mut pods = group.pods.iter();
+        pods.any(|pod| pod.state == State::Planned(Fate::MayStop))
+    })
+    .map(|group| {
+        format!(
+            "{} の {} 台のうちどれが止まるかは、Kubernetes が決めます。",
+            group.name(),
+            group.pods.len()
+        )
+    })
+    .collect()
+}
+
+fn tell_at_once(map: &Map, overlay: &Scene, before: &Topology) -> String {
+    let mut text = Vec::new();
+    let takes = |id: &ObjectId| {
+        map.group(id)
+            .is_some_and(|group| group.pods.iter().any(is_up))
+    };
+    let mut shut = map
+        .entries
+        .iter()
+        .filter(|entry| !entry.targets.iter().any(takes))
+        .peekable();
+    if shut.peek().is_some() {
+        text.push(format!(
+            "入口 {} に、新しい接続を受けられる Pod がありません。",
+            list(shut.map(|entry| &entry.id))
+        ));
     }
+    let served = before.serving();
+    let leaving: Vec<&Replica> = map
+        .groups
+        .iter()
+        .filter(|group| served.contains(&group.id))
+        .flat_map(|group| &group.pods)
+        .filter(|pod| pod.state == State::Draining)
+        .collect();
+    let carried: u64 = leaving.iter().filter_map(|pod| pod.load).sum();
+    match &map.measure {
+        Some(measure) if carried > 0 => text.push(format!(
+            "止まり始めた {} 台の {carried} {measure}は、つなぎ直しになります。",
+            leaving.len()
+        )),
+        _ if !leaving.is_empty() => text.push(format!(
+            "止まり始めた {} 台の接続は、つなぎ直しになります。",
+            leaving.len()
+        )),
+        _ => {}
+    }
+    text.extend(shrinking(overlay));
+    if text.is_empty() {
+        text.push("いまの接続には触れません。".to_owned());
+    }
+    text.extend(broken(map));
+    text.concat()
+}
+
+fn tell_settled(
+    map: &Map,
+    overlay: &Scene,
+    moving: &BTreeMap<ObjectId, Option<u64>>,
+    lost: bool,
+) -> String {
+    let mut text = Vec::new();
+    let total: Option<u64> = moving.values().copied().sum();
+    match (&map.measure, total) {
+        _ if lost => {
+            text.push("つなぎ直す先がなく、接続は切れたままになります。".to_owned());
+        }
+        (Some(measure), None) => text.push(format!(
+            "いまの{measure}の数が分からないので、移った後の数も分かりません。"
+        )),
+        (Some(measure), Some(1..)) => text.push(format!(
+            "つなぎ直した{measure}が、均等に分かれた場合の図です。実際の数はライブで確かめます。"
+        )),
+        _ => text.push("新しい Pod が、すべて起動した後の図です。".to_owned()),
+    }
+    let turned: Vec<&ObjectId> = overlay.turns.iter().map(|(_, id)| id).collect();
+    if !turned.is_empty() && moving.is_empty() && !lost {
+        let still: Vec<&ObjectId> = turned
+            .into_iter()
+            .filter(|id| map.group(id).is_some_and(|group| !group.pods.is_empty()))
+            .collect();
+        if !still.is_empty() {
+            text.push(format!(
+                "いまの接続は、切れるまで {} に残ります。",
+                list(still)
+            ));
+        }
+    }
+    text.extend(broken(map));
+    text.concat()
+}
+
+/// Hands what the stopping Pods carried to those that take new connections.
+/// Whether some of it has nowhere to go.
+fn spread(
+    map: &mut Map,
+    moving: &BTreeMap<ObjectId, Option<u64>>,
+    before: &Topology,
+    after: &Topology,
+) -> bool {
+    let (old, new) = (before.doors(), after.doors());
+    let serves = after.serving();
+    let mut lost = false;
+    for (from, load) in moving {
+        let mut takers: BTreeSet<&ObjectId> = old
+            .iter()
+            .filter(|(_, targets)| targets.contains(from))
+            .filter_map(|(door, _)| new.get(door))
+            .flatten()
+            .copied()
+            .collect();
+        if takers.is_empty() && serves.contains(from) {
+            takers.insert(from);
+        }
+        let mut pods: Vec<&mut Replica> = map
+            .groups
+            .iter_mut()
+            .filter(|group| takers.contains(&group.id))
+            .flat_map(|group| &mut group.pods)
+            .filter(|pod| is_up(pod))
+            .collect();
+        let count = pods.len() as u64;
+        lost |= count == 0 && *load != Some(0);
+        for (index, pod) in (0..).zip(&mut pods) {
+            pod.load = pod
+                .load
+                .zip(*load)
+                .map(|(own, load)| own + load / count + u64::from(index < load % count));
+        }
+    }
+    lost
 }

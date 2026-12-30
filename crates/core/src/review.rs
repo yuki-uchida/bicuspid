@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::{
-    assess::{Finding, Level, Passed, RelayFate, Verdict},
+    assess::{Finding, Level, Passed, PodFate, Verdict},
     collect::InputDigest,
     diff::{Action, Effect, FieldChange, ObjectChange},
 };
@@ -25,7 +25,7 @@ pub struct Review {
     pub way_back: Option<&'static str>,
     pub findings: Vec<Finding>,
     pub passed: Vec<Passed>,
-    pub relays: Vec<RelayFate>,
+    pub pods: Vec<PodFate>,
     pub changes: Vec<Row>,
     pub inputs: Vec<InputDigest>,
     /// Not shown on its own: `record::approve` hands it out. Or why this review

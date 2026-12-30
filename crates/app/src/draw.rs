@@ -1,4 +1,4 @@
-//! The pieces every page is made of, above all the map of the relays.
+//! The pieces every page is made of, and the picture of a release in words.
 
 use std::net::IpAddr;
 
@@ -6,7 +6,8 @@ use cutover_core::{
     assess::{Fate, Level, Verdict},
     diff::{Action, FieldChange},
     live::in_short,
-    map::{Group, Map, Relay, Role, State},
+    map::{Entry, Group, Replica, Role, State},
+    scene::Scene,
     watch::{EventKind, StepState},
 };
 use gpui_kit::component::{
@@ -18,23 +19,43 @@ use gpui_kit::*;
 use jiff::{Timestamp, tz::TimeZone};
 
 /// Blue and aqua, then violet: told apart with every common colour blindness,
-/// and none of them means good or bad.
-const HUES: [(u32, u32); 3] = [
+/// and none of them means good or bad. Further workloads share a grey, because
+/// more hues than this cannot be told apart. Their names are always next to it.
+const HUES: [(u32, u32); 4] = [
     (0x257de0, 0x338ced),
     (0x00b894, 0x00a888),
     (0x6a4ce2, 0x9887ef),
+    (0x64748b, 0x94a3b8),
 ];
 
-/// The colour of a relay group, the same on every page.
-pub fn hue(group: &str, cx: &App) -> Hsla {
-    let index = match group {
-        "main" => 0,
-        "next" => 1,
-        // ponytail: further groups share one colour; their names are always next to it.
-        _ => 2,
-    };
-    let (light, dark) = HUES[index];
-    rgb(if cx.theme().is_dark() { dark } else { light }).into()
+/// Which workload has which colour, on every page. The first ones seen have
+/// one of their own, and keep it whatever comes later.
+#[derive(Debug, Clone, Default)]
+pub struct Tints(Vec<String>);
+
+impl Tints {
+    pub fn learn<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        for name in names {
+            if !self.0.iter().any(|known| known == name) {
+                self.0.push(name.to_owned());
+            }
+        }
+    }
+
+    pub fn of(&self, name: &str, is_dark: bool) -> Hsla {
+        let index = self.0.iter().position(|known| known == name);
+        let last = HUES.len() - 1;
+        let (light, dark) = HUES[index.map_or(last, |index| index.min(last))];
+        rgb(if is_dark { dark } else { light }).into()
+    }
+}
+
+/// What the team has chosen to count, in words.
+pub fn told(measure: &str, count: Option<u64>) -> String {
+    match count {
+        Some(count) => format!("{measure} {count}"),
+        None => format!("{measure}は不明"),
+    }
 }
 
 pub fn clock(at: Timestamp) -> String {
@@ -211,75 +232,36 @@ pub fn show_path(path: &std::path::Path) -> String {
     }
 }
 
-/// Digests and commit hashes say as much with their first characters.
-pub fn short(tag: &str) -> String {
-    let tag = tag.strip_prefix("sha256:").unwrap_or(tag);
-    if tag.len() >= 40 && tag.chars().all(|c| c.is_ascii_hexdigit()) {
-        tag[..12].to_owned()
-    } else {
-        tag.to_owned()
-    }
-}
-
-fn relay_color(state: State, cx: &App) -> Hsla {
+fn state_color(state: State, cx: &App) -> Hsla {
     match state {
         State::Ready | State::Planned(Fate::Keeps) => cx.theme().success,
         State::Starting | State::Missing | State::Planned(Fate::Starts) => cx.theme().info,
-        State::Draining | State::Planned(Fate::Drains | Fate::Restarts) => cx.theme().warning,
+        State::Draining | State::Planned(Fate::Stops | Fate::Replaced | Fate::MayStop) => {
+            cx.theme().warning
+        }
         State::Problem => cx.theme().danger,
     }
 }
 
-fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
+/// How the counts of one list are shown: their name, and the longest bar.
+#[derive(Clone, Copy)]
+struct Scale<'a> {
+    measure: &'a str,
+    most: u64,
+}
+
+fn pod(pod: &Replica, hue: Hsla, scale: Option<Scale>, cx: &App) -> Div {
     let theme = cx.theme();
-    let color = relay_color(relay.state, cx);
-    let planned = matches!(relay.state, State::Planned(_));
-    let (coming, leaving) = (relay.state.is_coming(), relay.state.is_leaving());
-    let count = match (relay.sessions, relay.state) {
-        (_, State::Missing | State::Planned(Fate::Starts)) => None,
-        (Some(count @ 1..), State::Planned(Fate::Drains | Fate::Restarts)) => {
-            Some(format!("{count} セッションが移動"))
-        }
-        (Some(count), _) => Some(format!("{count} セッション")),
-        (None, _) => Some("セッション数不明".to_owned()),
-    };
-    let share = relay
-        .sessions
-        .filter(|_| most > 0)
-        .map_or(0., |count| count as f32 / most as f32);
-    v_flex()
-        .w_full()
-        .p_2()
-        .gap_1p5()
-        .rounded_md()
-        .border_1()
-        .border_color(if relay.state == State::Problem {
-            theme.danger
-        } else {
-            theme.border
-        })
-        .when(coming, |card| card.border_dashed())
-        .when(leaving, |card| card.bg(theme.muted.opacity(0.5)))
-        .when(!leaving, |card| card.bg(theme.background))
-        .child(
-            h_flex()
-                .flex_wrap()
-                .justify_between()
-                .gap_x_2()
-                .gap_y_1()
-                // Never cut short: names differ in their last letters.
-                .child(mono(relay.name.clone(), cx).max_w_full())
-                .child(match relay.state {
-                    State::Starting | State::Draining => h_flex()
-                        .flex_shrink_0()
-                        .gap_1()
-                        .text_xs()
-                        .child(Spinner::new().xsmall())
-                        .child(relay.state.label()),
-                    state => chip(state.label(), color),
-                }),
-        )
-        .children(count.map(|count| {
+    let color = state_color(pod.state, cx);
+    let planned = matches!(pod.state, State::Planned(_));
+    let (coming, leaving) = (pod.state.is_coming(), pod.state.is_leaving());
+    let count = scale
+        .filter(|_| !matches!(pod.state, State::Missing | State::Planned(Fate::Starts)))
+        .map(|scale| {
+            let share = pod
+                .load
+                .filter(|_| scale.most > 0)
+                .map_or(0., |count| count as f32 / scale.most as f32);
             h_flex()
                 .gap_2()
                 .child(
@@ -302,10 +284,46 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
                         .min_w(px(86.))
                         .text_right()
                         .text_xs()
-                        .child(count),
+                        .child(told(scale.measure, pod.load)),
                 )
-        }))
-        .children(relay.problem.clone().map(|problem| {
+        });
+    v_flex()
+        .w_full()
+        .p_2()
+        .gap_1p5()
+        .rounded_md()
+        .border_1()
+        .border_color(if pod.state == State::Problem {
+            theme.danger
+        } else {
+            theme.border
+        })
+        .when(coming, |card| card.border_dashed())
+        .when(leaving, |card| card.bg(theme.muted.opacity(0.5)))
+        .when(!leaving, |card| card.bg(theme.background))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .justify_between()
+                .gap_x_2()
+                .gap_y_1()
+                // Never cut short: names differ in their last letters.
+                .child(mono(pod.name.clone(), cx).max_w_full())
+                .child(match pod.state {
+                    State::Starting | State::Draining => h_flex()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .text_xs()
+                        .child(Spinner::new().xsmall())
+                        .child(pod.state.label()),
+                    state => chip(state.label(), color),
+                }),
+        )
+        .when(pod.is_old, |card| {
+            card.child(h_flex().child(chip(format!("前の版 {}", pod.tag), theme.muted_foreground)))
+        })
+        .children(count)
+        .children(pod.problem.clone().map(|problem| {
             v_flex()
                 .text_xs()
                 .child(div().text_color(theme.danger).child(in_short(&problem)))
@@ -317,21 +335,15 @@ fn relay(relay: &Relay, hue: Hsla, most: u64, cx: &App) -> Div {
                         .child(problem),
                 )
         }))
-        .when(!planned || relay.node.is_some(), |card| {
+        .when(!planned || pod.node.is_some(), |card| {
+            let node = pod.node.clone();
             card.child(
-                mono(
-                    relay
-                        .node
-                        .clone()
-                        .unwrap_or_else(|| "ノード未定".to_owned()),
-                    cx,
-                )
-                .text_color(theme.muted_foreground),
+                mono(node.unwrap_or_else(|| "ノード未定".to_owned()), cx)
+                    .text_color(theme.muted_foreground),
             )
         })
         .children(
-            relay
-                .addresses
+            pod.addresses
                 .as_ref()
                 .map(|addresses| mono(external(addresses), cx).text_color(theme.muted_foreground)),
         )
@@ -346,10 +358,10 @@ fn external(addresses: &[IpAddr]) -> String {
     format!("外部 IP {}", list.join(", "))
 }
 
-fn group(group: &Group, most: u64, cx: &App) -> Div {
+fn group(group: &Group, hue: Hsla, scale: Option<Scale>, cx: &App) -> Div {
     let theme = cx.theme();
-    let hue = hue(&group.name, cx);
     let serving = group.role == Role::Serving;
+    let scale = scale.filter(|_| group.is_measured);
     let arrow = h_flex()
         .h(px(30.))
         .w_full()
@@ -379,15 +391,14 @@ fn group(group: &Group, most: u64, cx: &App) -> Div {
                             .min_w_0()
                             .gap_2()
                             .child(div().flex_shrink_0().size_2p5().rounded_sm().bg(hue))
-                            // The tag may be cut short, but not the name.
                             .child(
                                 div()
-                                    .flex_shrink_0()
+                                    .min_w_0()
                                     .font_semibold()
-                                    .child(group.name.clone()),
+                                    .child(group.name().to_owned()),
                             )
                             .child(
-                                mono(short(&group.tag), cx)
+                                mono(group.tag.clone(), cx)
                                     .truncate()
                                     .text_color(theme.muted_foreground),
                             ),
@@ -397,50 +408,75 @@ fn group(group: &Group, most: u64, cx: &App) -> Div {
                         if serving { hue } else { theme.muted_foreground },
                     )),
             )
-            .children(group.relays.iter().map(|one| relay(one, hue, most, cx)))
-            .when(group.relays.is_empty(), |column| {
-                column.child(muted("リレーはありません", cx))
+            .children(group.pods.iter().map(|one| pod(one, hue, scale, cx)))
+            .when(group.pods.is_empty(), |column| {
+                column.child(muted("Pod はありません", cx))
             }),
     )
 }
 
-/// `was` is the picture before the change, to say where new clients went.
-pub fn relay_map(map: &Map, was: Option<&Map>, cx: &App) -> Div {
+/// A way in, and where it leads.
+fn entry(entry: &Entry, scene: &Scene, cx: &App) -> Div {
     let theme = cx.theme();
-    let target = |map: &Map| {
-        map.shared.as_ref().map(|shared| {
-            shared
-                .target
-                .clone()
-                .unwrap_or_else(|| "全グループ".to_owned())
-        })
+    let left: Vec<&str> = scene
+        .turns
+        .iter()
+        .filter(|(from, _)| *from == entry.id)
+        .map(|(_, id)| id.name.as_str())
+        .collect();
+    let goes: Vec<&str> = entry
+        .targets
+        .iter()
+        .filter(|id| !scene.turns.contains(&(entry.id.clone(), (*id).clone())))
+        .map(|id| id.name.as_str())
+        .collect();
+    let goes = if goes.is_empty() {
+        "ありません".to_owned()
+    } else {
+        goes.join(", ")
     };
-    let goes = target(map).map(|now| match was.and_then(target) {
-        Some(was) if was != now => format!("宛先が {was} から {now} に変わります"),
-        _ => format!("宛先は {now}"),
-    });
-    // Bars of both pictures share one scale.
-    let most = map.most_sessions().max(was.map_or(0, Map::most_sessions));
-    let shared = match &map.shared {
-        Some(shared) => h_flex()
-            .w_full()
-            .justify_center()
-            .gap_2()
-            .child(Icon::new(IconName::Globe).small())
-            .child("共有アドレス")
-            .child(
-                mono(format!("{}:{}", shared.service, shared.port), cx)
-                    .text_color(theme.muted_foreground)
-                    .truncate(),
-            )
-            .when(!shared.addresses.is_empty(), |row| {
-                row.child(mono(external(&shared.addresses), cx).text_color(theme.muted_foreground))
-            }),
-        None => h_flex()
-            .w_full()
-            .justify_center()
-            .child("共有アドレスはなく、各リレーの名前で直接つながります"),
+    let goes = if left.is_empty() {
+        format!("行き先: {goes}")
+    } else {
+        format!("行き先: {} → {goes}", left.join(", "))
     };
+    let ports: Vec<String> = entry.ports.iter().map(ToString::to_string).collect();
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .justify_center()
+        .gap_x_3()
+        .gap_y_1()
+        .child(
+            h_flex()
+                .gap_1p5()
+                .child(Icon::new(IconName::Globe).small())
+                .child(format!("{}:{}", entry.id, ports.join(","))),
+        )
+        .children((!entry.hosts.is_empty()).then(|| mono(entry.hosts.join(", "), cx)))
+        .children(
+            (!entry.addresses.is_empty())
+                .then(|| mono(external(&entry.addresses), cx).text_color(theme.muted_foreground)),
+        )
+        .child(div().text_xs().child(goes))
+}
+
+/// The scene in words and tables. `most` is the longest bar of all lists that
+/// are to be compared.
+pub fn release_list(scene: &Scene, tints: &Tints, most: u64, cx: &App) -> Div {
+    let theme = cx.theme();
+    let map = &scene.map;
+    let is_dark = theme.is_dark();
+    let scale = map
+        .measure
+        .as_deref()
+        .map(|measure| Scale { measure, most });
+    let lanes: Vec<&Group> = map
+        .groups
+        .iter()
+        .filter(|group| scene.front.contains(&group.id))
+        .collect();
+    let is_empty = lanes.is_empty();
     v_flex()
         .w_full()
         .child(
@@ -452,17 +488,24 @@ pub fn relay_map(map: &Map, was: Option<&Map>, cx: &App) -> Div {
                 .rounded_lg()
                 .bg(theme.muted)
                 .text_sm()
-                .child(shared)
-                .children(goes.map(|goes| h_flex().justify_center().text_xs().child(goes))),
+                .when(map.entries.is_empty(), |list| {
+                    list.child(h_flex().justify_center().child("外からの入口はありません"))
+                })
+                .children(map.entries.iter().map(|one| entry(one, scene, cx))),
         )
         .child(
             h_flex()
                 .w_full()
                 .items_start()
+                .flex_wrap()
                 .gap_3()
-                .children(map.groups.iter().map(|one| group(one, most, cx))),
+                .children(
+                    lanes
+                        .into_iter()
+                        .map(|one| group(one, tints.of(one.name(), is_dark), scale, cx)),
+                ),
         )
-        .when(map.groups.is_empty(), |all| {
-            all.child(muted("リレーはまだありません", cx).pt_3())
+        .when(is_empty, |all| {
+            all.child(muted("動いているものはありません", cx).pt_3())
         })
 }

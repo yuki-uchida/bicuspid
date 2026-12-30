@@ -2,7 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-use cutover_core::scene::Scene;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::*,
@@ -15,8 +14,8 @@ use gpui_kit::*;
 
 use crate::{
     app::{Page, Workspace},
-    draw::{card, chip, heading, muted},
-    space::Reviewed,
+    draw::{Tints, card, chip, heading, muted},
+    space::{Reviewed, Space},
     stage::{Look, Picture, thumb},
 };
 
@@ -54,11 +53,12 @@ impl Workspace {
         if self.stage.read(cx).shows(about, moment) {
             return;
         }
-        let picture = match (beat, &space.watch) {
+        let mut picture = match (beat, &space.watch) {
             (Some(beat), _) => Picture {
                 about,
                 moment,
                 scene: beat.scene.clone(),
+                tints: Tints::default(),
                 is_overlay: !beat.scene.marks.is_empty(),
                 is_expected: beat.when.is_expected(),
                 review: space
@@ -70,7 +70,8 @@ impl Workspace {
             (None, Some(watch)) => Picture {
                 about,
                 moment,
-                scene: Scene::now(&watch.last),
+                scene: watch.scene(),
+                tints: Tints::default(),
                 is_overlay: false,
                 is_expected: false,
                 review: None,
@@ -78,6 +79,19 @@ impl Workspace {
             },
             (None, None) => return,
         };
+        let scenes = space.reviewed.ready().into_iter();
+        let scenes = scenes.flat_map(|reviewed| reviewed.beats.iter().map(|beat| &beat.scene));
+        let names: Vec<String> = [&picture.scene]
+            .into_iter()
+            .chain(scenes)
+            .flat_map(|scene| &scene.front)
+            .map(|id| id.name.clone())
+            .collect();
+        let id = space.id;
+        if let Some(space) = self.space(id) {
+            space.tints.learn(names.iter().map(String::as_str));
+            picture.tints = space.tints.clone();
+        }
         self.stage.update(cx, |stage, _| stage.show(picture));
     }
 
@@ -148,6 +162,11 @@ impl Workspace {
             }))
     }
 
+    /// The legend of what the stage shows.
+    fn legend(&self, look: Look, cx: &App) -> Div {
+        legend(look, self.stage.read(cx).measure(), cx)
+    }
+
     /// The picture of a page. `list` says the same in words and tables.
     pub fn picture(
         &self,
@@ -161,7 +180,7 @@ impl Workspace {
                 .w_full()
                 .gap_2()
                 .child(self.stage.clone())
-                .child(legend(look, cx))
+                .child(self.legend(look, cx))
                 .into_any_element(),
         };
         card(cx)
@@ -177,7 +196,7 @@ impl Workspace {
     }
 
     /// The moments of a change side by side, each small, one of them large.
-    pub fn story(&self, reviewed: &Reviewed, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn story(&self, space: &Space, reviewed: &Reviewed, cx: &mut Context<Self>) -> Option<Div> {
         let at = self.beat_of(reviewed);
         let beat = reviewed.beats.get(at)?;
         let theme = cx.theme();
@@ -209,7 +228,12 @@ impl Workspace {
                 .role(gpui_kit::Role::Button)
                 .aria_label(format!("{label}{expected}"))
                 .aria_selected(chosen)
-                .child(div().w_full().h(px(76.)).child(thumb(&beat.scene, cx)))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(76.))
+                        .child(thumb(&beat.scene, &space.tints, cx)),
+                )
                 .child(
                     h_flex()
                         .gap_1p5()
@@ -283,14 +307,13 @@ impl Workspace {
                     cx.theme().warning,
                 ))
             });
-        let maps = reviewed.maps.clone();
         let mut title = beat.when.label().to_owned();
         if beat.when.is_expected() {
             title.push_str("（予想。まだ起きていません）");
         }
         let picture = self.picture(
             title,
-            move |cx| crate::change::before_and_after(maps.as_ref(), cx),
+            |cx| crate::change::before_and_after(&reviewed.beats, &space.tints, cx),
             cx,
         );
         Some(
@@ -304,10 +327,11 @@ impl Workspace {
     }
 }
 
-/// How to read what is drawn, and what it does not say.
-fn legend(look: Look, cx: &App) -> Div {
+/// How to read what is drawn, and what it does not say. `measure` is what the
+/// picture has counts of.
+fn legend(look: Look, measure: Option<&str>, cx: &App) -> Div {
     let theme = cx.theme();
-    let item = |mark: Div, text: &'static str| {
+    let item = |mark: Div, text: SharedString| {
         h_flex()
             .gap_1p5()
             .child(mark.flex_shrink_0())
@@ -316,46 +340,52 @@ fn legend(look: Look, cx: &App) -> Div {
     let swatch = || div().w(px(16.)).h(px(10.)).rounded_sm();
     let faint = theme.muted_foreground;
     let mut items = Vec::new();
-    match look {
-        Look::Flow => {
-            items.push(item(
+    if let Some(measure) = measure {
+        items.push(match look {
+            Look::Place => item(
+                div().size_2().rounded_full().bg(theme.primary),
+                format!("Pod の中の点: {measure}").into(),
+            ),
+            Look::Solid => item(
+                swatch().h(px(14.)).bg(theme.primary),
+                format!("柱の高さ: {measure}").into(),
+            ),
+            Look::Flow | Look::List => item(
                 swatch().bg(theme.primary.opacity(0.3)),
-                "帯の太さと水位: セッション数",
-            ));
-        }
-        Look::Place => items.push(item(
-            div().size_2().rounded_full().bg(theme.primary),
-            "リレーの中の点: セッション",
-        )),
-        Look::Solid => items.push(item(
-            swatch().h(px(14.)).bg(theme.primary),
-            "柱の高さ: セッション数",
-        )),
-        Look::List => {}
+                format!("帯の太さと水位: {measure}").into(),
+            ),
+        });
     }
     items.push(item(
         h_flex()
             .gap_0p5()
             .children((0..3).map(|_| div().size_1().rounded_full().bg(theme.primary))),
-        "動く点: 向きだけ。流量は測っていません",
+        if look == Look::Flow && measure.is_none() {
+            "動く矢印: 向きだけ。流量は測っていません"
+        } else {
+            "動く点と矢印: 向きだけ。流量は測っていません"
+        }
+        .into(),
     ));
     if look == Look::Flow {
         items.push(item(
             div().w(px(16.)).h(px(1.)).bg(faint),
-            "細い線: 設定にある呼び出し先",
+            "細い線: 設定にある呼び出し先".into(),
         ));
     }
     items.push(item(
         swatch().border_1().border_dashed().border_color(faint),
-        "破線: まだない、または去っていく",
+        "破線の枠: まだない、または去っていく".into(),
     ));
-    items.push(item(
-        match look {
-            Look::Solid => swatch().bg(theme.magenta.opacity(0.4)),
-            _ => swatch().bg(pattern_slash(theme.magenta.opacity(0.6), 1.5, 5.)),
-        },
-        "分からない",
-    ));
+    if let Some(measure) = measure {
+        items.push(item(
+            match look {
+                Look::Solid => swatch().bg(theme.magenta.opacity(0.4)),
+                _ => swatch().bg(pattern_slash(theme.magenta.opacity(0.6), 1.5, 5.)),
+            },
+            format!("{measure}が分からない").into(),
+        ));
+    }
     h_flex()
         .w_full()
         .flex_wrap()

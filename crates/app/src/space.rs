@@ -12,7 +12,6 @@ use cutover_core::{
     config::Environment,
     doctor::Check,
     live::LiveState,
-    map::Map,
     phase::Phase,
     record::{Acknowledged, Record},
     recording::{self, Recorder, Recording},
@@ -27,7 +26,7 @@ use cutover_core::{
 };
 use jiff::Timestamp;
 
-use crate::settings;
+use crate::{draw::Tints, settings};
 
 pub enum Load<T> {
     Idle,
@@ -119,6 +118,7 @@ pub struct Space {
     pub reading: Option<Instant>,
     pub read_at: Option<Instant>,
     pub draft: Draft,
+    pub tints: Tints,
     pub reviewed: Load<Box<Reviewed>>,
     pub infra: Load<Infra>,
     pub progress: Progress,
@@ -230,12 +230,11 @@ impl Saved {
 pub struct Reviewed {
     pub saved: Saved,
     pub review: Arc<Review>,
-    /// The change moment by moment, unless it is about something else than relays.
+    /// The change moment by moment, unless it is about something else than a
+    /// release.
     pub beats: Vec<Beat>,
     /// The same for the resources of a Terraform plan.
     pub sites: Vec<Site>,
-    /// The relays now and afterwards.
-    pub maps: Option<(Option<Map>, Map)>,
     pub acknowledged: Acknowledged,
     pub record: Option<Record>,
     pub refused: Option<String>,
@@ -254,9 +253,6 @@ impl Reviewed {
                 Saved::Plan(snapshot) => estate(&snapshot.plan.resources, &snapshot.plan.changes),
                 Saved::Release(_) => Vec::new(),
             },
-            maps: saved
-                .release()
-                .map(|snapshot| (snapshot.live.known().map(Map::now), Map::planned(snapshot))),
             saved,
             acknowledged: Acknowledged::default(),
             record: None,
@@ -302,6 +298,7 @@ impl Space {
             reading: None,
             read_at: None,
             draft,
+            tints: Tints::default(),
             reviewed: Load::Idle,
             infra: Load::Idle,
             progress: Progress::default(),
@@ -502,7 +499,7 @@ impl Space {
                         Some("変更が終わりました。「ライブ」で結果を確かめてください")
                     }
                     (Some(_), _) if was && !watch.is_finished() => Some(
-                        "変更が終わった後で、リレーの状態が変わりました。「ライブ」を見てください",
+                        "変更が終わった後で、Pod の状態が変わりました。「ライブ」を見てください",
                     ),
                     _ => None,
                 }

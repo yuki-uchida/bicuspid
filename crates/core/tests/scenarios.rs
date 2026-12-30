@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cutover_core::{
     assess::{Assessment, Fate, Input, Level, Verdict, assess},
-    live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release, Resources},
+    live::{Count, Endpoint, Fetched, LiveState, Load, Node, Pod, Release, Resources},
     map::{Role, State},
-    object::ManifestSet,
+    object::{ManifestSet, ObjectId},
     phase::Phase,
     recording::Recording,
-    relay::Topology,
     scene::{Beat, Key, Mark, Scene, When, story},
+    topology::Topology,
 };
 use serde_json::json;
 
@@ -22,50 +22,75 @@ fn manifests(name: &str) -> ManifestSet {
     ManifestSet::parse_yaml(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+fn set(name: &str) -> ObjectId {
+    ObjectId::new("StatefulSet", name)
+}
+
+fn deployment(name: &str) -> ObjectId {
+    ObjectId::new("Deployment", name)
+}
+
+fn main() -> ObjectId {
+    set("moqt-relay")
+}
+
+fn next() -> ObjectId {
+    set("moqt-relay-next")
+}
+
 /// A healthy cluster that runs exactly `name`, with `spare` empty nodes.
 fn healthy(name: &str, spare: usize) -> LiveState {
     let objects = manifests(name);
-    let topology = Topology::from_manifests(&objects);
+    let topology = Topology::new(&objects, None);
     let mut pods = Vec::new();
-    let mut sessions = BTreeMap::new();
+    let mut counts = BTreeMap::new();
     let mut services = Vec::new();
-    for group in topology.running() {
-        for (ordinal, pod) in group.pods().enumerate() {
+    // The relays first, each on a node of its own.
+    let (relays, others): (Vec<_>, Vec<_>) = topology.running().partition(|one| one.is_stateful());
+    for workload in relays.iter().chain(&others) {
+        for ordinal in 0..workload.replicas {
+            let name = if workload.is_stateful() {
+                format!("{}-{ordinal}", workload.name())
+            } else {
+                format!("{}-5d9c7b64f8-{ordinal}wxyz", workload.name())
+            };
+            let node = if workload.is_stateful() {
+                pods.len()
+            } else {
+                0
+            };
             pods.push(Pod {
-                name: pod.clone(),
-                component: Some("relay".into()),
-                relay_group: Some(group.name.clone()),
-                node: Some(format!("node-{}", pods.len())),
+                name: name.clone(),
+                workload: Some(workload.id.clone()),
+                is_current: None,
+                node: Some(format!("node-{node}")),
                 ready: true,
                 terminating: false,
-                image: group.image.clone(),
+                image: workload.image.clone(),
                 restarts: 0,
                 problem: None,
-                uid: pod.clone(),
+                uid: name.clone(),
                 finished: false,
                 created_at: None,
                 ready_at: None,
                 stopping_at: None,
             });
-            sessions.insert(
-                pod.clone(),
-                RelayPresence {
-                    client_sessions: 10,
-                    draining: false,
-                    public_host: String::new(),
-                    updated_at_ms: 0,
+            if !workload.is_stateful() {
+                continue;
+            }
+            counts.insert(
+                name.clone(),
+                Count {
+                    value: 10,
+                    leaving: false,
+                    written_at: None,
                 },
             );
-            services.push((
-                pod.clone(),
-                format!(
-                    "203.0.113.{}",
-                    ordinal + if group.name == "main" { 10 } else { 20 }
-                ),
-            ));
+            let first = if workload.id == main() { 10 } else { 20 };
+            services.push((name, format!("203.0.113.{}", ordinal + first)));
         }
     }
-    let nodes = (0..pods.len() + spare)
+    let nodes = (0..counts.len() + spare)
         .map(|index| Node {
             name: format!("node-{index}"),
             pool: Some("relay-pool".into()),
@@ -106,7 +131,10 @@ fn healthy(name: &str, spare: usize) -> LiveState {
         objects: serde_json::from_value(json!(list)).unwrap(),
         pods,
         nodes: Fetched::Known(nodes),
-        sessions: Fetched::Known(sessions),
+        load: Some(Load {
+            name: "セッション".into(),
+            counts: Fetched::Known(counts),
+        }),
     }
 }
 
@@ -142,6 +170,7 @@ fn judge_with(
         after: &manifests(after),
         live: &Fetched::Known(live),
         endpoints: &endpoints,
+        hooks: &ManifestSet::default(),
         secrets: &secrets(),
         plan_is_latest: None,
     })
@@ -190,23 +219,23 @@ fn the_documented_update_passes_both_steps() {
     assert_eq!(
         prepare.phase,
         Phase::Prepare {
-            groups: vec!["next".into()]
+            workloads: vec![next()]
         }
     );
     assert_eq!(prepare.verdict, Verdict::Clear, "{:#?}", prepare.findings);
     assert_eq!(
         prepare
-            .relays
+            .pods
             .iter()
-            .filter(|relay| relay.fate == Fate::Starts)
+            .filter(|pod| pod.fate == Fate::Starts)
             .count(),
         3
     );
     assert_eq!(
         prepare
-            .relays
+            .pods
             .iter()
-            .filter(|relay| relay.fate == Fate::Keeps)
+            .filter(|pod| pod.fate == Fate::Keeps && pod.workload == main())
             .count(),
         3
     );
@@ -215,20 +244,20 @@ fn the_documented_update_passes_both_steps() {
     assert_eq!(
         cutover.phase,
         Phase::Cutover {
-            from: vec!["main".into()],
-            to: vec!["next".into()]
+            from: vec![main()],
+            to: vec![next()]
         }
     );
     assert_eq!(cutover.verdict, Verdict::Clear, "{:#?}", cutover.findings);
     assert_eq!(
         cutover
-            .relays
+            .pods
             .iter()
-            .filter(|relay| relay.fate == Fate::Drains)
+            .filter(|pod| pod.fate == Fate::Stops)
             .count(),
         3
     );
-    expect(&cutover, "sessions", Level::Note);
+    expect(&cutover, "load", Level::Note);
 }
 
 #[test]
@@ -240,7 +269,7 @@ fn nothing_to_apply() {
 fn moving_only_the_shared_address_is_stopped() {
     let assessment = judge("prepared", "switch-only");
     assert_eq!(assessment.verdict, Verdict::Stop);
-    expect(&assessment, "shared-address", Level::Stop);
+    expect(&assessment, "goaway", Level::Stop);
 }
 
 /// What `helm rollback` does right after a cutover. The way back is a new
@@ -260,13 +289,8 @@ fn going_straight_back_is_stopped() {
 #[test]
 fn stopping_the_group_clients_reach_is_stopped() {
     let assessment = judge("prepared", "outage");
-    assert_eq!(
-        assessment.phase,
-        Phase::Outage {
-            from: vec!["main".into()]
-        }
-    );
-    expect(&assessment, "shared-address", Level::Stop);
+    assert_eq!(assessment.phase, Phase::Outage { from: vec![main()] });
+    expect(&assessment, "entry", Level::Stop);
 }
 
 #[test]
@@ -311,7 +335,7 @@ fn a_target_still_on_the_old_image_is_not_ready() {
         |live| {
             live.pods
                 .iter_mut()
-                .filter(|pod| pod.relay_group.as_deref() == Some("next"))
+                .filter(|pod| pod.workload == Some(next()))
                 .for_each(|pod| pod.image = "old".into());
         },
         next_endpoints(),
@@ -324,18 +348,18 @@ fn a_new_group_behind_an_open_shared_address_takes_clients() {
     let assessment = judge("steady-open", "prepared-open");
     assert_eq!(
         assessment.phase,
-        Phase::ExpandServing {
-            groups: vec!["next".into()]
+        Phase::Expand {
+            workloads: vec![next()]
         }
     );
-    expect(&assessment, "standby-gets-clients", Level::Caution);
+    expect(&assessment, "early-connections", Level::Caution);
     // Opening the address moves nobody, and spoils the next update.
     expect(
         &judge("steady", "steady-open"),
-        "standby-gets-clients",
+        "open-address",
         Level::Caution,
     );
-    expect_none(&judge("steady-open", "steady"), "standby-gets-clients");
+    expect_none(&judge("steady-open", "steady"), "open-address");
 }
 
 #[test]
@@ -366,16 +390,17 @@ fn changing_the_production_image_in_place_is_pointed_out() {
     let assessment = judge("steady", "in-place-image");
     assert_eq!(
         assessment.phase,
-        Phase::RestartServing {
-            groups: vec!["main".into()]
+        Phase::Replace {
+            workloads: vec![main()],
+            at_once: false
         }
     );
-    expect(&assessment, "production-restart", Level::Caution);
+    expect(&assessment, "replace", Level::Caution);
     assert!(
         assessment
-            .relays
+            .pods
             .iter()
-            .all(|relay| relay.fate == Fate::Restarts)
+            .all(|pod| (pod.fate == Fate::Replaced) == (pod.workload == main()))
     );
 }
 
@@ -593,12 +618,13 @@ fn the_only_relay_has_nowhere_to_send_its_clients() {
             after: &serde_json::from_str(&after).unwrap(),
             live: &Fetched::Known(healthy(before, 3)),
             endpoints: &BTreeMap::new(),
+            hooks: &ManifestSet::default(),
             secrets: &secrets(),
             plan_is_latest: None,
         });
         let mut findings = assessment.findings.into_iter();
         findings
-            .find(|finding| finding.rule == "production-restart")
+            .find(|finding| finding.rule == "replace")
             .unwrap()
             .impact
     };
@@ -635,7 +661,7 @@ fn smaller_findings() {
         "certificate",
         Level::Caution,
     );
-    expect(&judge("steady", "ingest-image"), "services", Level::Caution);
+    expect(&judge("steady", "ingest-image"), "replace", Level::Caution);
     expect(
         &judge("steady", "dispatcher-store"),
         "data-loss",
@@ -677,6 +703,7 @@ fn what_could_not_be_read_is_never_reported_as_fine() {
             after: &manifests(after),
             live: &Fetched::Unavailable("接続できません".into()),
             endpoints: &BTreeMap::new(),
+            hooks: &ManifestSet::default(),
             secrets: &Fetched::Unavailable("接続できません".into()),
             plan_is_latest: None,
         });
@@ -694,7 +721,9 @@ fn what_could_not_be_read_is_never_reported_as_fine() {
     }
     let hidden = |live: &mut LiveState| {
         live.nodes = Fetched::Unavailable("forbidden".into());
-        live.sessions = Fetched::Unavailable("forbidden".into());
+        if let Some(load) = &mut live.load {
+            load.counts = Fetched::Unavailable("forbidden".into());
+        }
     };
     expect(
         &judge_with("steady", "prepared", hidden, next_endpoints()),
@@ -703,7 +732,7 @@ fn what_could_not_be_read_is_never_reported_as_fine() {
     );
     expect(
         &judge_with("prepared", "cutover", hidden, next_endpoints()),
-        "sessions",
+        "load",
         Level::Unknown,
     );
 }
@@ -758,6 +787,7 @@ fn judge_edited(after: &str) -> Assessment {
         after: &serde_json::from_str(after).unwrap(),
         live: &Fetched::Known(healthy("steady", 3)),
         endpoints: &BTreeMap::new(),
+        hooks: &ManifestSet::default(),
         secrets: &secrets(),
         plan_is_latest: None,
     })
@@ -812,6 +842,7 @@ fn the_way_in_to_the_other_services_is_looked_at() {
             after,
             live: &Fetched::Known(healthy("steady", 3)),
             endpoints: &BTreeMap::new(),
+            hooks: &ManifestSet::default(),
             secrets: &secrets(),
             plan_is_latest: None,
         });
@@ -872,21 +903,11 @@ fn pictures(before: &str, after: &str) -> (Scene, Vec<Beat>) {
     (Scene::planned(&review), story(&review))
 }
 
-fn part(name: &str) -> Key {
-    Key::Part(name.into())
-}
-
-fn group(name: &str) -> Key {
-    Key::Group(name.into())
-}
-
-fn sessions(beat: &Beat) -> Vec<(String, State, Option<u64>)> {
+fn loads(beat: &Beat) -> Vec<(String, State, Option<u64>)> {
     beat.scene
         .map
-        .groups
-        .iter()
-        .flat_map(|group| &group.relays)
-        .map(|relay| (relay.name.clone(), relay.state, relay.sessions))
+        .pods()
+        .map(|pod| (pod.name.clone(), pod.state, pod.load))
         .collect()
 }
 
@@ -894,12 +915,18 @@ fn sessions(beat: &Beat) -> Vec<(String, State, Option<u64>)> {
 fn the_picture_knows_who_calls_whom() {
     let (scene, _) = pictures("prepared", "cutover");
     for (from, to) in [
-        (group("main"), part("redis")),
-        (group("main"), part("vts")),
-        (group("next"), part("vts")),
-        (part("bot-dispatcher"), part("vts")),
+        (Key::Group(main()), Key::Group(deployment("moqt-redis"))),
+        (Key::Group(main()), Key::Group(deployment("moqt-vts"))),
+        (Key::Group(next()), Key::Group(deployment("moqt-vts"))),
+        (
+            Key::Group(deployment("moqt-bot-dispatcher")),
+            Key::Group(deployment("moqt-vts")),
+        ),
         // In the ConfigMap it reads.
-        (part("bot-dispatcher"), part("recorder")),
+        (
+            Key::Group(deployment("moqt-bot-dispatcher")),
+            Key::Group(deployment("moqt-recorder")),
+        ),
     ] {
         assert!(
             scene.links.contains(&(from.clone(), to.clone())),
@@ -913,24 +940,30 @@ fn the_picture_knows_who_calls_whom() {
 #[test]
 fn the_picture_marks_what_a_change_touches() {
     let (prepare, _) = pictures("steady", "prepared");
-    assert_eq!(prepare.mark(&group("next")), Some(Mark::Adds));
+    assert_eq!(prepare.mark(&Key::Group(next())), Some(Mark::Adds));
     assert_eq!(
-        prepare.mark(&Key::Relay("moqt-relay-next-0".into())),
+        prepare.mark(&Key::Pod("moqt-relay-next-0".into())),
         Some(Mark::Adds)
     );
-    assert_eq!(prepare.mark(&Key::Relay("moqt-relay-0".into())), None);
+    assert_eq!(prepare.mark(&Key::Pod("moqt-relay-0".into())), None);
 
     let (cutover, _) = pictures("prepared", "cutover");
-    assert_eq!(cutover.mark(&Key::Address), Some(Mark::Redirects));
     assert_eq!(
-        cutover.mark(&Key::Relay("moqt-relay-0".into())),
+        cutover.mark(&Key::Entry(ObjectId::new("Service", "moqt-relay"))),
+        Some(Mark::Redirects)
+    );
+    assert_eq!(
+        cutover.mark(&Key::Pod("moqt-relay-0".into())),
         Some(Mark::Removes)
     );
-    assert_eq!(cutover.mark(&Key::Relay("moqt-relay-next-0".into())), None);
+    assert_eq!(cutover.mark(&Key::Pod("moqt-relay-next-0".into())), None);
 
     let (ingest, _) = pictures("steady", "ingest-image");
-    assert_eq!(ingest.mark(&part("ingest-gateway")), Some(Mark::Restarts));
-    assert_eq!(ingest.mark(&part("vts")), None);
+    assert_eq!(
+        ingest.mark(&Key::Group(deployment("moqt-ingest-gateway"))),
+        Some(Mark::Replaces)
+    );
+    assert_eq!(ingest.mark(&Key::Group(deployment("moqt-vts"))), None);
 }
 
 /// A change the picture has no place for must not get lost.
@@ -971,31 +1004,30 @@ fn the_story_of_a_cutover_moves_every_session() {
         [When::Now, When::Difference, When::Applied, When::Settled]
     );
     let total = |beat: &Beat| -> Option<u64> {
-        sessions(beat)
-            .iter()
-            .map(|(_, _, sessions)| *sessions)
-            .sum()
+        let loads = loads(beat);
+        let relays = loads.iter().filter(|(name, ..)| name.contains("relay"));
+        relays.map(|(_, _, load)| *load).sum()
     };
     let before = total(&story[0]);
     assert!(before > Some(0));
     assert_eq!(total(&story[3]), before);
     assert!(
-        sessions(&story[2])
+        loads(&story[2])
             .iter()
-            .any(|(name, state, sessions)| name == "moqt-relay-0"
+            .any(|(name, state, load)| name == "moqt-relay-0"
                 && *state == State::Draining
-                && *sessions == Some(10))
+                && *load == Some(10))
     );
     // The old relays are gone, and their group is still in the picture.
-    let main = &story[3].scene.map.groups[0];
-    assert_eq!((main.role, main.relays.len()), (Role::Stopped, 0));
+    let main = story[3].scene.map.group(&main()).unwrap();
+    assert_eq!((main.role, main.pods.len()), (Role::Stopped, 0));
 }
 
 #[test]
 fn the_story_says_when_nobody_can_take_new_clients() {
     let (_, story) = pictures("steady", "cutover");
     assert!(
-        story[2].text.contains("受けられるリレーがありません"),
+        story[2].text.contains("受けられる Pod がありません"),
         "{}",
         story[2].text
     );
@@ -1017,7 +1049,7 @@ fn the_story_does_not_invent_a_count() {
     let Fetched::Known(live) = &mut review.live else {
         panic!("the cluster is in the recording")
     };
-    live.sessions = Fetched::Unavailable("no".into());
+    live.load.as_mut().unwrap().counts = Fetched::Unavailable("no".into());
     let story = story(&review);
     let last = story.last().unwrap();
     assert!(
@@ -1026,8 +1058,8 @@ fn the_story_does_not_invent_a_count() {
             .groups
             .iter()
             .filter(|group| group.role == Role::Serving)
-            .flat_map(|group| &group.relays)
-            .all(|relay| relay.sessions.is_none())
+            .flat_map(|group| &group.pods)
+            .all(|pod| pod.load.is_none())
     );
     assert!(last.text.contains("分かりません"), "{}", last.text);
 }
@@ -1057,7 +1089,7 @@ fn what_is_broken_now_is_still_broken_afterwards() {
         pod.problem = Some("CrashLoopBackOff".into());
     });
     for beat in &story {
-        let relays = &beat.scene.map.groups[0].relays;
+        let relays = &beat.scene.map.group(&main()).unwrap().pods;
         assert_eq!(relays[0].state, State::Problem, "{:?}", beat.when);
         assert_eq!(relays[0].problem.as_deref(), Some("CrashLoopBackOff"));
         assert_ne!(relays[1].state, State::Problem);
@@ -1073,12 +1105,10 @@ fn clients_nobody_moves_stay_where_they_are() {
     for (before, after) in [("prepared", "prepared-fewer"), ("prepared", "cutover")] {
         let story = story_with(before, after, |_| {});
         let count = |beat: &Beat, name: &str| {
-            sessions(beat)
-                .into_iter()
-                .find(|(relay, _, _)| relay == name)
-                .and_then(|(_, _, sessions)| sessions)
+            let mut loads = loads(beat).into_iter();
+            loads.find(|(pod, ..)| pod == name)?.2
         };
-        for (name, state, _) in sessions(&story[1]) {
+        for (name, state, _) in loads(&story[1]) {
             if state == State::Planned(Fate::Keeps) {
                 let (was, will) = (count(&story[0], &name), count(&story[3], &name));
                 assert!(will >= was, "{after}: {name} goes from {was:?} to {will:?}");
@@ -1090,8 +1120,14 @@ fn clients_nobody_moves_stay_where_they_are() {
 #[test]
 fn an_address_that_goes_is_in_the_picture_until_then() {
     let (scene, story) = pictures("cutover", "no-shared-address");
-    assert_eq!(scene.mark(&Key::Address), Some(Mark::Removes));
-    let has = |beat: &Beat| beat.scene.map.shared.is_some();
+    assert_eq!(
+        scene.mark(&Key::Entry(ObjectId::new("Service", "moqt-relay"))),
+        Some(Mark::Removes)
+    );
+    let has = |beat: &Beat| {
+        let mut entries = beat.scene.map.entries.iter();
+        entries.any(|entry| entry.id.name == "moqt-relay")
+    };
     assert_eq!(
         story.iter().map(has).collect::<Vec<_>>(),
         [true, true, false, false]
@@ -1102,11 +1138,11 @@ fn an_address_that_goes_is_in_the_picture_until_then() {
 #[test]
 fn a_restarting_relay_is_on_its_node() {
     let (scene, story) = pictures("steady", "in-place-image");
-    let relays = |scene: &Scene| scene.map.groups[0].relays.clone();
+    let relays = |scene: &Scene| scene.map.group(&main()).unwrap().pods.clone();
     assert!(
         relays(&scene)
             .iter()
-            .all(|relay| relay.state == State::Planned(Fate::Restarts) && relay.node.is_some())
+            .all(|relay| relay.state == State::Planned(Fate::Replaced) && relay.node.is_some())
     );
     assert!(
         relays(&story[2].scene)
@@ -1134,7 +1170,7 @@ fn a_finding_points_at_what_it_is_about() {
             .iter()
             .any(|line| line.contains("relay-next-1.example.com"))
         {
-            assert!(keys.contains(&Key::Relay("moqt-relay-next-1".into())));
+            assert!(keys.contains(&Key::Pod("moqt-relay-next-1".into())));
         }
     }
     assert!(pointed > 0);

@@ -7,74 +7,87 @@ use std::{
 };
 
 use crate::{
-    assess::Fate,
+    assess::{Fate, PodFate},
     collect::Snapshot,
     live::{Fetched, LiveState, Pod},
-    object::{ManifestSet, component},
-    relay::{RelayGroup, Topology, image_tag},
+    object::ObjectId,
+    topology::{Topology, Workload, version},
 };
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Map {
-    pub shared: Option<Shared>,
+    /// What is counted for each Pod. `None` when the team has not said so.
+    pub measure: Option<String>,
+    pub entries: Vec<Entry>,
     pub groups: Vec<Group>,
 }
 
+/// Where connections come in.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Shared {
-    pub service: String,
-    pub port: u64,
+pub struct Entry {
+    pub id: ObjectId,
+    pub is_outside: bool,
+    pub ports: Vec<u64>,
+    pub hosts: Vec<String>,
     /// Not known in a picture of what is planned.
     pub addresses: Vec<IpAddr>,
-    /// `None` sends clients to every group.
-    pub target: Option<String>,
+    pub targets: BTreeSet<ObjectId>,
 }
 
+/// The Pods of one workload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
-    pub name: String,
+    pub id: ObjectId,
     pub role: Role,
     pub tag: String,
-    /// The StatefulSet.
-    pub workload: String,
-    pub relays: Vec<Relay>,
-    /// `None` when any relay's count is unknown.
-    pub sessions: Option<u64>,
+    pub pods: Vec<Replica>,
+    /// Whether the counts have anything to say about these Pods.
+    pub is_measured: bool,
+    /// `None` when any Pod's count is unknown.
+    pub load: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// New clients arrive here.
+    /// New connections from outside arrive here.
     Serving,
+    /// The other half of a blue/green pair.
     Standby,
-    /// Would be on standby, but no relay of it is Ready.
+    /// Would be on standby, but no Pod of it is Ready.
     Down,
+    /// Only the others in the release use it, or nobody does.
+    Internal,
     Stopped,
 }
 
 impl Role {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Serving => "現用",
+            Self::Serving => "接続を受ける",
             Self::Standby => "待機",
             Self::Down => "起動前",
+            Self::Internal => "内側",
             Self::Stopped => "停止",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Relay {
+pub struct Replica {
+    /// Its name, or what to call one that has none yet.
     pub name: String,
+    /// What tells it from the others of its group.
+    pub short: String,
     pub state: State,
+    /// Of an earlier template than the one its workload has now.
+    pub is_old: bool,
     pub tag: String,
     pub node: Option<String>,
     /// Of its own load balancer: empty while it has none yet, and `None`
     /// without a load balancer or in a picture of what is planned.
     pub addresses: Option<Vec<IpAddr>>,
-    /// The public `host:port` its clients are sent to.
-    pub host: Option<String>,
-    pub sessions: Option<u64>,
+    pub load: Option<u64>,
+    pub restarts: u64,
     /// Why it does not run, in the cluster's own words.
     pub problem: Option<String>,
 }
@@ -83,7 +96,7 @@ pub struct Relay {
 pub enum State {
     Ready,
     Starting,
-    /// Stopping, while its clients move.
+    /// Stopping, while its connections end.
     Draining,
     Problem,
     /// Asked for, but there is no Pod yet.
@@ -99,15 +112,10 @@ impl State {
             Self::Draining => "停止処理中",
             Self::Problem => "異常",
             Self::Missing => "未作成",
-            Self::Planned(Fate::Keeps) => "そのまま",
-            Self::Planned(Fate::Starts) => "起動",
-            Self::Planned(Fate::Drains) => "停止",
-            Self::Planned(Fate::Restarts) => "再起動",
+            Self::Planned(fate) => fate.label(),
         }
     }
-}
 
-impl State {
     /// Not there yet.
     pub fn is_coming(self) -> bool {
         matches!(
@@ -118,7 +126,7 @@ impl State {
 
     /// Will not be there any more.
     pub fn is_leaving(self) -> bool {
-        matches!(self, Self::Draining | Self::Planned(Fate::Drains))
+        matches!(self, Self::Draining | Self::Planned(Fate::Stops))
     }
 }
 
@@ -135,296 +143,345 @@ fn state(pod: &Pod) -> State {
     }
 }
 
-fn role(group: &RelayGroup, serving: &BTreeSet<&str>) -> Role {
-    match (group.replicas, serving.contains(group.name.as_str())) {
-        (0, _) => Role::Stopped,
-        (_, true) => Role::Serving,
-        (_, false) => Role::Standby,
+/// `x2x9q` of `web-7d9f8b6c5d-x2x9q`, `0` of `db-0`, and `新 1` of one to come.
+fn short(name: &str, id: &ObjectId) -> String {
+    let rest = name.strip_prefix(id.name.as_str()).unwrap_or(name);
+    match rest.rsplit_once(" Pod ") {
+        Some((what, number)) if what.contains("新しい") => format!("新 {number}"),
+        Some((what, number)) if what.contains("残る") => format!("残 {number}"),
+        Some((_, number)) => number.to_owned(),
+        None => rest.rsplit('-').next().unwrap_or(rest).to_owned(),
     }
 }
 
-pub(crate) fn shared(topology: &Topology) -> Option<Shared> {
-    topology.shared.as_ref().map(|shared| Shared {
-        service: shared.service.clone(),
-        port: shared.port,
-        addresses: Vec::new(),
-        target: shared.group.clone(),
-    })
+impl Replica {
+    /// One that nobody has seen.
+    pub(crate) fn unseen(name: String, group: &ObjectId, state: State, tag: String) -> Self {
+        Self {
+            short: short(&name, group),
+            name,
+            state,
+            is_old: false,
+            tag,
+            node: None,
+            addresses: None,
+            load: None,
+            restarts: 0,
+            problem: None,
+        }
+    }
+
+    fn seen(live: &LiveState, topology: &Topology, workload: &Workload, pod: &Pod) -> Self {
+        Self {
+            state: state(pod),
+            is_old: !pod.is_up_to_date(workload),
+            node: pod.node.clone(),
+            addresses: own_addresses(live, topology, &pod.name),
+            load: live.load_of(pod),
+            restarts: pod.restarts,
+            problem: pod.problem.clone(),
+            ..Self::unseen(
+                pod.name.clone(),
+                &workload.id,
+                State::Ready,
+                version(&pod.image),
+            )
+        }
+    }
+}
+
+/// The addresses of the Service a Pod has for itself. `None` when that is no
+/// load balancer.
+fn own_addresses(live: &LiveState, topology: &Topology, pod: &str) -> Option<Vec<IpAddr>> {
+    let service = topology.own_service(pod)?;
+    (service.kind == "LoadBalancer")
+        .then(|| live.addresses(&ObjectId::new("Service", service.name.clone())))
+}
+
+impl Group {
+    pub fn name(&self) -> &str {
+        &self.id.name
+    }
+
+    /// The Pods there should be.
+    pub fn wanted(&self) -> usize {
+        self.pods
+            .iter()
+            .filter(|pod| !pod.state.is_leaving())
+            .count()
+    }
+
+    pub fn ready(&self) -> usize {
+        self.pods
+            .iter()
+            .filter(|pod| pod.state == State::Ready)
+            .count()
+    }
+
+    pub fn problem(&self) -> Option<&str> {
+        self.pods.iter().find_map(|pod| pod.problem.as_deref())
+    }
+
+    /// `web（3 台）`, and how many of them are Ready when not all are.
+    fn told(&self) -> String {
+        let all = self.wanted();
+        match self.ready() {
+            up if up >= all => format!("{}（{all} 台）", self.name()),
+            up => format!("{}（{all} 台のうち {up} 台が Ready）", self.name()),
+        }
+    }
+}
+
+fn role(topology: &Topology, workload: &Workload) -> Role {
+    if workload.replicas == 0 {
+        Role::Stopped
+    } else if topology.serving().contains(&workload.id) {
+        Role::Serving
+    } else if topology.is_standby(&workload.id) {
+        Role::Standby
+    } else {
+        Role::Internal
+    }
+}
+
+/// The counts cover this workload, or could not be read and might.
+fn is_measured(live: Option<&LiveState>, id: &ObjectId, role: Role) -> bool {
+    let Some(live) = live else { return false };
+    match live.load.as_ref().map(|load| &load.counts) {
+        None => false,
+        Some(Fetched::Known(_)) => live.is_measured(id),
+        Some(Fetched::Unavailable(_)) => role != Role::Internal,
+    }
+}
+
+pub(crate) fn entries(topology: &Topology) -> Vec<Entry> {
+    topology
+        .entries
+        .iter()
+        .map(|entry| Entry {
+            id: entry.id.clone(),
+            is_outside: entry.is_outside,
+            ports: entry.ports.clone(),
+            hosts: entry.hosts.clone(),
+            addresses: Vec::new(),
+            targets: topology.behind(entry).into_iter().cloned().collect(),
+        })
+        .collect()
 }
 
 impl Map {
     pub fn now(live: &LiveState) -> Self {
-        let topology = Topology::from_manifests(&live.objects);
-        let serving = topology.serving();
+        let topology = Topology::now(live);
         let groups = topology
-            .groups
+            .workloads
             .values()
-            .map(|group| {
-                let hosts: BTreeMap<String, String> =
-                    group.pods().zip(group.public_hosts()).collect();
-                let mut relays: Vec<Relay> = live
-                    .relay_pods(&group.name)
-                    .map(|pod| Relay {
-                        host: hosts.get(&pod.name).cloned(),
-                        name: pod.name.clone(),
-                        state: state(pod),
-                        tag: image_tag(&pod.image).to_owned(),
-                        node: pod.node.clone(),
-                        addresses: live.own_addresses(&pod.name),
-                        sessions: live.sessions_of(pod),
-                        problem: pod.problem.clone(),
-                    })
+            .map(|workload| {
+                let id = &workload.id;
+                let mut pods: Vec<Replica> = live
+                    .pods_of(id)
+                    .map(|pod| Replica::seen(live, &topology, workload, pod))
                     .collect();
-                for name in group.pods() {
-                    if !relays.iter().any(|relay| relay.name == name) {
-                        relays.push(Relay {
-                            host: hosts.get(&name).cloned(),
-                            addresses: live.own_addresses(&name),
-                            name,
-                            state: State::Missing,
-                            tag: group.tag().to_owned(),
-                            node: None,
-                            sessions: None,
-                            problem: None,
-                        });
-                    }
-                }
-                // Not by name alone: relay-10 comes after relay-9.
-                relays.sort_by(|a, b| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
-                let is_up = relays.iter().any(|relay| relay.state == State::Ready);
+                let missing: Vec<String> = if workload.is_stateful() {
+                    (0..workload.replicas)
+                        .map(|ordinal| format!("{}-{ordinal}", id.name))
+                        .filter(|name| pods.iter().all(|pod| pod.name != *name))
+                        .collect()
+                } else {
+                    let there = pods.iter().filter(|pod| pod.state != State::Draining);
+                    (there.count() + 1..=workload.replicas as usize)
+                        .map(|number| format!("{} の Pod {number}", id.name))
+                        .collect()
+                };
+                pods.extend(missing.into_iter().map(|name| Replica {
+                    addresses: own_addresses(live, &topology, &name),
+                    ..Replica::unseen(name, id, State::Missing, workload.version())
+                }));
+                // Not by name alone: db-10 comes after db-9.
+                let since: BTreeMap<&str, _> = live
+                    .pods
+                    .iter()
+                    .filter(|_| !workload.is_stateful())
+                    .filter_map(|pod| Some((pod.name.as_str(), pod.created_at?)))
+                    .collect();
+                pods.sort_by_cached_key(|pod| {
+                    let at = since.get(pod.name.as_str()).copied();
+                    (at.is_none(), at, pod.name.len(), pod.name.clone())
+                });
+                let role = match role(&topology, workload) {
+                    Role::Standby if pods.iter().all(|pod| pod.state != State::Ready) => Role::Down,
+                    role => role,
+                };
                 Group {
-                    name: group.name.clone(),
-                    role: match role(group, &serving) {
-                        Role::Standby if !is_up => Role::Down,
-                        role => role,
-                    },
-                    tag: group.tag().to_owned(),
-                    workload: group.stateful_set.clone(),
-                    sessions: live.group_sessions(&group.name),
-                    relays,
+                    is_measured: is_measured(Some(live), id, role),
+                    load: live.total_load(id),
+                    id: id.clone(),
+                    role,
+                    tag: workload.version(),
+                    pods,
                 }
             })
             .collect();
         Self {
-            shared: shared(&topology).map(|shared| Shared {
-                addresses: live.load_balancer_ips(&shared.service),
-                ..shared
-            }),
+            measure: live.load.as_ref().map(|load| load.name.clone()),
+            entries: entries(&topology)
+                .into_iter()
+                .map(|entry| Entry {
+                    addresses: live.addresses(&entry.id),
+                    ..entry
+                })
+                .collect(),
             groups,
         }
     }
 
-    /// What the reviewed change leads to. Relays it stops stay in the picture.
+    /// What the reviewed change leads to. Pods it stops stay in the picture.
     pub fn planned(review: &Snapshot) -> Self {
-        let (before, after) = (
-            Topology::from_manifests(&review.before),
-            Topology::from_manifests(&review.after),
-        );
-        let serving = after.serving();
         let live = review.live.known();
-        let fates = review.assess().relays;
-        let names: BTreeSet<&String> = before.groups.keys().chain(after.groups.keys()).collect();
-        let groups = names
+        let (before, after) = (
+            Topology::new(&review.before, live),
+            Topology::new(&review.after, live),
+        );
+        let fates = review.assess().pods;
+        let replica = |fate: &PodFate| -> Option<Replica> {
+            let id = &fate.workload;
+            let (old, new) = (before.workloads.get(id), after.workloads.get(id));
+            let stops = matches!(fate.fate, Fate::Stops | Fate::MayStop);
+            let workload = if stops { old.or(new) } else { new.or(old) }?;
+            let pod = live.and_then(|live| live.pods_of(id).find(|pod| pod.name == fate.pod));
+            // What the change leaves alone stays as it is, also when it is
+            // broken.
+            let left = live
+                .filter(|_| fate.fate == Fate::Keeps)
+                .map(|_| pod.map_or(State::Missing, state))
+                .filter(|state| *state != State::Ready);
+            Some(Replica {
+                // Until it stops, a Pod takes up the node it is on.
+                node: pod.and_then(|pod| pod.node.clone()),
+                load: live.zip(pod).and_then(|(live, pod)| live.load_of(pod)),
+                restarts: pod.map_or(0, |pod| pod.restarts),
+                problem: pod
+                    .filter(|_| left.is_some())
+                    .and_then(|pod| pod.problem.clone()),
+                ..Replica::unseen(
+                    fate.pod.clone(),
+                    id,
+                    left.unwrap_or(State::Planned(fate.fate)),
+                    workload.version(),
+                )
+            })
+        };
+        let ids: BTreeSet<&ObjectId> = before
+            .workloads
+            .keys()
+            .chain(after.workloads.keys())
+            .collect();
+        let groups = ids
             .into_iter()
-            .filter_map(|name| {
-                let (old, new) = (before.groups.get(name), after.groups.get(name));
-                let group = new.or(old)?;
-                let hosts: BTreeMap<String, String> = [old, new]
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|group| group.pods().zip(group.public_hosts()))
-                    .collect();
-                let relays: Vec<Relay> = fates
-                    .iter()
-                    .filter(|fate| fate.group == *name)
-                    .map(|fate| {
-                        let pod = live.and_then(|live| {
-                            live.relay_pods(name).find(|pod| pod.name == fate.pod)
-                        });
-                        let stops = fate.fate == Fate::Drains;
-                        // What the change leaves alone stays as it is, also
-                        // when it is broken.
-                        let left = live
-                            .filter(|_| fate.fate == Fate::Keeps)
-                            .map(|_| pod.map_or(State::Missing, state))
-                            .filter(|state| *state != State::Ready);
-                        Relay {
-                            host: hosts.get(&fate.pod).cloned(),
-                            name: fate.pod.clone(),
-                            state: left.unwrap_or(State::Planned(fate.fate)),
-                            tag: if stops { old.unwrap_or(group) } else { group }
-                                .tag()
-                                .to_owned(),
-                            // A StatefulSet relay may come back on another node.
-                            node: pod
-                                .filter(|_| fate.fate == Fate::Keeps || stops)
-                                .and_then(|pod| pod.node.clone()),
-                            addresses: None,
-                            sessions: live.zip(pod).and_then(|(live, pod)| live.sessions_of(pod)),
-                            problem: pod
-                                .filter(|_| left.is_some())
-                                .and_then(|pod| pod.problem.clone()),
-                        }
-                    })
-                    .collect();
+            .filter_map(|id| {
+                let new = after.workloads.get(id);
+                let role = new.map_or(Role::Stopped, |new| role(&after, new));
                 Some(Group {
-                    name: name.clone(),
-                    role: new.map_or(Role::Stopped, |group| role(group, &serving)),
-                    tag: group.tag().to_owned(),
-                    workload: group.stateful_set.clone(),
-                    sessions: live.and_then(|live| live.group_sessions(name)),
-                    relays,
+                    id: id.clone(),
+                    role,
+                    tag: new.or(before.workloads.get(id))?.version(),
+                    pods: fates
+                        .iter()
+                        .filter(|fate| fate.workload == *id)
+                        .filter_map(replica)
+                        .collect(),
+                    is_measured: is_measured(live, id, role),
+                    load: live.and_then(|live| live.total_load(id)),
                 })
             })
             .collect();
         Self {
-            shared: shared(&after),
+            measure: live
+                .and_then(|live| live.load.as_ref())
+                .map(|load| load.name.clone()),
+            entries: entries(&after),
             groups,
         }
     }
 
+    pub fn group(&self, id: &ObjectId) -> Option<&Group> {
+        self.groups.iter().find(|group| group.id == *id)
+    }
+
+    pub fn pods(&self) -> impl Iterator<Item = &Replica> {
+        self.groups.iter().flat_map(|group| &group.pods)
+    }
+
     /// The longest bar, so that bars of one picture can be compared.
-    pub fn most_sessions(&self) -> u64 {
-        self.groups
-            .iter()
-            .flat_map(|group| &group.relays)
-            .filter_map(|relay| relay.sessions)
-            .max()
-            .unwrap_or(0)
+    pub fn most_load(&self) -> u64 {
+        self.pods().filter_map(|pod| pod.load).max().unwrap_or(0)
+    }
+
+    /// What was counted where connections arrive, or everywhere when they
+    /// arrive nowhere. `None` when a part of it is unknown.
+    pub fn total_load(&self) -> Option<u64> {
+        let measured = || self.groups.iter().filter(|group| group.is_measured);
+        let is_outer = |group: &&Group| group.role != Role::Internal;
+        measured().next()?;
+        if measured().any(|group| is_outer(&group)) {
+            // Whoever serves them passes them on, and they must not count twice.
+            measured().filter(is_outer).map(|group| group.load).sum()
+        } else {
+            measured().map(|group| group.load).sum()
+        }
     }
 
     /// The picture in one or two sentences.
     pub fn summary(&self) -> String {
-        let names = |role: Role| -> Vec<String> {
-            self.groups
-                .iter()
-                .filter(|group| group.role == role)
-                .map(|group| {
-                    let up = group
-                        .relays
-                        .iter()
-                        .filter(|relay| relay.state == State::Ready)
-                        .count();
-                    let all = group
-                        .relays
-                        .iter()
-                        .filter(|relay| relay.state != State::Draining)
-                        .count();
-                    if up == all {
-                        format!("{}（{all} 台）", group.name)
-                    } else {
-                        format!("{}（{all} 台のうち {up} 台が Ready）", group.name)
-                    }
-                })
-                .collect()
+        let of = |role: Role| self.groups.iter().filter(move |group| group.role == role);
+        let told = |role: Role| of(role).map(Group::told).collect::<Vec<_>>().join("・");
+        let is_outside = self.entries.iter().any(|entry| entry.is_outside);
+        let from = if is_outside || self.entries.is_empty() {
+            "外からの接続"
+        } else {
+            "接続"
         };
-        let (serving, standby) = (names(Role::Serving), names(Role::Standby));
-        let is_up = self
-            .groups
-            .iter()
-            .filter(|group| group.role == Role::Serving)
-            .flat_map(|group| &group.relays)
-            .any(|relay| relay.state == State::Ready);
-        let mut text = if serving.is_empty() {
-            "新しい接続を受けるリレーがありません。".to_owned()
-        } else if is_up {
-            format!("新しい接続は {} が受けています。", serving.join("・"))
+        let mut text = if of(Role::Serving).next().is_none() {
+            match (self.entries.is_empty(), told(Role::Internal)) {
+                (_, inside) if inside.is_empty() => "動いているものはありません。".to_owned(),
+                (true, inside) => format!("外からの入口はなく、{inside} が動いています。"),
+                (false, _) => "新しい接続を受ける Pod がありません。".to_owned(),
+            }
+        } else if of(Role::Serving).any(|group| group.ready() > 0) {
+            format!("{from}は {} が受けています。", told(Role::Serving))
         } else {
             format!(
-                "新しい接続は {} に向かいますが、受けられるリレーがありません。",
-                serving.join("・")
+                "{from}は {} に向かいますが、受けられる Pod がありません。",
+                told(Role::Serving)
             )
         };
-        if !standby.is_empty() {
-            text += &format!("{} は待機中です。", standby.join("・"));
+        if of(Role::Standby).next().is_some() {
+            text += &format!("{} は待機中です。", told(Role::Standby));
         }
-        let down = names(Role::Down);
-        if !down.is_empty() {
-            text += &format!("{} は、まだ起動していません。", down.join("・"));
+        if of(Role::Down).next().is_some() {
+            text += &format!("{} は、まだ起動していません。", told(Role::Down));
+        }
+        let broken: Vec<String> = of(Role::Internal)
+            .filter(|group| group.ready() < group.wanted())
+            .map(Group::told)
+            .collect();
+        if !broken.is_empty() && of(Role::Serving).next().is_some() {
+            text += &format!("内側の {} がそろっていません。", broken.join("・"));
         }
         let leaving = self
-            .groups
-            .iter()
-            .flat_map(|group| &group.relays)
-            .filter(|relay| relay.state == State::Draining)
+            .pods()
+            .filter(|pod| pod.state == State::Draining)
             .count();
         if leaving > 0 {
             text += &format!("{leaving} 台が停止処理中です。");
         }
-        let total: Option<u64> = self
-            .groups
-            .iter()
-            .filter(|group| !group.relays.is_empty())
-            .map(|group| group.sessions)
-            .sum();
-        text += &match total {
-            Some(total) => format!("接続中のセッションは合わせて {total} です。"),
-            None => "セッション数は分かりません。".to_owned(),
-        };
+        if let Some(measure) = &self.measure {
+            text += &match self.total_load() {
+                Some(total) => format!("いまの{measure}は合わせて {total} です。"),
+                None => format!("{measure}の数は分かりません。"),
+            };
+        }
         text
     }
-}
-
-/// A workload of the release other than the relays.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Service {
-    pub name: String,
-    /// The Deployment or StatefulSet.
-    pub workload: String,
-    /// It has an address of its own outside the cluster.
-    pub is_open: bool,
-    /// Where its Pods are.
-    pub nodes: Vec<String>,
-    pub tag: String,
-    pub wanted: u64,
-    pub ready: u64,
-    pub restarts: u64,
-    pub problem: Option<String>,
-}
-
-pub fn services(live: &LiveState) -> Vec<Service> {
-    services_of(&live.objects, &live.pods)
-}
-
-pub(crate) fn services_of(objects: &ManifestSet, pods: &[Pod]) -> Vec<Service> {
-    ["Deployment", "StatefulSet"]
-        .into_iter()
-        .flat_map(|kind| objects.of_kind(kind))
-        .filter(|(_, value)| component(value) != Some("relay"))
-        .map(|(name, value)| {
-            let what = component(value).unwrap_or(name);
-            let pods: Vec<&Pod> = pods
-                .iter()
-                .filter(|pod| pod.component.as_deref() == Some(what) && !pod.finished)
-                .collect();
-            Service {
-                name: what.to_owned(),
-                workload: name.to_owned(),
-                is_open: objects.of_kind("Service").any(|(_, service)| {
-                    service["spec"]["type"] == "LoadBalancer"
-                        && service["spec"]["selector"]["app.kubernetes.io/name"] == what
-                }),
-                nodes: pods.iter().filter_map(|pod| pod.node.clone()).collect(),
-                tag: image_tag(
-                    value
-                        .pointer("/spec/template/spec/containers/0/image")
-                        .and_then(|image| image.as_str())
-                        .unwrap_or_default(),
-                )
-                .to_owned(),
-                wanted: value
-                    .pointer("/spec/replicas")
-                    .and_then(|replicas| replicas.as_u64())
-                    .unwrap_or(1),
-                ready: pods
-                    .iter()
-                    .filter(|pod| pod.ready && !pod.terminating)
-                    .count() as u64,
-                restarts: pods.iter().map(|pod| pod.restarts).sum(),
-                problem: pods.iter().find_map(|pod| pod.problem.clone()),
-            }
-        })
-        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -434,10 +491,9 @@ pub struct Place {
     pub zone: Option<String>,
     pub ready: bool,
     pub schedulable: bool,
-    /// The relays on it, with their groups. The host port allows one, except
-    /// for a moment while one takes over from another.
-    pub relays: Vec<(String, String)>,
-    /// A relay could be put here.
+    /// The Pods of the release on it.
+    pub pods: Vec<(String, ObjectId)>,
+    /// It holds none of them, and could.
     pub free: bool,
 }
 
@@ -446,14 +502,14 @@ pub fn places(live: &LiveState) -> Fetched<Vec<Place>> {
         Fetched::Known(nodes) => nodes,
         Fetched::Unavailable(reason) => return Fetched::Unavailable(reason.clone()),
     };
-    let topology = Topology::from_manifests(&live.objects);
-    let mut on: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
-    for group in topology.groups.values() {
-        for pod in live.relay_pods(&group.name) {
+    let topology = Topology::now(live);
+    let mut on: BTreeMap<&str, Vec<(String, ObjectId)>> = BTreeMap::new();
+    for id in topology.workloads.keys() {
+        for pod in live.pods_of(id) {
             if let Some(node) = &pod.node {
                 on.entry(node)
                     .or_default()
-                    .push((pod.name.clone(), group.name.clone()));
+                    .push((pod.name.clone(), id.clone()));
             }
         }
     }
@@ -461,18 +517,39 @@ pub fn places(live: &LiveState) -> Fetched<Vec<Place>> {
         nodes
             .iter()
             .map(|node| {
-                let relays = on.remove(node.name.as_str()).unwrap_or_default();
+                let pods = on.remove(node.name.as_str()).unwrap_or_default();
                 Place {
                     node: node.name.clone(),
                     pool: node.pool.clone(),
                     zone: node.zone.clone(),
                     ready: node.ready,
                     schedulable: node.schedulable,
-                    free: relays.is_empty()
-                        && topology.groups.values().any(|group| node.accepts(group)),
-                    relays,
+                    free: pods.is_empty()
+                        && topology
+                            .workloads
+                            .values()
+                            .any(|one| node.takes(&one.node_selector, &one.requests)),
+                    pods,
                 }
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_names_tell_pods_apart() {
+        let id = ObjectId::new("Deployment", "shop-web");
+        for (name, expected) in [
+            ("shop-web-7d9f8b6c5d-x2x9q", "x2x9q"),
+            ("shop-web-0", "0"),
+            ("shop-web の新しい Pod 2", "新 2"),
+            ("shop-web の Pod 3", "3"),
+        ] {
+            assert_eq!(short(name, &id), expected);
+        }
+    }
 }

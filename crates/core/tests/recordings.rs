@@ -7,15 +7,21 @@
 
 use cutover_core::{
     assess::Fate,
-    live::{Fetched, LiveState},
+    live::{Count, Fetched, LiveState},
     map::{self, Map, Role, State},
+    object::ObjectId,
     recording::{self, Recorder, Recording, is_unfinished},
     watch::{EventKind, Gap, Step, StepState, Watch},
 };
 use jiff::SignedDuration;
+use std::collections::BTreeMap;
 
 const MOVED: &str = include_str!("recordings/moved.jsonl");
 const CUT_OFF: &str = include_str!("recordings/cut-off.jsonl");
+
+fn set(name: &str) -> ObjectId {
+    ObjectId::new("StatefulSet", name)
+}
 
 fn play(recording: Recording) -> Watch {
     let first = Watch::new(recording.states[0].clone(), recording.review.as_ref());
@@ -36,9 +42,9 @@ fn step(watch: &Watch, title: &str) -> Step {
 fn clients_that_moved_are_told_from_clients_that_were_cut_off() {
     let moved = play(Recording::parse(MOVED).unwrap());
     assert!(moved.is_finished());
-    assert_eq!(step(&moved, "main に接続").state, StepState::Done);
+    assert_eq!(step(&moved, "moqt-relay に移る").state, StepState::Done);
     // One of the 21 stayed until the timeout; the other relay stopped early.
-    let left = step(&moved, "next のクライアントが移動");
+    let left = step(&moved, "moqt-relay-next のセッションが移動");
     assert_eq!(left.state, StepState::DoneBadly);
     assert!(
         left.detail.contains("直前に 1 セッション"),
@@ -54,11 +60,14 @@ fn clients_that_moved_are_told_from_clients_that_were_cut_off() {
 
     let cut_off = play(Recording::parse(CUT_OFF).unwrap());
     assert!(
-        step(&cut_off, "main のクライアントが移動")
+        step(&cut_off, "moqt-relay のセッションが移動")
             .detail
             .contains("直前に 21 セッション")
     );
-    assert_eq!(step(&cut_off, "next に接続").state, StepState::Doing);
+    assert_eq!(
+        step(&cut_off, "moqt-relay-next に移る").state,
+        StepState::Doing
+    );
     assert!(!cut_off.is_finished());
 }
 
@@ -66,14 +75,17 @@ fn clients_that_moved_are_told_from_clients_that_were_cut_off() {
 fn without_session_counts_nobody_claims_that_clients_moved() {
     let mut recording = Recording::parse(CUT_OFF).unwrap();
     for state in &mut recording.states {
-        state.sessions = Fetched::Unavailable("権限がありません".into());
+        state.load.as_mut().unwrap().counts = Fetched::Unavailable("権限がありません".into());
     }
     let watch = play(recording);
     assert_eq!(
-        step(&watch, "main のクライアントが移動").state,
+        step(&watch, "moqt-relay のセッションが移動").state,
         StepState::Unknown
     );
-    assert_eq!(step(&watch, "next に接続").state, StepState::Unknown);
+    assert_eq!(
+        step(&watch, "moqt-relay-next に移る").state,
+        StepState::Unknown
+    );
     assert!(watch.is_finished());
 }
 
@@ -106,43 +118,29 @@ fn a_recording_holds_no_secret() {
 #[test]
 fn the_map_follows_a_cutover() {
     let recording = Recording::parse(MOVED).unwrap();
-    let relays = |map: &Map, group: &str| -> Vec<State> {
-        map.groups
-            .iter()
-            .find(|candidate| candidate.name == group)
-            .unwrap()
-            .relays
-            .iter()
-            .map(|relay| relay.state)
-            .collect()
+    let (main, next) = (set("moqt-relay"), set("moqt-relay-next"));
+    let states = |map: &Map, id: &ObjectId| -> Vec<State> {
+        let pods = &map.group(id).unwrap().pods;
+        pods.iter().map(|pod| pod.state).collect()
     };
-    let role = |map: &Map, group: &str| {
-        map.groups
-            .iter()
-            .find(|candidate| candidate.name == group)
-            .unwrap()
-            .role
-    };
+    let role = |map: &Map, id: &ObjectId| map.group(id).unwrap().role;
 
     let first = Map::now(&recording.states[0]);
     assert_eq!(
-        (role(&first, "next"), role(&first, "main")),
+        (role(&first, &next), role(&first, &main)),
         (Role::Serving, Role::Standby)
     );
     assert_eq!(
         first.summary(),
-        "新しい接続は next（2 台） が受けています。main（2 台） は待機中です。接続中のセッションは合わせて 21 です。"
+        "外からの接続は moqt-relay-next（2 台） が受けています。moqt-relay（2 台） は待機中です。いまのセッションは合わせて 21 です。"
     );
 
     let planned = Map::planned(recording.review.as_ref().unwrap());
+    assert_eq!(planned.entries[0].targets, [main.clone()].into());
+    assert_eq!(states(&planned, &next), [State::Planned(Fate::Stops); 2]);
+    assert_eq!(states(&planned, &main), [State::Planned(Fate::Keeps); 2]);
     assert_eq!(
-        planned.shared.as_ref().unwrap().target.as_deref(),
-        Some("main")
-    );
-    assert_eq!(relays(&planned, "next"), [State::Planned(Fate::Drains); 2]);
-    assert_eq!(relays(&planned, "main"), [State::Planned(Fate::Keeps); 2]);
-    assert_eq!(
-        (role(&planned, "next"), role(&planned, "main")),
+        (role(&planned, &next), role(&planned, &main)),
         (Role::Stopped, Role::Serving)
     );
 
@@ -150,11 +148,11 @@ fn the_map_follows_a_cutover() {
         recording
             .states
             .iter()
-            .any(|state| relays(&Map::now(state), "next").contains(&State::Draining))
+            .any(|state| states(&Map::now(state), &next).contains(&State::Draining))
     );
     let last = Map::now(recording.states.last().unwrap());
-    assert!(relays(&last, "next").is_empty());
-    assert_eq!(role(&last, "main"), Role::Serving);
+    assert!(states(&last, &next).is_empty());
+    assert_eq!(role(&last, &main), Role::Serving);
 }
 
 #[test]
@@ -163,20 +161,21 @@ fn nodes_show_their_relay_or_that_they_are_free() {
     let Fetched::Known(places) = map::places(&state) else {
         panic!("nodes are in the recording")
     };
-    assert_eq!(
-        places
-            .iter()
-            .filter(|place| place.relays.len() == 1)
-            .count(),
-        2
-    );
-    assert_eq!(places.iter().filter(|place| place.free).count(), 2);
-    let services = map::services(&state);
-    assert!(
-        services
-            .iter()
-            .any(|service| service.name == "redis" && service.ready == 1 && service.wanted == 1)
-    );
+    let main = set("moqt-relay");
+    let on = |node: &str| -> Vec<&str> {
+        let place = places.iter().find(|place| place.node == node).unwrap();
+        place.pods.iter().map(|(pod, _)| pod.as_str()).collect()
+    };
+    let relays = state.pods_of(&main).map(|pod| pod.node.as_deref().unwrap());
+    for node in relays {
+        assert!(on(node).iter().any(|pod| pod.starts_with("moqt-relay-")));
+    }
+    assert_eq!(places.iter().filter(|place| place.free).count(), 1);
+    let redis = Map::now(&state);
+    let redis = redis
+        .group(&ObjectId::new("Deployment", "moqt-redis"))
+        .unwrap();
+    assert_eq!((redis.role, redis.ready()), (Role::Internal, 1));
 }
 
 /// The last look of `moved`, `secs` later and changed.
@@ -185,6 +184,13 @@ fn later(watch: &Watch, secs: i64, change: impl FnOnce(&mut LiveState)) -> LiveS
     state.taken_at += SignedDuration::from_secs(secs);
     change(&mut state);
     state
+}
+
+fn counts(state: &mut LiveState) -> &mut BTreeMap<String, Count> {
+    match &mut state.load.as_mut().unwrap().counts {
+        Fetched::Known(counts) => counts,
+        Fetched::Unavailable(_) => panic!("counts are in the recording"),
+    }
 }
 
 const PULL: &str = "ImagePullBackOff: Back-off pulling image \"ghcr.io/x/relay:1\": ErrImagePull: rpc error: code = NotFound";
@@ -205,12 +211,7 @@ fn trouble_after_the_end_is_not_taken_for_the_change() {
     let end = watch.finished_at.unwrap();
     // At night most clients leave on their own.
     watch.push(later(&watch, 3600, |state| {
-        let Fetched::Known(sessions) = &mut state.sessions else {
-            panic!("sessions are in the recording")
-        };
-        for relay in sessions.values_mut() {
-            relay.client_sessions = 0;
-        }
+        counts(state).values_mut().for_each(|count| count.value = 0);
     }));
     assert!(watch.is_finished(), "{:?}", watch.steps());
 
@@ -219,7 +220,7 @@ fn trouble_after_the_end_is_not_taken_for_the_change() {
     assert_eq!(watch.finished_at, Some(end));
     let disturbed = watch.disturbed_at.unwrap();
     assert!(disturbed > end);
-    let ready = step(&watch, "main が全台 Ready");
+    let ready = step(&watch, "moqt-relay が全台 Ready");
     assert_eq!(ready.state, StepState::Problem);
     assert_eq!(ready.detail, "moqt-relay-0: イメージを取得できません");
 
@@ -240,7 +241,7 @@ fn a_change_on_top_of_the_reviewed_one_is_told_from_waiting_for_it() {
     assert!(!watch.is_finished());
     assert_eq!(step(&watch, "変更を適用").state, StepState::Problem);
     // Nor does the change look as if nobody had moved.
-    assert_eq!(step(&watch, "main に接続").state, StepState::Done);
+    assert_eq!(step(&watch, "moqt-relay に移る").state, StepState::Done);
 }
 
 /// Helm applied `content` as `revision`.
@@ -367,10 +368,11 @@ fn a_watch_goes_on_after_cutover_was_closed() {
 #[test]
 fn the_count_of_an_earlier_pod_is_not_counted_twice() {
     let watch = play(Recording::parse(MOVED).unwrap());
-    let all = watch.last.group_sessions("main").unwrap();
+    let main = set("moqt-relay");
+    let all = watch.last.total_load(&main).unwrap();
     let mine = |state: &LiveState| {
         let pod = state.pods.iter().find(|pod| pod.name == "moqt-relay-0");
-        state.sessions_of(pod.unwrap())
+        state.load_of(pod.unwrap())
     };
     let gone = mine(&watch.last).unwrap();
     assert!(gone > 0);
@@ -382,9 +384,9 @@ fn the_count_of_an_earlier_pod_is_not_counted_twice() {
             (pod.created_at, pod.ready) = (Some(now), ready);
         })
     };
-    assert_eq!(replaced(false).group_sessions("main"), Some(all - gone));
+    assert_eq!(replaced(false).total_load(&main), Some(all - gone));
     // It runs, and has not said how many it has.
-    assert_eq!(replaced(true).group_sessions("main"), None);
+    assert_eq!(replaced(true).total_load(&main), None);
 }
 
 #[test]
@@ -417,7 +419,7 @@ fn a_relay_that_never_ran_lost_no_clients() {
     let new_pod = |state: &mut LiveState, ready: bool| {
         let mut pod = state.pods[0].clone();
         (pod.name, pod.uid) = ("moqt-relay-next-7".into(), "new".into());
-        (pod.component, pod.relay_group) = (Some("relay".into()), Some("next".into()));
+        pod.workload = Some(set("moqt-relay-next"));
         pod.ready = ready;
         state.pods.push(pod);
     };
@@ -492,7 +494,7 @@ fn what_happened_in_a_gap_is_not_guessed() {
     let seen = recording
         .states
         .iter()
-        .rposition(|state| state.relay_pods("next").count() == 2)
+        .rposition(|state| state.pods_of(&set("moqt-relay-next")).count() == 2)
         .unwrap();
     let mut watch = Watch::new(recording.states[0].clone(), recording.review.as_ref());
     for state in &recording.states[1..=seen] {
@@ -514,10 +516,10 @@ fn what_happened_in_a_gap_is_not_guessed() {
     );
     assert!(!events.iter().any(|event| event.text.contains("直前に")));
     assert_eq!(
-        step(&watch, "next のクライアントが移動").state,
+        step(&watch, "moqt-relay-next のセッションが移動").state,
         StepState::Unknown
     );
-    assert_eq!(step(&watch, "main に接続").state, StepState::Done);
+    assert_eq!(step(&watch, "moqt-relay に移る").state, StepState::Done);
     // It ended some time in between.
     assert_eq!(watch.finished_at, Some(watch.last.taken_at));
     assert_eq!(watch.finished_since, Some(since));
@@ -535,7 +537,7 @@ fn the_relays_of_another_change_are_not_counted_for_this_one() {
             pod.image = "relay:other".into();
         }
     }));
-    let ready = step(&watch, "main が全台 Ready");
+    let ready = step(&watch, "moqt-relay が全台 Ready");
     assert_eq!(ready.state, StepState::Unknown);
     assert!(ready.detail.contains("比べられません"), "{}", ready.detail);
 }

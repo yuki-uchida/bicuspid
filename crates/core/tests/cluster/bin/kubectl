@@ -8,7 +8,7 @@ case "$*" in
   # A Pod with the name exec, as kubectl understands it.
   "auth can-i "*" pods/exec "*) echo no; exit 1 ;;
   "auth can-i "*) echo yes ;;
-  "get statefulsets.apps,"*) cat "$at/workloads.json" ;;
+  "get deployments.apps,"*) cat "$at/workloads.json" ;;
   "get pods "*) cat "$at/pods.json" ;;
   "get secrets "*" -o name "*) cat "$at/secrets.txt" ;;
   "get nodes "*) cat "$at/nodes.json" ;;
