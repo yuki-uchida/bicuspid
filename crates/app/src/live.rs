@@ -158,7 +158,22 @@ impl Workspace {
             .title("この記録は、終わりが欠けています")
         });
         let reason = reason.filter(|reason| ended && !reason.is_empty());
-        let buttons = h_flex()
+        let track = (all > 1).then(|| {
+            v_flex()
+                .flex_1()
+                .min_w(px(160.))
+                // The marks take their room from below as well, so that the
+                // slider stays level with the buttons.
+                .pb(px(10.))
+                .child(marks(playback, &watch.events, cx))
+                .child(
+                    Slider::new(&self.slider)
+                        .horizontal()
+                        .accessibility_label("記録の中の時刻"),
+                )
+        });
+        let controls = h_flex()
+            .w_full()
             .gap_3()
             .child(
                 Button::new("play")
@@ -188,6 +203,7 @@ impl Workspace {
                     .label("1 つ進む")
                     .on_click(cx.listener(move |this, _, _, cx| this.step(id, 1, cx))),
             )
+            .children(track.map(|track| track.mx_2()))
             .child(muted(format!("記録 {} / {all}", at + 1), cx))
             .children(
                 playback
@@ -196,22 +212,11 @@ impl Workspace {
                     .get(at)
                     .map(|state| muted(format!("{} の状態", clock(state.taken_at)), cx)),
             );
-        let track = (all > 1).then(|| {
-            v_flex()
-                .w_full()
-                .child(marks(playback, &watch.events, cx))
-                .child(
-                    Slider::new(&self.slider)
-                        .horizontal()
-                        .accessibility_label("記録の中の時刻"),
-                )
-        });
         v_flex()
             .w_full()
             .gap_3()
             .children(cut_short)
-            .child(buttons)
-            .children(track)
+            .child(controls)
             .children(reason.map(|reason| muted(format!("記録はここまでです。{reason}。"), cx)))
     }
 }
