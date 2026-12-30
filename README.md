@@ -68,3 +68,9 @@ scripts/package-macos.sh                  # dist/ に dmg を作る
 | `crates/core/src/assess/rules.rs` | どの Helm リリースにも当てはまること |
 | `crates/core/src/assess/moq_wasm.rs` | moq-wasm のリレーだけに当てはまること。リレーがあるリリースでだけ動く |
 | `crates/core/src/tf/judge.rs` | Terraform の変更 |
+
+## ライセンス
+
+[MIT](LICENSE-MIT) か [Apache-2.0](LICENSE-APACHE) の、どちらかを選んで使えます。アイコンは [Lucide](https://lucide.dev)（ISC と MIT）です。アプリに入っている部品のライセンスは、`Cutover.app/Contents/Resources/THIRD-PARTY-LICENSES.txt` にまとめています。
+
+特に断りなく送られた変更は、同じ 2 つのライセンスで受け取ります。

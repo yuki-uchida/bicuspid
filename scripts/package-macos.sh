@@ -28,7 +28,7 @@ sed -e "s/@VERSION@/$version/; s/@MINIMUM@/$MACOSX_DEPLOYMENT_TARGET/" \
   -e "s/@BUNDLE_ID@/${BUNDLE_ID:-app.cutover.desktop}/" \
   packaging/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
-cp packaging/icon.icns "$app/Contents/Resources/"
+cp packaging/icon.icns LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
 cp -R docs/*.md docs/rbac.yaml docs/images "$app/Contents/Resources/docs/"
 python3 scripts/licenses.py "${targets%% *}" >"$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 

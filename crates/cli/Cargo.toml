@@ -3,6 +3,7 @@ name = "cutover-cli"
 description = "デプロイの変更を適用前に確かめ、適用中を見守る"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
