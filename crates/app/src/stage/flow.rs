@@ -199,15 +199,18 @@ fn bands(shot: &Shot) -> Vec<(ObjectId, Curve, Option<f32>)> {
         return Vec::new();
     };
     let total = shot.scale();
-    let lanes: Vec<(&Group, Rect)> = counted(&shot.scene)
-        .filter_map(|group| Some((group, shot.rect(&Key::Group(group.id.clone()))?)))
+    let lanes: Vec<(&Group, Amount, Rect)> = shot
+        .amounts()
+        .filter_map(|(group, amount)| {
+            Some((group, amount, shot.rect(&Key::Group(group.id.clone()))?))
+        })
         .collect();
     let last = lanes.len().saturating_sub(1) as f32 / 2.;
     lanes
         .into_iter()
         .enumerate()
-        .map(|(index, (group, lane))| {
-            let width = match shot.group_amount(&group.id) {
+        .map(|(index, (group, amount, lane))| {
+            let width = match amount {
                 Amount::Known(count) if count > 0.05 => Some((count / total * BAND).max(2.)),
                 Amount::Known(_) | Amount::NotCounted => Some(0.),
                 Amount::Unknown => None,
@@ -740,6 +743,10 @@ fn lane_head(shot: &Shot, group: &Group, rect: Rect, cx: &App) -> AnyElement {
     let key = Key::Group(group.id.clone());
     let hue = shot.tint(&key, &group.id);
     let serves = group.role == Role::Serving;
+    let old = shot.old.map.group(&group.id).into_iter();
+    let is_emptying = old
+        .flat_map(|old| &old.pods)
+        .any(|pod| shot.boxes.contains_key(&Key::Pod(pod.name.clone())));
     at(rect)
         .opacity(shot.alpha(&key))
         .child(
@@ -769,7 +776,7 @@ fn lane_head(shot: &Shot, group: &Group, rect: Rect, cx: &App) -> AnyElement {
                     if serves { hue } else { ink.faint },
                 )),
         )
-        .when(group.pods.is_empty(), |lane| {
+        .when(group.pods.is_empty() && !is_emptying, |lane| {
             lane.child(
                 div()
                     .px_3()

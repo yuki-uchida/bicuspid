@@ -83,12 +83,16 @@ pub struct Playback {
     /// The state on screen.
     pub at: usize,
     pub playing: bool,
+    /// For how many more steps the state on screen stays while it plays.
+    hold: u8,
     /// The watch at every `STRIDE`th state seen so far, so that a step back
     /// does not start all over.
     marks: Vec<Watch>,
 }
 
 const STRIDE: usize = 50;
+/// When something happens, an eye needs time to follow it.
+const HOLD: u8 = 3;
 
 impl Playback {
     pub fn length(&self) -> usize {
@@ -373,6 +377,7 @@ impl Space {
                 recording,
                 at: 0,
                 playing: false,
+                hold: 0,
                 marks: Vec::new(),
             })),
         );
@@ -602,28 +607,36 @@ impl Space {
             return;
         };
         playback.playing = !playback.playing;
+        playback.hold = 0;
         if playback.playing && playback.at + 1 == playback.length() {
             self.seek(0);
         }
     }
 
-    /// One step of a recording that is playing. Tells whether anything moved.
-    pub fn advance(&mut self) -> bool {
+    /// One step of a recording that is playing.
+    pub fn advance(&mut self) {
         let Source::File(playback) = &mut self.source else {
-            return false;
+            return;
         };
         if !playback.playing {
-            return false;
+            return;
+        }
+        if playback.hold > 0 {
+            playback.hold -= 1;
+            return;
         }
         let next = playback.at + 1;
         match &mut self.watch {
             Some(watch) if next < playback.length() => {
+                let told = watch.events.len();
                 playback.show(watch, next);
                 playback.at = next;
+                if watch.events.len() > told {
+                    playback.hold = HOLD;
+                }
             }
             _ => playback.playing = false,
         }
-        true
     }
 
     /// Hands out the command, and records what happens from now on.

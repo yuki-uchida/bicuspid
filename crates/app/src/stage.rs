@@ -182,6 +182,10 @@ fn ease(t: f32) -> f32 {
     }
 }
 
+fn ease_out(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(3)
+}
+
 /// The groups at issue, each with a place of its own for every Pod.
 pub fn lanes(scene: &Scene) -> impl Iterator<Item = &Group> {
     let groups = scene.map.groups.iter();
@@ -266,11 +270,15 @@ impl Shot {
     }
 
     pub fn group_amount(&self, id: &ObjectId) -> Amount {
-        let Some(group) = self.scene.map.group(id).filter(|group| group.is_measured) else {
+        let Some(group) = self.scene.map.group(id) else {
             return Amount::NotCounted;
         };
+        let old = self.old.map.group(id).filter(|old| old.is_measured);
+        if !(group.is_measured || group.pods.is_empty() && old.is_some()) {
+            return Amount::NotCounted;
+        }
         // Those on their way out still count until they are gone.
-        let left = self.old.map.group(id).into_iter().flat_map(|one| &one.pods);
+        let left = old.into_iter().flat_map(|old| &old.pods);
         let gone: f32 = left
             .filter(|pod| group.pods.iter().all(|now| now.name != pod.name))
             .filter_map(|pod| self.counts.get(&pod.name))
@@ -286,11 +294,18 @@ impl Shot {
             .map_or(Amount::Unknown, |sum| Amount::Known(sum + gone))
     }
 
+    /// The lanes that clients connect to, and how many of them do. A lane
+    /// whose last Pods are just leaving is still one of them.
+    fn amounts(&self) -> impl Iterator<Item = (&Group, Amount)> {
+        lanes(&self.scene)
+            .filter(|group| group.role != Role::Internal)
+            .map(|group| (group, self.group_amount(&group.id)))
+            .filter(|(_, amount)| *amount != Amount::NotCounted)
+    }
+
     /// All clients there are.
     pub fn total(&self) -> Amount {
-        let mut groups = counted(&self.scene)
-            .map(|group| self.group_amount(&group.id))
-            .peekable();
+        let mut groups = self.amounts().map(|(_, amount)| amount).peekable();
         if groups.peek().is_none() {
             return Amount::NotCounted;
         }
@@ -313,7 +328,7 @@ impl Shot {
 
     /// The colour and the size of every group of clients.
     pub fn crowd(&self) -> impl Iterator<Item = (Hsla, f32)> {
-        counted(&self.scene).filter_map(|group| match self.group_amount(&group.id) {
+        self.amounts().filter_map(|(group, amount)| match amount {
             Amount::Known(count) => {
                 let key = Key::Group(group.id.clone());
                 Some((self.tint(&key, &group.id), count))
@@ -622,7 +637,8 @@ impl Stage {
     /// What is on the screen right now.
     fn shown(&self) -> Shown {
         let t = ease(self.since.elapsed().as_secs_f32() / MOVE.as_secs_f32());
-        let travel = ease(self.since.elapsed().as_secs_f32() / TRAVEL.as_secs_f32());
+        // Fast at first: the next count may come before this one is reached.
+        let travel = ease_out(self.since.elapsed().as_secs_f32() / TRAVEL.as_secs_f32());
         let mut boxes: BTreeMap<Key, (Rect, f32)> = self
             .to
             .boxes
@@ -1742,6 +1758,44 @@ mod tests {
             .collect();
         assert_eq!(fewer(&scene, keys.clone()), [Key::Group(first.id.clone())]);
         assert_eq!(fewer(&scene, keys[..2].to_vec()), keys[..2]);
+    }
+
+    /// Nobody vanishes at once with the last Pod of a lane.
+    #[gpui_kit::test]
+    fn clients_leave_a_lane_one_after_the_other(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let recording = include_str!("../../core/tests/recordings/switch.jsonl");
+        let recording = Recording::parse(recording).unwrap();
+        let scenes: Vec<Scene> = recording.states.iter().map(Scene::now).collect();
+        let is_empty = |scene: &Scene| {
+            lanes(scene).any(|group| group.name().ends_with("blue") && group.pods.is_empty())
+        };
+        let gone = scenes.iter().position(is_empty).unwrap();
+        let mut stage = Stage::new(Look::Flow);
+        for (moment, scene) in scenes.into_iter().enumerate().take(gone + 1) {
+            stage.since -= TRAVEL;
+            stage.show(Picture {
+                about: (1, 0),
+                moment: moment as i128,
+                scene,
+                tints: Tints::default(),
+                is_overlay: false,
+                is_expected: false,
+                review: None,
+                events: Vec::new(),
+            });
+        }
+        let left = |stage: &Stage, cx: &mut TestAppContext| {
+            let old = lanes(&stage.old).find(|group| group.name().ends_with("blue"));
+            let amount = cx.update(|cx| stage.shot(cx).group_amount(&old.unwrap().id));
+            let Amount::Known(count) = amount else {
+                panic!("{amount:?}")
+            };
+            count
+        };
+        assert!(left(&stage, cx) > 20., "{}", left(&stage, cx));
+        stage.since -= TRAVEL;
+        assert_eq!(left(&stage, cx), 0.);
     }
 
     /// The picture may move on its own, but only between what was counted.
