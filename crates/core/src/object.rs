@@ -190,7 +190,7 @@ static SETTING_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// What well-known services hand out, wherever it turns up.
 static KNOWN_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{12,}|AIza[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/_-]+)",
+        r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{12,}|AIza[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/_-]+|webhooks?/[A-Za-z0-9/_-]{8,})",
     )
 });
 static BEARER: LazyLock<Regex> =
@@ -199,7 +199,7 @@ static JWT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"));
 static URL_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| regex(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@"));
-static QUERY: LazyLock<Regex> = LazyLock::new(|| regex(r#"([?&])([^=&\s]+)=([^&\s"'#]+)"#));
+static QUERY: LazyLock<Regex> = LazyLock::new(|| regex(r#"([?&;#])([^=&;#\s]+)=([^&;\s"'#]+)"#));
 /// What an argument may hold without its name saying so: a number, a path, an
 /// address or a variable.
 static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
@@ -209,7 +209,13 @@ static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// `NAME=value` and `name: value`, in a URL, a script or a message.
 static ASSIGNMENT: LazyLock<Regex> =
-    LazyLock::new(|| regex(r#"([A-Za-z0-9_.-]+)(["']?(?:=|: ?)["']?)([^\s"'&;,]+)"#));
+    LazyLock::new(|| regex(r#"([A-Za-z0-9_.-]+)(["']? *[=:] *["']?)([^\s"'&;,]+)"#));
+/// The name of an argument on its own. `-----BEGIN` and `--token x` are not one.
+static FLAG: LazyLock<Regex> = LazyLock::new(|| regex(r"^--?([A-Za-z0-9][\w.-]*)?$"));
+/// The name of a file whose format is not read here.
+static OTHER_FILE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)\.(xml|conf|cnf|cfg|config|ini|toml|properties|env|sh|py|js|lua|sql|txt|key|pem)$")
+});
 static PEM: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
 });
@@ -345,6 +351,9 @@ pub(crate) fn hide_in(value: &mut Value) {
                 match entry {
                     Value::String(text) if is_prose => *text = hide_text(text),
                     Value::String(text) if hide && !text.is_empty() => *text = mark(text),
+                    Value::String(text) if OTHER_FILE.is_match(key) && !text.is_empty() => {
+                        *text = hide_document(text).unwrap_or_else(|| mark(text));
+                    }
                     Value::Number(number) if hide => {
                         *entry = Value::String(mark(&number.to_string()))
                     }
@@ -362,33 +371,38 @@ pub(crate) fn hide_in(value: &mut Value) {
             }
         }
         Value::Array(items) => {
-            // The flag before, `--auth-token VALUE`.
+            // The flag before, `--auth-token VALUE`. Empty when it has its value:
+            // what follows has no name that says it is a setting.
             let mut flag: Option<String> = None;
             for item in items.iter_mut() {
                 let Value::String(text) = item else {
                     hide_in(item);
                     continue;
                 };
-                let before = flag.take();
-                if text.starts_with('-') {
-                    match text.split_once('=') {
-                        Some((name, value)) => {
-                            *text = format!("{name}={}", hide_argument(name, value));
-                        }
-                        // `-pVALUE`, as database clients take it.
-                        None if text.starts_with("-p")
-                            && text.len() > 2
-                            && !names_setting(text) =>
-                        {
-                            *text = format!("-p{}", mark(&text[2..]));
-                        }
-                        None => flag = Some(text.clone()),
-                    }
-                } else if let Some(name) = before {
-                    *text = hide_argument(&name, text);
-                } else {
-                    *text = hide_data(text);
+                if !text.starts_with('-') {
+                    // Before the first flag are the program and its subcommand.
+                    *text = match &flag {
+                        Some(name) => hide_argument(name, text),
+                        None => hide_data(text),
+                    };
+                    flag = flag.map(|_| String::new());
+                    continue;
                 }
+                let (name, value) = match text.split_once('=') {
+                    Some((name, value)) => (name, Some(value)),
+                    None => (text.as_str(), None),
+                };
+                // `-pVALUE`, as database clients take it.
+                let is_password = name.starts_with("-p") && name.len() > 2 && !names_setting(name);
+                let mut next = String::new();
+                if !FLAG.is_match(name) || is_password {
+                    *text = mark(text);
+                } else if let Some(value) = value {
+                    *text = format!("{name}={}", hide_argument(name, value));
+                } else {
+                    next = name.to_owned();
+                }
+                flag = Some(next);
             }
         }
         Value::String(text) => *text = hide_data(text),
@@ -406,6 +420,11 @@ fn names_setting(flag: &str) -> bool {
     !is_sensitive_flag(flag) && (SETTING_NAME.is_match(name) || HARMLESS_NAME.is_match(name))
 }
 
+/// It takes no value, so the word after it is something else.
+fn is_switch(flag: &str) -> bool {
+    matches!(flag.trim_start_matches('-'), "verbose" | "debug")
+}
+
 /// Like an environment variable, a flag can have any name.
 fn hide_argument(flag: &str, value: &str) -> String {
     if value.is_empty() {
@@ -414,7 +433,7 @@ fn hide_argument(flag: &str, value: &str) -> String {
         mark(value)
     } else if PLAIN.is_match(value) {
         value.to_owned()
-    } else if names_setting(flag) {
+    } else if names_setting(flag) && !is_switch(flag) {
         hide_data(value)
     } else {
         only_where(value)
@@ -475,18 +494,16 @@ fn hide_words(text: &str) -> String {
     };
     replace(&["-----BEGIN"], &PEM, |found| mark(&found[0]));
     replace(&["eyJ"], &JWT, |found| mark(&found[0]));
-    replace(
-        &["_", "-", "AKIA", "AIza", "hooks"],
-        &KNOWN_TOKEN,
-        |found| mark(&found[0]),
-    );
+    replace(&["_", "-", "AKIA", "AIza", "hook"], &KNOWN_TOKEN, |found| {
+        mark(&found[0])
+    });
     replace(&[" "], &BEARER, |found| {
         format!("{} {}", &found[1], mark(&found[2]))
     });
     replace(&["://"], &URL_PASSWORD, |found| {
         format!("{}{}:{}@", &found[1], &found[2], mark(&found[3]))
     });
-    replace(&["?"], &QUERY, |found| {
+    replace(&["?", ";", "#"], &QUERY, |found| {
         let value = &found[3];
         if names_setting(&found[2]) || value.contains(HIDDEN) {
             found[0].to_owned()
@@ -565,6 +582,9 @@ data:
             "{{ template }}\npassword: hunter2\nLOG_LEVEL: debug\n",
             "API_TOKEN=hunter2 DB_PASS='hunter2' ./start --log LOG_LEVEL=debug",
             "error: bad request https://x.example/a?LOG_LEVEL=debug&token=hunter2",
+            "https://x.example/a?LOG_LEVEL=debug;jsessionid=hunter2#code=hunter2",
+            "LOG_LEVEL=debug https://discord.com/api/webhooks/123/hunter2",
+            "LOG_LEVEL = debug, secret_access_key = hunter2, api_token:  'hunter2'",
         ] {
             let shown = hide_text(text);
             assert!(!shown.contains("hunter2"), "{shown}");
@@ -589,6 +609,8 @@ data:
             "one-line.xml": "<a><secret_access_key>hunter2</secret_access_key></a>",
             "users.ini": "[default]\nkey = hunter3\n",
             "run.sh": "#!/bin/sh -c 'mysql -phunter4'",
+            "one-line.conf": "requirepass hunter7",
+            "certificates": ["-----BEGIN PRIVATE KEY-----\nhunter8\n-----END PRIVATE KEY-----"],
             "startup-script": "curl -u admin:hunter5 https://example.com",
             "metadata": {"user-data": "REDIS_PW=hunter6 ./run"},
             "note": "一行の説明",
@@ -640,6 +662,13 @@ data:
             "30s",
             "--host",
             "$(POD_IP)",
+            "hunter9",
+            "--verbose",
+            "hunter13",
+            "--token hunter10",
+            "--token hunter11=x",
+            "--",
+            "hunter12",
         ]);
         hide_in(&mut args);
         let shown = args.to_string();
