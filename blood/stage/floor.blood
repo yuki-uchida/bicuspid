@@ -27,7 +27,7 @@ pub enum Grain {
 pub fn Grain.of(fit: u64) -> Grain { if fit < 4 { .Pods } else if fit == 4 { .Nodes } else { .Bare } }
 
 /// Of a node, above its Pods.
-fn Grain.head(g: Grain) -> f32 { if g is .Bare { 6.0 } else { HEAD } }
+pub fn Grain.head(g: Grain) -> f32 { if g is .Bare { 6.0 } else { HEAD } }
 
 /// What stands in one zone: nodes, and Pods whose node is not known.
 pub struct Zone {

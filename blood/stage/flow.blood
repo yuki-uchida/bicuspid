@@ -9,6 +9,7 @@ pub struct Rect { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f
 pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
 pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
 pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+pub fn Rect.middle(r: Rect) -> bicuspid.ink.Pt { bicuspid.ink.pt(r.x + r.w / 2.0, r.y + r.h / 2.0) }
 pub fn Rect.inset(r: Rect, by: f32) -> Rect { Rect.new(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by) }
 
 pub struct Box { pub key: bicuspid.scene.Key, pub at: Rect }
