@@ -1,0 +1,40 @@
+{{- range $color, $web := .Values.web }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-web-{{ $color }}
+spec:
+  replicas: {{ $web.replicas }}
+  selector: {matchLabels: {app.kubernetes.io/name: web, color: {{ $color }}}}
+  template: {{- include "podinfo" (dict "name" "web" "color" $color "version" $web.version "env" (dict "PODINFO_BACKEND_URL" "http://shop-api:9898/echo")) | nindent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop-web
+spec:
+  selector: {app.kubernetes.io/name: web, color: {{ .Values.active }}}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop
+spec:
+  rules:
+    - host: {{ .Values.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: shop-web, port: {name: http}}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: shop-web
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: web}}

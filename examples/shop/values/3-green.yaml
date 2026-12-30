@@ -1,0 +1,4 @@
+# 新しい版の web を green で起動する。入口はまだ blue につながる。
+api: {version: 7.1.0, replicas: 3}
+web:
+  green: {version: 7.1.0, replicas: 3}

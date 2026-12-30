@@ -1,0 +1,10 @@
+host: shop.example.com
+
+# 入口の Service がつながる側。もう一方は、切り替える前に起動して確かめる。
+active: blue
+web:
+  blue: {version: 7.0.0, replicas: 3}
+  green: {version: 7.0.0, replicas: 0}
+
+api: {version: 7.0.0, replicas: 3}
+worker: {version: 7.0.0, replicas: 1}

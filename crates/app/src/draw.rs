@@ -53,7 +53,7 @@ impl Tints {
 /// What the team has chosen to count, in words.
 pub fn told(measure: &str, count: Option<u64>) -> String {
     match count {
-        Some(count) => format!("{measure} {count}"),
+        Some(count) => format!("{count} {measure}"),
         None => format!("{measure}は不明"),
     }
 }

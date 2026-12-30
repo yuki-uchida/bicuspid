@@ -50,14 +50,17 @@ fn sides(scene: &Scene) -> (Vec<&Group>, Vec<&Group>) {
 }
 
 /// Next to the lanes an entry is about: between them, so that no band of
-/// clients crosses it.
+/// clients crosses it. The only one is about them all, and does not move when
+/// it turns from one to another.
 fn beside(scene: &Scene, entry: &Entry, frame: &Frame) -> f32 {
+    let is_only = scene.map.entries.len() == 1;
+    let all = lanes(scene).filter(|_| is_only).map(|group| &group.id);
     let turned = scene
         .turns
         .iter()
         .filter(|(from, _)| *from == entry.id)
         .map(|(_, id)| id);
-    let ids: BTreeSet<&ObjectId> = entry.targets.iter().chain(turned).collect();
+    let ids: BTreeSet<&ObjectId> = entry.targets.iter().chain(turned).chain(all).collect();
     let mut lanes: Vec<Rect> = ids
         .into_iter()
         .filter_map(|id| frame.boxes.get(&Key::Group(id.clone())).copied())

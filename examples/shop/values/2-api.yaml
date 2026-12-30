@@ -1,0 +1,2 @@
+# api を新しい版にする。1 台ずつ入れ替わる。
+api: {version: 7.1.0, replicas: 3}

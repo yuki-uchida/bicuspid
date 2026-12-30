@@ -1,0 +1,6 @@
+# 入口を green に切り替え、blue を止める。
+active: green
+api: {version: 7.1.0, replicas: 3}
+web:
+  blue: {version: 7.0.0, replicas: 0}
+  green: {version: 7.1.0, replicas: 3}

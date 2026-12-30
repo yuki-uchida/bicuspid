@@ -336,6 +336,8 @@ impl Service {
                 .into_iter()
                 .flatten()
                 .filter_map(|port| port["port"].as_u64())
+                .collect::<BTreeSet<_>>() // QUIC and TCP on 443 are one door
+                .into_iter()
                 .collect(),
             targets: workloads
                 .values()

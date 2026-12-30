@@ -1,0 +1,16 @@
+schema = 1
+
+[[environment]]
+name = "shop"
+label = "見本の店"
+context = "kind-cutover-shop"
+namespace = "shop"
+release = "shop"
+chart = "chart"
+values = ["values/2-api.yaml"]
+
+[environment.load]
+source = "prometheus"
+name = "リクエスト/秒"
+service = "monitoring/prometheus:9090"
+query = 'round(sum by (pod) (rate(http_request_duration_seconds_count{namespace="shop",path="echo"}[20s])))'
