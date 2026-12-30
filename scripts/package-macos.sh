@@ -41,12 +41,9 @@ codesign --verify --deep --strict "$app"
 mkdir dist/image
 cp -R "$app" dist/image/
 ln -s /Applications dist/image/Applications
-# It fails now and then for no lasting reason, and works a moment later.
-for attempt in 1 2 3; do
-  if hdiutil create -ov -volname Cutover -srcfolder dist/image -format UDZO "$image"; then break; fi
-  [ "$attempt" != 3 ] || exit 1
-  sleep 5
-done
+# Left to itself, hdiutil now and then makes the image too small for its files.
+size=$(($(du -Asm dist/image | cut -f1) + 50))
+hdiutil create -volname Cutover -srcfolder dist/image -size "${size}m" -format UDZO "$image"
 rm -rf dist/image
 if [ "$identity" != - ]; then codesign --sign "$identity" --timestamp "$image"; fi
 if [ -n "${NOTARY_PROFILE:-}" ]; then
