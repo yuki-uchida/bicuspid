@@ -712,10 +712,16 @@ async fn the_chosen_picture_stays(cx: &mut TestAppContext) {
             let is_drawn = shows(window, "stage", cx);
             assert_eq!(is_drawn, look != Look::List, "{page:?} {look:?}");
             // Whatever is drawn tells more when somebody clicks on it.
-            if is_drawn && page != Page::Now {
+            // A relay lies on its group or its node, which is not meant.
+            if is_drawn {
                 click(window, r#"Relay("moqt-relay-0")"#, cx);
-                assert!(shows(window, "panel", cx), "{page:?} {look:?}");
-                click(window, "close-panel", cx);
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    let panel = window.find("panel");
+                    assert_eq!(panel.label(), Some("moqt-relay-0"), "{page:?} {look:?}");
+                    window.click("close-panel", cx);
+                })
+                .unwrap();
                 assert!(!shows(window, "panel", cx));
             }
         }

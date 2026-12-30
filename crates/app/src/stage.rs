@@ -880,18 +880,21 @@ impl Render for Stage {
                 let age = bubble.since.elapsed().as_secs_f32();
                 let alpha = (age * 4.).min(1.).min((BUBBLE.as_secs_f32() - age) * 2.);
                 let color = event_color(bubble.kind, cx);
-                // As wide as its thing, so that neighbours do not collide.
-                let wide = if matches!(bubble.key, Key::Relay(_)) {
-                    rect.w + 6.
+                // Under a relay, because its group's name is above, and as wide,
+                // so that neighbours do not collide. Above anything else.
+                let is_relay = matches!(bubble.key, Key::Relay(_));
+                let (wide, top) = if is_relay {
+                    let top = (rect.bottom() + 3.).min(shot.height - 60.);
+                    (rect.w + 6., top)
                 } else {
-                    rect.w.max(230.)
+                    (rect.w.max(230.), (rect.y - 3.).max(24.) - 60.)
                 };
                 let left = (rect.middle().0 - wide / 2.).max(2.);
-                let foot = (rect.y - 3.).max(24.);
                 Some(
-                    at(Rect::new(left, foot - 60., wide, 60.))
+                    at(Rect::new(left, top, wide, 60.))
                         .flex()
-                        .items_end()
+                        .when(!is_relay, |spot| spot.items_end())
+                        .when(is_relay, |spot| spot.items_start())
                         .justify_center()
                         .opacity(alpha.max(0.))
                         .child(
@@ -965,6 +968,8 @@ impl Stage {
         at(rect)
             .id(ElementId::Name(format!("{key:?}").into()))
             .rounded_lg()
+            // A relay lies on its group, and only what is on top is meant.
+            .block_mouse_except_scroll()
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(|hit| hit.border_2().border_color(color))
@@ -1180,6 +1185,8 @@ impl Stage {
         Some(
             v_flex()
                 .id("panel")
+                .role(gpui_kit::Role::Group)
+                .aria_label(title.clone())
                 .absolute()
                 .top_2()
                 .bottom_2()
