@@ -23,7 +23,7 @@ use cutover_core::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _, button::*, h_flex,
-    v_flex,
+    tooltip::Tooltip, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -992,22 +992,32 @@ impl Render for Stage {
 }
 
 impl Stage {
-    fn hit(&self, key: &Key, rect: Rect, shot: &Shot, cx: &mut Context<Self>) -> AnyElement {
+    /// All that the picture says about a thing with colours, marks and numbers.
+    fn label(&self, key: &Key, shot: &Shot) -> SharedString {
         let (title, text) = self.about(key, shot);
-        let selected = self.selected.as_ref() == Some(key);
-        let color = cx.theme().ring;
-        let chosen = key.clone();
-        // All that the picture says with colours, marks and numbers.
         let marks = shot.scene.marks.get(key).into_iter().flatten();
         let findings = self.pins.get(key).map_or(0, Vec::len);
-        let label: SharedString = [title, text]
+        [title, text]
             .into_iter()
             .chain(marks.map(|(mark, _)| mark.label().to_owned()))
             .chain((findings > 0).then(|| format!("注意 {findings} 件")))
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
-            .into();
+            .into()
+    }
+
+    fn hit(&self, key: &Key, rect: Rect, shot: &Shot, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.selected.as_ref() == Some(key);
+        let color = cx.theme().ring;
+        let (chosen, under) = (key.clone(), key.clone());
+        let stage = cx.weak_entity();
+        // The picture goes on under a mouse that rests, and so do the words.
+        let now = move |cx: &App| {
+            let stage = stage.upgrade()?;
+            let stage = stage.read(cx);
+            Some(stage.label(&under, &stage.shot(cx)))
+        };
         at(rect)
             .id(ElementId::Name(format!("{key:?}").into()))
             .rounded_lg()
@@ -1017,11 +1027,12 @@ impl Stage {
             .tab_index(0)
             .focus_visible(|hit| hit.border_2().border_color(color))
             .role(gpui_kit::Role::Button)
-            .aria_label(label.clone())
+            .aria_label(self.label(key, shot))
             .when(selected, |hit| hit.border_2().border_color(color))
             .hover(|hit| hit.border_1().border_color(color))
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+                let now = now.clone();
+                Tooltip::element(move |_, cx| div().children(now(cx))).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, _, cx| this.select(Some(chosen.clone()), cx)))
             .test_support()
