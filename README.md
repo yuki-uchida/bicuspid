@@ -1,30 +1,32 @@
 # Bicuspid
 
-日本語 | [English](README.en.md)
+[日本語](README.ja.md)
 
-Bicuspid（二尖弁）は、デプロイを理解しながら進めるためのデスクトップアプリです。「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の図で見せます。Kubernetes に Helm で入れたリリースと、Terraform で作った Google Cloud の構成を扱います。
+Bicuspid is a desktop app that helps you understand a deploy while you carry it out. One picture shows what runs now, what a change will do, and what happens while you apply it. Bicuspid covers Kubernetes releases that you install with Helm, and Google Cloud resources that you build with Terraform.
 
-![変更の確認](docs/images/change.png)
+The app and the documents under `docs/` are in Japanese.
 
-Bicuspid はクラスタにも Google Cloud にも書き込みません。変更は、Bicuspid が最後に渡すコマンドを、あなたが自分の端末で実行して適用します。
+![The change screen: the traffic of a release moves from blue to green](docs/images/change.png)
 
-- **現状**: 外からの接続がどこに入り、どの Pod が受け、何を呼び出しているかを見ます。GKE、Cloud SQL、Compute Engine、BigQuery、Cloud Run は、Terraform の state から VPC とサブネットの入れ子の図にします。
-- **変更**: 「いま」から「落ち着いた後」までを 4 つの場面で順に見ます。変わる所だけに色が付きます。止めるべき理由があれば、図の中の場所と、根拠、直し方を示します。
-- **ライブ**: 適用している間、Pod が入れ替わり、接続が移る様子を見守り、そのまま記録に残します。
+Bicuspid never writes to your cluster or to Google Cloud. At the end of a review it gives you a command, and you run that command in your own terminal.
 
-次の動画は、見本の店を blue から green へ切り替える記録です。3 つの画面を順に見ます（43 秒、音なし）。
+- **現状 (Now)** shows where connections enter, which Pods receive them, and what those Pods call. From the Terraform state, it draws GKE, Cloud SQL, Compute Engine, BigQuery, and Cloud Run inside their VPCs and subnets.
+- **変更 (Change)** takes you from "now" to "settled" in four scenes. Only the parts that change have color. If there is a reason to stop, the picture marks the place, and the app explains the evidence and the fix.
+- **ライブ (Live)** follows the Pods and the connections while you apply the change, and saves what it sees as a recording.
+
+The video below replays a recording of a sample shop that switches from blue to green. It visits the three screens in order (43 seconds, no sound).
 
 https://github.com/user-attachments/assets/3414ed7e-7d4f-4e62-8b22-3497b0d75538
 
-ふだんの大きさのリリースなら、図は 1 つの画面に収まります。上に接続の流れ、下に Pod が動いているゾーンとノードを描きます。記号の意味は [図の見かた](docs/pictures.md) にあります。
+A release of ordinary size fits on one screen. The flow of connections is at the top. The zones and nodes that run the Pods are at the bottom. [How to read the picture](docs/pictures.md) explains every symbol.
 
-## 入れる
+## Install
 
-macOS 13 以降で動きます。`kubectl` と `helm` が必要です。Terraform の変更も見る場合は `terraform` も必要です。
+Bicuspid runs on macOS 13 or later. It needs `kubectl` and `helm`. To review Terraform changes, it also needs `terraform`.
 
-署名した配布物は、まだありません。手元で作ります。[Rust](https://rustup.rs/)、Xcode のコマンドラインツール（`xcode-select --install`）、Python 3 が必要です。
+There is no signed download yet, so you build the app yourself. You need [Rust](https://rustup.rs/), the Xcode command line tools (`xcode-select --install`), and Python 3.
 
-1. ソースからアプリを作ります。
+1. Build the app from source.
 
 	```sh
 	git clone https://github.com/yuki-uchida/bicuspid.git
@@ -32,65 +34,67 @@ macOS 13 以降で動きます。`kubectl` と `helm` が必要です。Terrafor
 	scripts/package-macos.sh
 	```
 
-2. `dist` にできた `Bicuspid-<version>.dmg` を開き、**Bicuspid** を **Applications** に入れます。
-3. 端末でも使う場合は、コマンドにリンクを張ります。
+2. Open `Bicuspid-<version>.dmg` in `dist`, and move **Bicuspid** to **Applications**.
+3. To use the command in a terminal, link to it.
 
 	```sh
 	sudo ln -s /Applications/Bicuspid.app/Contents/MacOS/bicuspid /usr/local/bin/bicuspid
 	```
 
-Linux では、コマンドの `bicuspid` だけを使えます。Rust 1.100 以降が必要です。古いときは、先に `rustup update stable` を実行します。
+On Linux, only the `bicuspid` command is available. It needs Rust 1.100 or later. If your Rust is older, run `rustup update stable` first.
 
 ```sh
 cargo install --locked --git https://github.com/yuki-uchida/bicuspid bicuspid-cli
 ```
 
-動作は、手元の Kubernetes（kind）でだけ確かめています。GKE の本番で使う前に、[検証用のクラスタで 1 回通して](docs/setup.md#6-本番の前に検証用のクラスタで-1-回通す)ください。
+Bicuspid has been tested only on a local Kubernetes cluster (kind). Before you use it on a production GKE cluster, [go through one deploy on a test cluster](docs/setup.md#6-本番の前に検証用のクラスタで-1-回通す).
 
-## 次に読むもの
+## Read next
 
-| したいこと | 文書 |
+These documents are in Japanese.
+
+| Goal | Document |
 | --- | --- |
-| クラスタなしで画面に慣れる | [記録で練習する](docs/tutorial.md) |
-| 手元の Kubernetes で、見本のアプリを本当に更新してみる | [見本のアプリ](examples/shop/README.md) |
-| チームで使えるようにする | [チームに導入する](docs/setup.md) |
-| 図の記号の意味を知る | [図の見かた](docs/pictures.md) |
-| リリースの変更を確かめて適用する | [変更を確かめて適用する](docs/deploy.md) |
-| Terraform の変更を適用する | [Terraform の変更を適用する](docs/terraform.md) |
-| 設定項目、終了コード、言葉の意味を調べる | [リファレンス](docs/reference.md) |
-| 何を読み、何を残すのかを知る | [安全のしくみ](docs/safety.md) |
+| Try the screens without a cluster | [Practice with a recording](docs/tutorial.md) |
+| Update a sample app on a local Kubernetes cluster | [Sample app](examples/shop/README.md) |
+| Set Bicuspid up for your team | [Setup](docs/setup.md) |
+| Learn what the symbols in the picture mean | [How to read the picture](docs/pictures.md) |
+| Review and apply a change to a release | [Review and apply a change](docs/deploy.md) |
+| Apply a Terraform change | [Apply a Terraform change](docs/terraform.md) |
+| Look up settings, exit codes, and terms | [Reference](docs/reference.md) |
+| See what Bicuspid reads and what it keeps | [Safety](docs/safety.md) |
 
-## 開発する
+## Develop
 
-Rust のバージョンは `rust-toolchain.toml` が決めます。
+`rust-toolchain.toml` sets the Rust version.
 
 ```sh
-scripts/check.sh                          # 変更を送る前に通すもの。CI も同じものを動かす
-cargo run -p bicuspid-app                  # アプリ
-cargo run -p bicuspid-cli -- --help        # コマンド
-scripts/package-macos.sh                  # dist/ に dmg を作る
+scripts/check.sh                          # run this before you send a change; CI runs the same script
+cargo run -p bicuspid-app                 # the app
+cargo run -p bicuspid-cli -- --help       # the command
+scripts/package-macos.sh                  # builds a dmg in dist/
 ```
 
-| 場所 | 中身 |
+| Path | Contents |
 | --- | --- |
-| `crates/core` | 読み取り、判定、図に描く内容（`scene.rs`、`tf/estate.rs`）、記録。画面を持たない |
-| `crates/cli` | `bicuspid` コマンド |
-| `crates/app` | デスクトップアプリ。図の描き方は `stage/` にあり、流れは `flow.rs`、ゾーンとノードは `floor.rs` |
-| `crates/core/tests/recordings` | 本物のクラスタでの適用を、`bicuspid watch --save` で記録したもの |
-| `crates/core/tests/rendered` | 公開されている大きめのチャート（[moq-wasm](https://github.com/nttcom/moq-wasm)、MIT、同じ場所の `LICENSE`）を、いろいろな values で展開した結果（`scripts/render-scenarios.sh`） |
-| `crates/core/tests/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
-| `crates/core/tests/terraform` | 本物の Terraform の plan と state（`scripts/terraform-fixtures.sh`） |
+| `crates/core` | Reading, rules, the content of the picture (`scene.rs`, `tf/estate.rs`), and recordings. It has no user interface |
+| `crates/cli` | The `bicuspid` command |
+| `crates/app` | The desktop app. `stage/` draws the picture: `flow.rs` draws the flow, and `floor.rs` draws the zones and nodes |
+| `crates/core/tests/recordings` | Deploys on a real cluster, recorded with `bicuspid watch --save` |
+| `crates/core/tests/rendered` | A large public chart ([moq-wasm](https://github.com/nttcom/moq-wasm), MIT, see `LICENSE` in the same folder), rendered with different values by `scripts/render-scenarios.sh` |
+| `crates/core/tests/cluster` | Responses of a real cluster (`scripts/capture-cluster.sh`) |
+| `crates/core/tests/terraform` | Plans and states from the real Terraform (`scripts/terraform-fixtures.sh`) |
 
-判定を足すときは、次のファイルに関数を 1 つ足し、先頭の表に登録します。`scripts/planted-failures.sh` は判定を 1 つずつ外し、テストが必ず落ちることを確かめます。
+To add a rule, add one function to one of these files and register it in the table at the top of the file. `scripts/planted-failures.sh` removes the rules one at a time and checks that a test fails each time.
 
-| ファイル | 判定するもの |
+| File | What its rules cover |
 | --- | --- |
-| `crates/core/src/assess/rules.rs` | どの Helm リリースにも当てはまること |
-| `crates/core/src/assess/moq_wasm.rs` | 特定のアプリだけに当てはまること。いまは moq-wasm だけで、そのラベルがあるリリースでだけ動く |
-| `crates/core/src/tf/judge.rs` | Terraform の変更 |
+| `crates/core/src/assess/rules.rs` | Any Helm release |
+| `crates/core/src/assess/moq_wasm.rs` | One specific app. At present that is moq-wasm, and the rules run only for releases that carry its label |
+| `crates/core/src/tf/judge.rs` | Terraform changes |
 
-## ライセンス
+## License
 
-[MIT](LICENSE-MIT) か [Apache-2.0](LICENSE-APACHE) の、どちらかを選んで使えます。アイコンは [Lucide](https://lucide.dev)（ISC と MIT）です。アプリに入っている部品のライセンスは、`Bicuspid.app/Contents/Resources/THIRD-PARTY-LICENSES.txt` にまとめています。
+Bicuspid is available under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. The icons on the screens come from [Lucide](https://lucide.dev) (ISC and MIT). `Bicuspid.app/Contents/Resources/THIRD-PARTY-LICENSES.txt` lists the licenses of everything that is built into the app.
 
-特に断りなく送られた変更は、同じ 2 つのライセンスで受け取ります。
+Unless you state otherwise, any change you send is accepted under the same two licenses.
