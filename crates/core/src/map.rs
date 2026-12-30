@@ -375,7 +375,12 @@ impl Map {
                     fate.pod.clone(),
                     id,
                     left.unwrap_or(State::Planned(fate.fate)),
-                    workload.version(),
+                    match pod {
+                        Some(pod) => version(&pod.image),
+                        // Nobody saw it, but it is there before the change.
+                        None if fate.fate != Fate::Starts => old.unwrap_or(workload).version(),
+                        None => workload.version(),
+                    },
                 )
             })
         };

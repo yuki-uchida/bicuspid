@@ -69,6 +69,18 @@ fn a_rolling_update_of_something_inside() {
         beats[2].text,
         "いま接続を受けている Pod には触れません。shop-api は、順に新しい Pod へ入れ替わっていきます。"
     );
+    // The old Pods keep their version until they are gone.
+    let versions = |at: usize| {
+        let api = beats[at].scene.map.group(&deployment("shop-api")).unwrap();
+        let pods: Vec<&str> = api.pods.iter().map(|pod| pod.tag.as_str()).collect();
+        (api.tag.as_str(), pods.join(" "))
+    };
+    assert_eq!(
+        versions(1),
+        ("7.0.0 → 7.1.0", "7.0.0 7.0.0 7.0.0".to_owned())
+    );
+    assert_eq!(versions(2), ("7.1.0", "7.0.0 7.0.0 7.0.0 7.1.0".to_owned()));
+    assert_eq!(versions(3), ("7.1.0", "7.1.0 7.1.0 7.1.0".to_owned()));
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::{
     map::{Group, Map, Place, Replica, Role, State, entries, places},
     object::{ManifestSet, ObjectId},
     phase::list,
-    topology::{Rollout, Topology, host_of, leads},
+    topology::{Rollout, Topology, Workload, host_of, leads},
 };
 
 /// One thing in the picture.
@@ -320,7 +320,7 @@ fn place(id: &ObjectId, objects: &ManifestSet, topology: &Topology) -> Vec<Key> 
     let Some(value) = objects.get(&id.kind, &id.name) else {
         return Vec::new();
     };
-    let groups = |matches: &dyn Fn(&crate::topology::Workload) -> bool| -> Vec<Key> {
+    let groups = |matches: &dyn Fn(&Workload) -> bool| -> Vec<Key> {
         topology
             .workloads
             .values()
@@ -415,7 +415,7 @@ fn marks(
 /// The change as a story: now, what it touches, right after it is applied, and
 /// once it has settled. The last two are what Cutover expects, not what it saw.
 pub fn story(review: &Snapshot) -> Vec<Beat> {
-    let overlay = Scene::planned(review);
+    let mut overlay = Scene::planned(review);
     let mut beats = Vec::new();
     if let Fetched::Known(live) = &review.live {
         let now = Scene::now(live);
@@ -437,6 +437,13 @@ pub fn story(review: &Snapshot) -> Vec<Beat> {
     }
     let changed = !overlay.marks.is_empty() || !overlay.elsewhere.is_empty();
     let after = changed.then(|| after(review, &overlay));
+    let before = Topology::new(&review.before, review.live.known());
+    for group in &mut overlay.map.groups {
+        let old = before.workloads.get(&group.id).map(Workload::version);
+        if let Some(old) = old.filter(|old| *old != group.tag) {
+            group.tag = format!("{old} → {}", group.tag);
+        }
+    }
     beats.push(Beat {
         when: When::Difference,
         text: if changed {
