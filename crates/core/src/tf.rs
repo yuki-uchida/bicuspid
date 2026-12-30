@@ -235,9 +235,9 @@ fn changes(list: &Value, arguments: &BTreeMap<String, BTreeSet<String>>) -> Resu
             ["create", "delete"] => PlannedAction::CreateThenDelete,
             ["forget"] => PlannedAction::Forget,
             // Guessing here would show a change as something it is not.
-            other => bail!(
-                "{address} の操作 {other:?} を Cutover は知りません。新しい Cutover が必要です"
-            ),
+            other => {
+                bail!("{address} の操作 {other:?} を Shiome は知りません。新しい Shiome が必要です")
+            }
         };
         out.push(Change {
             address: address.to_owned(),
@@ -657,7 +657,7 @@ impl Snapshot {
             serde_json::from_str(text).context("Terraform の確認として読めません")?;
         ensure!(
             snapshot.schema == SNAPSHOT_SCHEMA,
-            "この確認は別のバージョンの Cutover で作られています"
+            "この確認は別のバージョンの Shiome で作られています"
         );
         Ok(snapshot)
     }

@@ -4,14 +4,15 @@ default-members = ["crates/core", "crates/cli"]
 resolver = "3"
 
 [workspace.package]
-version = "1.1.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/yuki-uchida/shiome"
 publish = false
 
 [workspace.dependencies]
-cutover-core = { path = "crates/core" }
+shiome-core = { path = "crates/core" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

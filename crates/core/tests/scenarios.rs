@@ -5,7 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cutover_core::{
+use serde_json::json;
+use shiome_core::{
     assess::{Assessment, Fate, Input, Level, Verdict, assess},
     live::{Count, Endpoint, Fetched, LiveState, Load, Node, Pod, Release, Resources},
     map::{Role, State},
@@ -15,7 +16,6 @@ use cutover_core::{
     scene::{Beat, Key, Mark, Scene, When, story},
     topology::Topology,
 };
-use serde_json::json;
 
 fn manifests(name: &str) -> ManifestSet {
     let path = format!("{}/tests/rendered/{name}.yaml", env!("CARGO_MANIFEST_DIR"));

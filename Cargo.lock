@@ -1448,51 +1448,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cutover-app"
-version = "1.1.0"
-dependencies = [
- "anyhow",
- "cutover-core",
- "gpui-kit",
- "jiff 1.1.1",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "cutover-cli"
-version = "1.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "cutover-core",
- "jiff 1.1.1",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "cutover-core"
-version = "1.1.0"
-dependencies = [
- "anyhow",
- "getrandom 0.4.4",
- "jiff 1.1.1",
- "regex-lite",
- "rustix",
- "rustls",
- "rustls-platform-verifier",
- "serde",
- "serde-saphyr 3.2.0",
- "serde_json",
- "sha2",
- "tempfile",
- "toml 1.2.3+spec-1.1.0",
- "zip",
-]
-
-[[package]]
 name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6795,6 +6750,51 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
  "dirs 6.0.0",
+]
+
+[[package]]
+name = "shiome-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-kit",
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+ "shiome-core",
+ "tempfile",
+]
+
+[[package]]
+name = "shiome-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff 1.1.1",
+ "serde_json",
+ "shiome-core",
+ "tempfile",
+]
+
+[[package]]
+name = "shiome-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.4",
+ "jiff 1.1.1",
+ "regex-lite",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde-saphyr 3.2.0",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+ "zip",
 ]
 
 [[package]]

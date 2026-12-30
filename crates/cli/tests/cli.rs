@@ -1,4 +1,4 @@
-//! `cutover` as a terminal or a CI job runs it, against programs that answer
+//! `shiome` as a terminal or a CI job runs it, against programs that answer
 //! what a real cluster answered after step 1 of an update.
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
@@ -31,7 +31,7 @@ impl Team {
 
     fn configure(&self, more: &str) {
         std::fs::write(
-            self.path("cutover.toml"),
+            self.path("shiome.toml"),
             format!(
                 "schema = 1\n[[environment]]\nname = \"production\"\nlabel = \"東京本番\"\n\
                  production = true\ncontext = \"gke\"\nnamespace = \"moqt\"\nrelease = \"moqt\"\n\
@@ -47,7 +47,7 @@ impl Team {
     }
 
     fn run_with(&self, programs: &Path, arguments: &[&str]) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_cutover"))
+        let output = Command::new(env!("CARGO_BIN_EXE_shiome"))
             .args(arguments)
             .current_dir(self.folder.path())
             .env(
@@ -56,7 +56,7 @@ impl Team {
             )
             .env("HOME", self.folder.path())
             .env("SHELL", "/bin/sh")
-            .env_remove("CUTOVER_CONFIG")
+            .env_remove("SHIOME_CONFIG")
             .output()
             .unwrap();
         for secret in SECRETS {

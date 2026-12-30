@@ -171,7 +171,7 @@ pub fn markdown(review: &Review, record: Option<&Record>) -> String {
     if let Some(record) = record {
         let _ = writeln!(
             out,
-            "\n### 確認の記録\n\n- 確認した人: {}\n- 確認した日時: {}\n- Cutover: {VERSION}",
+            "\n### 確認の記録\n\n- 確認した人: {}\n- 確認した日時: {}\n- Shiome: {VERSION}",
             cell(&record.reviewer),
             time(record.reviewed_at)
         );
@@ -285,7 +285,7 @@ pub fn html(review: &Review, record: Option<&Record>) -> String {
     if let Some(record) = record {
         let _ = write!(
             body,
-            "<h2>確認の記録</h2><dl><dt>確認した人</dt><dd>{}</dd><dt>確認した日時</dt><dd>{}</dd><dt>Cutover</dt><dd>{VERSION}</dd></dl><ul>",
+            "<h2>確認の記録</h2><dl><dt>確認した人</dt><dd>{}</dd><dt>確認した日時</dt><dd>{}</dd><dt>Shiome</dt><dd>{VERSION}</dd></dl><ul>",
             escape(&record.reviewer),
             time(record.reviewed_at)
         );

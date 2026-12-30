@@ -26,7 +26,7 @@ pub struct Recording {
     pub states: Vec<LiveState>,
     /// The time before a state, by its index, in which nobody looked.
     pub gaps: BTreeMap<usize, Gap>,
-    /// Why it ends. `None` when Cutover stopped in the middle, or when a line
+    /// Why it ends. `None` when Shiome stopped in the middle, or when a line
     /// cannot be read, and what follows it neither.
     pub ended: Option<String>,
 }
@@ -46,7 +46,7 @@ impl Recording {
         let mut lines = text.lines();
         let review = lines.next().context("記録が空です")?;
         let mut recording = Self {
-            review: serde_json::from_str(review).context("Cutover の記録として読めません")?,
+            review: serde_json::from_str(review).context("Shiome の記録として読めません")?,
             states: Vec::new(),
             gaps: BTreeMap::new(),
             ended: None,
@@ -148,13 +148,13 @@ impl Recorder {
         Ok(recorder)
     }
 
-    /// Goes on with the recording of a watch that Cutover did not end.
+    /// Goes on with the recording of a watch that Shiome did not end.
     pub fn resume(folder: &Path) -> Result<(Self, Recording)> {
         let (recorder, text) = Self::reopen(folder)?;
         Ok((recorder, Recording::parse(&text)?))
     }
 
-    /// Ends the recording of a watch that Cutover did not end.
+    /// Ends the recording of a watch that Shiome did not end.
     pub fn close(folder: &Path, reason: &str) -> Result<()> {
         Self::reopen(folder)?.0.finish(reason)
     }
@@ -185,7 +185,7 @@ impl Recorder {
     fn on(file: File) -> Result<Self> {
         // A disk that knows no locks has to do without.
         if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
-            bail!("別の Cutover が、この記録に書いています");
+            bail!("別の Shiome が、この記録に書いています");
         }
         Ok(Self {
             file,
@@ -199,7 +199,7 @@ impl Recorder {
         self.line(&Mark::Gap(gap.clone()))
     }
 
-    /// Without this, the recording says that Cutover stopped in the middle.
+    /// Without this, the recording says that Shiome stopped in the middle.
     pub fn finish(mut self, reason: &str) -> Result<()> {
         self.write_skipped()?;
         self.line(&Mark::Ended(reason.to_owned()))

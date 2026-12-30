@@ -2,11 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cutover_core::{
-    review::Tool,
-    tf::progress::{Outcome, Progress},
-    watch::{Event, EventKind, Sample, Step, StepState, Watch},
-};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, alert::Alert, button::*,
     chart::AreaChart, h_flex, slider::Slider, tooltip::Tooltip, v_flex,
@@ -14,6 +9,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
+use shiome_core::{
+    review::Tool,
+    tf::progress::{Outcome, Progress},
+    watch::{Event, EventKind, Sample, Step, StepState, Watch},
+};
 
 use crate::{
     app::Workspace,
@@ -73,7 +73,7 @@ impl Workspace {
                 .child(
                     muted(
                         match &follow.tape {
-                            Tape::Running(_) => "動きを記録しています。ほかの画面に移っても続きます。Cutover を終了すると止まり、次に開いたときに続きから見守れます。".to_owned(),
+                            Tape::Running(_) => "動きを記録しています。ほかの画面に移っても続きます。Shiome を終了すると止まり、次に開いたときに続きから見守れます。".to_owned(),
                             Tape::Broken(reason) => format!("記録は途中で止まりました。画面の表示は続きます。{reason}"),
                         },
                         cx,
@@ -254,7 +254,7 @@ fn ends(playback: &Playback, cx: &App) -> Option<AnyElement> {
         return Some(
             Alert::warning(
                 "cut-short",
-                "記録している途中で Cutover が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。cutover watch を Ctrl+C で止めたときも、こうなります。",
+                "記録している途中で Shiome が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。shiome watch を Ctrl+C で止めたときも、こうなります。",
             )
             .title("この記録は、終わりが欠けています")
             .into_any_element(),
@@ -476,14 +476,14 @@ fn pipeline(steps: &[Step], cx: &App) -> Div {
         }))
 }
 
-/// Cutover was closed while it followed a change.
+/// Shiome was closed while it followed a change.
 pub fn unfinished(id: u64, cx: &mut Context<Workspace>) -> Div {
     v_flex()
         .gap_2()
         .child(
             Alert::warning(
                 "unfinished",
-                "Cutover を終了した後の動きは、記録にありません。続きから見守ると、いまの状態と比べて、変更がどこまで進んだかを見られます。",
+                "Shiome を終了した後の動きは、記録にありません。続きから見守ると、いまの状態と比べて、変更がどこまで進んだかを見られます。",
             )
             .title("前の変更の見守りが、途中で終わっています"),
         )

@@ -7,7 +7,8 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use cutover_core::{
+use jiff::Timestamp;
+use shiome_core::{
     collect::{self, Change},
     config::Environment,
     doctor::Check,
@@ -24,7 +25,6 @@ use cutover_core::{
     },
     watch::{Gap, Watch},
 };
-use jiff::Timestamp;
 
 use crate::{draw::Tints, settings};
 
@@ -130,7 +130,7 @@ pub struct Space {
     pub follow: Option<Follow>,
     /// The change `watch` is about, whatever is reviewed next.
     pub watched: Option<Watched>,
-    /// The folder of a change whose watch ended with Cutover.
+    /// The folder of a change whose watch ended with Shiome.
     pub unfinished: Option<PathBuf>,
     /// Terraform logs from before that are about something else.
     opened_at: Timestamp,
@@ -340,7 +340,7 @@ impl Space {
             Ok(recording) => recording,
             Err(_) => {
                 let snapshot = tf::Snapshot::parse(text)
-                    .context("Cutover の記録でも確認ファイルでもありません")?;
+                    .context("Shiome の記録でも確認ファイルでもありません")?;
                 let states = snapshot.live.known().cloned().into_iter().collect();
                 let mut space = Self::replay(
                     id,
@@ -548,7 +548,7 @@ impl Space {
         }
     }
 
-    /// Goes on with the watch that ended with Cutover.
+    /// Goes on with the watch that ended with Shiome.
     pub fn resume(&mut self, resumed: Resumed) {
         let Resumed {
             follow,
@@ -564,7 +564,7 @@ impl Space {
     }
 
     /// What Terraform reports. The log of an apply from before the change, or
-    /// from before Cutover was opened, says nothing about now.
+    /// from before Shiome was opened, says nothing about now.
     pub fn progress(&self) -> Option<&Progress> {
         let since = self
             .follow
@@ -651,15 +651,17 @@ impl Space {
         }
         // Before `approve` compares them with what was reviewed.
         let sums = collect::checksums(&reviewed.review.inputs);
-        let mut record =
-            match cutover_core::record::approve(&reviewed.review, &reviewed.acknowledged, reviewer)
-            {
-                Ok(record) => record,
-                Err(reason) => {
-                    reviewed.refused = Some(reason);
-                    return;
-                }
-            };
+        let mut record = match shiome_core::record::approve(
+            &reviewed.review,
+            &reviewed.acknowledged,
+            reviewer,
+        ) {
+            Ok(record) => record,
+            Err(reason) => {
+                reviewed.refused = Some(reason);
+                return;
+            }
+        };
         let folder = records.join(format!(
             "{}-{}",
             record
@@ -732,7 +734,7 @@ fn approved_at(folder: &Path) -> Option<(Timestamp, &str)> {
     Some((at.timestamp(), environment.strip_prefix('-')?))
 }
 
-/// The last change of this environment, when its watch ended with Cutover.
+/// The last change of this environment, when its watch ended with Shiome.
 pub fn unfinished(records: &Path, environment: &str) -> Option<PathBuf> {
     let environment = environment.replace(['/', '\\'], "-");
     records
@@ -744,7 +746,7 @@ pub fn unfinished(records: &Path, environment: &str) -> Option<PathBuf> {
         .filter(|folder| recording::is_unfinished(folder))
 }
 
-/// A watch that ended with Cutover, up to the last look on the disk.
+/// A watch that ended with Shiome, up to the last look on the disk.
 pub struct Resumed {
     follow: Follow,
     watch: Watch,
@@ -764,7 +766,7 @@ impl Resumed {
         let mut watch = recording.watch().context("記録が空です")?;
         let gap = Gap {
             since: watch.last.taken_at,
-            reason: "Cutover が動いていませんでした".to_owned(),
+            reason: "Shiome が動いていませんでした".to_owned(),
         };
         recorder.lose(&gap)?;
         watch.lose(gap);
@@ -793,7 +795,7 @@ impl Follow {
         record.command = collect::guarded(&record.command, &file, &record.inputs);
         settings::write_private(
             &folder.join("確認の記録.md"),
-            &cutover_core::report::markdown(&reviewed.review, Some(record)),
+            &shiome_core::report::markdown(&reviewed.review, Some(record)),
         )?;
         settings::write_private(&folder.join(REVIEW), &reviewed.saved.json()?)?;
         let recorder =

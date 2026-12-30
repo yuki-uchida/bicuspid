@@ -1,11 +1,12 @@
 //! Two real cutovers on a five-node cluster with real relays and 21 clients,
-//! recorded with `cutover watch --save`. In `moved` the clients reached the
+//! recorded with `shiome watch --save`. In `moved` the clients reached the
 //! relays directly and got the GOAWAY; in `cut-off` they came through the shared
 //! address, which stopped forwarding before the GOAWAY arrived.
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
-use cutover_core::{
+use jiff::SignedDuration;
+use shiome_core::{
     assess::Fate,
     live::{Count, Fetched, LiveState},
     map::{self, Map, Role, State},
@@ -13,7 +14,6 @@ use cutover_core::{
     recording::{self, Recorder, Recording, is_unfinished},
     watch::{EventKind, Gap, Step, StepState, Watch},
 };
-use jiff::SignedDuration;
 use std::collections::BTreeMap;
 
 const MOVED: &str = include_str!("recordings/moved.jsonl");
@@ -93,7 +93,7 @@ fn without_session_counts_nobody_claims_that_clients_moved() {
 fn a_recording_that_was_cut_short_still_opens() {
     let whole = Recording::parse(MOVED).unwrap();
     assert!(whole.ended.is_some());
-    // Cutover was closed: the last line is a look like the others.
+    // Shiome was closed: the last line is a look like the others.
     let closed = &MOVED[..MOVED.rfind("{\"ended\"").unwrap()];
     let recording = Recording::parse(closed).unwrap();
     assert_eq!(recording.states, whole.states);
@@ -334,7 +334,7 @@ fn a_slow_answer_is_a_time_nobody_looked() {
 }
 
 #[test]
-fn a_watch_goes_on_after_cutover_was_closed() {
+fn a_watch_goes_on_after_shiome_was_closed() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join(recording::FILE_NAME);
     assert!(!is_unfinished(folder.path()));
@@ -485,7 +485,7 @@ fn a_watch_nobody_ends_does_not_fill_the_disk() {
     assert_eq!(*at.last().unwrap(), last);
 }
 
-/// The relays went while Cutover was closed. All clients moved in time, and
+/// The relays went while Shiome was closed. All clients moved in time, and
 /// nobody saw it.
 #[test]
 fn what_happened_in_a_gap_is_not_guessed() {
@@ -503,7 +503,7 @@ fn what_happened_in_a_gap_is_not_guessed() {
     let since = watch.last.taken_at;
     watch.lose(Gap {
         since,
-        reason: "Cutover が動いていませんでした".into(),
+        reason: "Shiome が動いていませんでした".into(),
     });
     let mut state = recording.states[last].clone();
     state.taken_at = since + SignedDuration::from_secs(90);

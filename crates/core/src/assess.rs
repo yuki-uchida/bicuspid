@@ -41,7 +41,7 @@ pub struct Input<'a> {
 pub enum Level {
     /// Applying this breaks something. Fix it first.
     Stop,
-    /// Cutover could not check this, so a person has to.
+    /// Shiome could not check this, so a person has to.
     Unknown,
     /// Works as asked, with an effect the operator has to accept.
     Caution,

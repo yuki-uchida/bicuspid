@@ -50,7 +50,7 @@ pub enum Effect {
     Scaled,
     /// New Pods start.
     Started,
-    /// Cutover does not know what this does.
+    /// Shiome does not know what this does.
     Unexplained,
     /// Nothing that runs is touched.
     Settings,
@@ -244,7 +244,7 @@ fn is_known(kind: &str) -> bool {
     )
 }
 
-/// Whether Cutover knows what a change of this field does: nothing to what
+/// Whether Shiome knows what a change of this field does: nothing to what
 /// runs, or something a rule looks at.
 pub(crate) fn is_explained(kind: &str, path: &str) -> bool {
     let known: &[&str] = match kind {

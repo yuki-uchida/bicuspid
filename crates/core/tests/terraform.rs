@@ -3,7 +3,8 @@
 
 #![allow(clippy::unwrap_used, reason = "test helpers")]
 
-use cutover_core::{
+use serde_json::{Value, json};
+use shiome_core::{
     assess::{Level, Verdict},
     collect::InputDigest,
     config::Terraform,
@@ -13,7 +14,6 @@ use cutover_core::{
     review::Review,
     tf::{self, Plan, Snapshot, estate::Nodes},
 };
-use serde_json::{Value, json};
 
 const PLAN: &str = include_str!("terraform/plan.json");
 const STATE: &str = include_str!("terraform/state.json");

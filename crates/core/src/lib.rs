@@ -1,4 +1,4 @@
-//! Cutover's logic without any window: read, compare, judge, report.
+//! Shiome's logic without any window: read, compare, judge, report.
 
 pub mod assess;
 pub mod collect;

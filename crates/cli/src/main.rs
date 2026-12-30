@@ -1,4 +1,4 @@
-//! `cutover`, the command line face of Cutover for terminals and CI.
+//! `shiome`, the command line face of Shiome for terminals and CI.
 
 mod doctor;
 mod status;
@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use cutover_core::{
+use shiome_core::{
     assess::Verdict,
     collect::{Change, Reader, Snapshot},
     config::{self, Config},
@@ -26,10 +26,10 @@ use cutover_core::{
 
 /// Kubernetes のリリースの「いま」「変更で何が起きるか」「適用中の動き」を見る道具。クラスタは変更しません。
 #[derive(Parser)]
-#[command(name = "cutover", version, about, disable_help_subcommand = true)]
+#[command(name = "shiome", version, about, disable_help_subcommand = true)]
 struct Cli {
-    /// 設定ファイル。省略すると、今のフォルダから上へ cutover.toml を探します
-    #[arg(long, global = true, env = "CUTOVER_CONFIG")]
+    /// 設定ファイル。省略すると、今のフォルダから上へ shiome.toml を探します
+    #[arg(long, global = true, env = "SHIOME_CONFIG")]
     config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
@@ -45,7 +45,7 @@ enum Command {
     Watch {
         #[command(flatten)]
         place: Place,
-        /// cutover check --save で保存した確認。進み具合も表示します
+        /// shiome check --save で保存した確認。進み具合も表示します
         #[arg(long)]
         review: Option<PathBuf>,
         /// 見た様子をファイルに記録する。アプリで再生できます
@@ -60,7 +60,7 @@ enum Command {
     Tf(terraform::Command),
     /// 必要なコマンド・接続・権限を調べる
     Doctor(Place),
-    /// 設定ファイル cutover.toml のひな形を作る
+    /// 設定ファイル shiome.toml のひな形を作る
     Init,
 }
 
@@ -138,7 +138,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             file.write_all(config::TEMPLATE.as_bytes())?;
             writeln!(
                 out,
-                "{} を作りました。context と values を書き換えて、cutover doctor で確かめてください。",
+                "{} を作りました。context と values を書き換えて、shiome doctor で確かめてください。",
                 path.display()
             )?;
             Ok(ExitCode::SUCCESS)
@@ -262,9 +262,8 @@ fn config_path(given: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = given {
         return Ok(path.to_owned());
     }
-    Config::find(&std::env::current_dir()?).context(
-        "cutover.toml が見つかりません。cutover init で作るか、--config で指定してください",
-    )
+    Config::find(&std::env::current_dir()?)
+        .context("shiome.toml が見つかりません。shiome init で作るか、--config で指定してください")
 }
 
 fn open(path: &Path) -> Result<Snapshot> {
@@ -323,7 +322,7 @@ fn follow(
         }
         if watch.is_finished() {
             if let Some(recorder) = recorder {
-                recorder.finish("変更が終わったので、cutover watch が記録を終えました")?;
+                recorder.finish("変更が終わったので、shiome watch が記録を終えました")?;
             }
             let doubtful = shown.iter().any(|step| step.state != StepState::Done);
             writeln!(
@@ -339,8 +338,7 @@ fn follow(
         }
         if timeout.is_some_and(|limit| started.elapsed() >= Duration::from_secs(limit)) {
             if let Some(recorder) = recorder {
-                recorder
-                    .finish("--timeout の時間が過ぎたので、cutover watch が記録を終えました")?;
+                recorder.finish("--timeout の時間が過ぎたので、shiome watch が記録を終えました")?;
             }
             if review.is_some() {
                 bail!("時間内に終わりませんでした");

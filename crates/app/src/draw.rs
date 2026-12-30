@@ -2,14 +2,6 @@
 
 use std::{collections::BTreeMap, net::IpAddr};
 
-use cutover_core::{
-    assess::{Fate, Level, Verdict},
-    diff::{Action, FieldChange},
-    live::in_short,
-    map::{Entry, Group, Replica, Role, State},
-    scene::Scene,
-    watch::{EventKind, StepState},
-};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, spinner::Spinner,
     v_flex,
@@ -17,6 +9,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, tz::TimeZone};
+use shiome_core::{
+    assess::{Fate, Level, Verdict},
+    diff::{Action, FieldChange},
+    live::in_short,
+    map::{Entry, Group, Replica, Role, State},
+    scene::Scene,
+    watch::{EventKind, StepState},
+};
 
 /// Blue and aqua, then violet: told apart with every common colour blindness,
 /// and none of them means good or bad. Further workloads share a grey, because

@@ -12,7 +12,13 @@ use std::{
 // Not the one of gpui_kit, whose expansion ends in this one.
 use core::prelude::v1::test;
 
-use cutover_core::{
+use gpui_kit::base::Root;
+use gpui_kit::component::slider::SliderEvent;
+use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::*;
+use jiff::Timestamp;
+use serde_json::{Value, json};
+use shiome_core::{
     collect::InputDigest,
     config::Terraform,
     exec::Tools,
@@ -21,12 +27,6 @@ use cutover_core::{
     tf::{self, Plan},
     watch::Sample,
 };
-use gpui_kit::base::Root;
-use gpui_kit::component::slider::SliderEvent;
-use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::*;
-use jiff::Timestamp;
-use serde_json::{Value, json};
 
 use crate::{
     app::{self, Page, Start, Workspace},
@@ -69,7 +69,7 @@ impl Desk {
         std::fs::write(at.join("chart/Chart.yaml"), "name: moq-wasm\n").unwrap();
         std::fs::write(at.join("next.yaml"), "# after\n").unwrap();
         std::fs::write(
-            at.join("cutover.toml"),
+            at.join("shiome.toml"),
             "schema = 1\n[[environment]]\nname = \"production\"\nlabel = \"東京本番\"\n\
              production = true\ncontext = \"gke\"\nnamespace = \"moqt\"\nrelease = \"moqt\"\n\
              chart = \"chart\"\nvalues = [\"next.yaml\"]\n\
@@ -137,7 +137,7 @@ impl Desk {
     }
 
     fn open(&self, cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Workspace>) {
-        let config = Some(self.path("cutover.toml"));
+        let config = Some(self.path("shiome.toml"));
         self.start(config, size(px(1360.), px(3000.)), cx)
     }
 
@@ -498,16 +498,16 @@ async fn a_lost_cluster_is_never_shown_as_current(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn an_earlier_apply_is_not_taken_for_this_one(cx: &mut TestAppContext) {
     let desk = Desk::new();
-    let config = std::fs::read_to_string(desk.path("cutover.toml")).unwrap();
+    let config = std::fs::read_to_string(desk.path("shiome.toml")).unwrap();
     std::fs::write(
-        desk.path("cutover.toml"),
+        desk.path("shiome.toml"),
         config + "[environment.terraform]\ndir = \"infra\"\nlog = \"apply.jsonl\"\n",
     )
     .unwrap();
     let log = include_str!("../../core/tests/terraform/apply-failed.jsonl");
     std::fs::write(desk.path("apply.jsonl"), log).unwrap();
     let (window, workspace) = desk.open(cx);
-    // Nor before Cutover was opened.
+    // Nor before Shiome was opened.
     with_space(&workspace, cx, |space| assert!(space.progress().is_none()));
 
     review(window, &workspace, cx).await;
@@ -535,9 +535,9 @@ async fn an_earlier_apply_is_not_taken_for_this_one(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn shortcuts_survive_what_had_the_focus(cx: &mut TestAppContext) {
     let desk = Desk::new();
-    let config = std::fs::read_to_string(desk.path("cutover.toml")).unwrap();
+    let config = std::fs::read_to_string(desk.path("shiome.toml")).unwrap();
     std::fs::write(
-        desk.path("cutover.toml"),
+        desk.path("shiome.toml"),
         config + "[environment.terraform]\ndir = \"infra\"\n",
     )
     .unwrap();
@@ -604,7 +604,7 @@ async fn it_remembers_the_configuration_and_the_name(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_configuration_with_a_mistake_is_explained(cx: &mut TestAppContext) {
     let desk = Desk::new();
-    std::fs::write(desk.path("cutover.toml"), "schema = 1\nenvironmnt = []\n").unwrap();
+    std::fs::write(desk.path("shiome.toml"), "schema = 1\nenvironmnt = []\n").unwrap();
     let (window, workspace) = desk.open(cx);
     appears(window, "welcome-open", cx).await;
     workspace.read_with(cx, |workspace, _| {
@@ -618,7 +618,7 @@ async fn a_configuration_with_a_mistake_is_explained(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn every_page_fits_the_smallest_window(cx: &mut TestAppContext) {
     let desk = Desk::new();
-    let config = Some(desk.path("cutover.toml"));
+    let config = Some(desk.path("shiome.toml"));
     let (window, workspace) = desk.start(config, size(px(1080.), px(640.)), cx);
     let id = with_space(&workspace, cx, |space| space.id);
     let fits = |cx: &mut TestAppContext, page: Page| {

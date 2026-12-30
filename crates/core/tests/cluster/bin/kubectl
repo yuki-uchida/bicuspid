@@ -1,6 +1,6 @@
 #!/bin/sh
 # Answers what a real cluster answered (scripts/capture-cluster.sh). Anything
-# that Cutover has no reason to ask is an error.
+# that Shiome has no reason to ask is an error.
 at=$(dirname "$0")/..
 case "$*" in
   "config view "*) printf https://127.0.0.1:6443 ;;

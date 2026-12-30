@@ -1,18 +1,19 @@
 [package]
-name = "cutover-cli"
+name = "shiome-cli"
 description = "デプロイの変更を適用前に確かめ、適用中を見守る"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "cutover"
+name = "shiome"
 path = "src/main.rs"
 
 [dependencies]
-cutover-core.workspace = true
+shiome-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 jiff.workspace = true

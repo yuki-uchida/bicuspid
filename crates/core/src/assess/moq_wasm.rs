@@ -465,7 +465,7 @@ fn endpoint(context: &Context, report: &mut Report) {
                     Level::Note,
                     "切り替えの前に、新しい公開名の DNS と証明書が必要です",
                     "切り替えのとき、GOAWAY がこの名前を案内します。",
-                    "適用後に各リレーの外部 IP を DNS に登録し、証明書にこの名前を入れます。Cutover は切り替えの確認で両方を確かめます。",
+                    "適用後に各リレーの外部 IP を DNS に登録し、証明書にこの名前を入れます。Shiome は切り替えの確認で両方を確かめます。",
                 )
                 .because(hosts)
                 .documented_in(README_INSTALL);

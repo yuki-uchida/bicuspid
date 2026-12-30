@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints the licence texts of everything that is linked into Cutover."""
+"""Prints the licence texts of everything that is linked into Shiome."""
 
 import json
 import pathlib
@@ -26,7 +26,7 @@ while todo:
         if any(kind["kind"] is None for kind in dependency["dep_kinds"]):
             todo.append(dependency["pkg"])
 
-print("Cutover に含まれるソフトウェアのライセンス")
+print("Shiome に含まれるソフトウェアのライセンス")
 texts = {}
 for identifier in sorted(linked - ours, key=lambda one: packages[one]["name"]):
     package = packages[identifier]

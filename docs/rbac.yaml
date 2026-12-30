@@ -1,10 +1,10 @@
-# Cutover を使う人に渡す、読み取りだけの権限。
+# Shiome を使う人に渡す、読み取りだけの権限。
 # namespace と subjects を自分たちのものに書き換えて、クラスタの管理者が適用します。
 # 適用（helm upgrade）に必要な権限は含みません。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: cutover-viewer
+  name: shiome-viewer
   namespace: shop
 rules:
   - apiGroups: [""]
@@ -25,9 +25,9 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: cutover-viewer
+  name: shiome-viewer
   namespace: shop
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-viewer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: shiome-viewer}
 subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}
 ---
@@ -35,7 +35,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: cutover-nodes
+  name: shiome-nodes
 rules:
   - apiGroups: [""]
     resources: [nodes]
@@ -44,8 +44,8 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: cutover-nodes
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cutover-nodes}
+  name: shiome-nodes
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: shiome-nodes}
 subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}
 ---
@@ -55,7 +55,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: cutover-prometheus
+  name: shiome-prometheus
   namespace: monitoring
 rules:
   - apiGroups: [""]
@@ -66,8 +66,8 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: cutover-prometheus
+  name: shiome-prometheus
   namespace: monitoring
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-prometheus}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: shiome-prometheus}
 subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}

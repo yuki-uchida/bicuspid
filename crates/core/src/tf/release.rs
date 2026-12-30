@@ -91,12 +91,12 @@ pub(crate) fn inputs(text: &str, dir: &Path, name: &str, namespace: &str) -> Res
         || chart.contains("://")
     {
         bail!(
-            "リポジトリにあるチャート {chart} には対応していません。同じ版を手元に取得し、設定の chart と values で cutover check を実行してください"
+            "リポジトリにあるチャート {chart} には対応していません。同じ版を手元に取得し、設定の chart と values で shiome check を実行してください"
         );
     }
 
     let files = tempfile::Builder::new()
-        .prefix("cutover-")
+        .prefix("shiome-")
         .permissions(Permissions::from_mode(0o700))
         .tempdir()
         .context("一時フォルダを作れません")?;

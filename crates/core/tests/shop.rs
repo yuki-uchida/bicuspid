@@ -1,19 +1,20 @@
 //! `examples/shop` on a real cluster: an Ingress, Deployments, a database and
-//! requests counted by Prometheus. Recorded with `cutover watch --save` while
+//! requests counted by Prometheus. Recorded with `shiome watch --save` while
 //! Helm applied `values/2-api.yaml`, `3-green.yaml` and `4-switch.yaml`.
 
 #![allow(clippy::unwrap_used, reason = "test helpers")]
 
-use cutover_core::{
+use serde_json::{Value, json};
+use shiome_core::{
     assess::{Assessment, Level, Verdict},
     collect::Snapshot,
     map::{Map, Role},
     object::ObjectId,
     recording::Recording,
+    report,
     scene::story,
     watch::{StepState, Watch},
 };
-use serde_json::{Value, json};
 
 fn open(text: &str) -> (Recording, Assessment, Watch) {
     let recording = Recording::parse(text).unwrap();
@@ -161,6 +162,23 @@ fn finds(found: &[(&str, Level, String)], rule: &str, level: Level, words: &str)
             .any(|it| it.0 == rule && it.1 == level && it.2.contains(words)),
         "{rule} {level:?} {words}: {found:#?}"
     );
+}
+
+/// One program has rules of its own. A release without it never hears of them.
+#[test]
+fn nothing_is_told_of_a_program_that_is_not_there() {
+    for text in [
+        include_str!("recordings/rolling.jsonl"),
+        include_str!("recordings/green.jsonl"),
+        include_str!("recordings/switch.jsonl"),
+    ] {
+        let (recording, _, watch) = open(text);
+        let review = recording.review.unwrap().review();
+        let told = report::text(&review) + &texts(&watch).join("\n");
+        for word in ["moq", "リレー", "GOAWAY", "セッション"] {
+            assert!(!told.contains(word), "{word}: {told}");
+        }
+    }
 }
 
 #[test]

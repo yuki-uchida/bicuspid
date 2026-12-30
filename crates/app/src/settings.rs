@@ -1,5 +1,5 @@
-//! What Cutover remembers on this machine. Everything a team shares is in
-//! `cutover.toml` instead.
+//! What Shiome remembers on this machine. Everything a team shares is in
+//! `shiome.toml` instead.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ pub struct Settings {
     pub still: bool,
 }
 
-/// Where Cutover keeps its own files.
+/// Where Shiome keeps its own files.
 #[derive(Debug, Clone)]
 pub struct Home(PathBuf);
 
@@ -28,11 +28,11 @@ impl Home {
             .map(PathBuf::from)
             .unwrap_or_default();
         Self(if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/Cutover")
+            home.join("Library/Application Support/Shiome")
         } else {
             std::env::var_os("XDG_DATA_HOME")
                 .map_or_else(|| home.join(".local/share"), PathBuf::from)
-                .join("cutover")
+                .join("shiome")
         })
     }
 

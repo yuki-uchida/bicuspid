@@ -12,13 +12,13 @@ helm=(helm --kube-context "$context" -n moqt)
 "${kube[@]}" get secrets -o name >"$to/secrets.txt"
 "${kube[@]}" get nodes -o json | jq -c 'del(.items[].status.images)' >"$to/nodes.json"
 redis=$("${kube[@]}" get pods -o name | grep -- -redis-)
-# The keys that Cutover's own script returns, in the same shape.
+# The keys that Shiome's own script returns, in the same shape.
 keys=$("${kube[@]}" exec "$redis" -- redis-cli --raw KEYS 'relay:*')
 for key in $keys; do
   "${kube[@]}" exec "$redis" -- redis-cli --json HGETALL "$key"
 done | jq -sc 'map(select(.relay_id))' >"$to/registry.json"
 "${helm[@]}" status moqt -o json | jq '{name, namespace, version, info: (.info | del(.resources, .notes)), config: {auth: {token: "PLANTED-SECRET"}}}' >"$to/status.json"
-# A Secret whose content must not come out of Cutover anywhere.
+# A Secret whose content must not come out of Shiome anywhere.
 plant() { sed -E '/^kind: Secret$/,/^---$/ s/^(  [A-Za-z0-9_.-]+: ).*[A-Za-z0-9+/=]{12,}"?$/\1"UExBTlRFRC1TRUNSRVQ="/'; }
 "${helm[@]}" get manifest moqt | plant >"$to/before.yaml"
 "${helm[@]}" template moqt "$chart" -f "$next" --is-upgrade --dry-run=server | plant >"$to/after.yaml"

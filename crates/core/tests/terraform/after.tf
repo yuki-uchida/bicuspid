@@ -1,4 +1,4 @@
-# before.tf with one change of every kind Cutover explains.
+# before.tf with one change of every kind Shiome explains.
 resource "google_compute_network" "shop" {
   name                    = "shop"
   auto_create_subnetworks = false

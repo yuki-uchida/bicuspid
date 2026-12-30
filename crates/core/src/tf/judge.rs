@@ -601,7 +601,7 @@ fn cluster(case: &mut Case, report: &mut Report) {
         ),
         Level::Caution,
         "クラスタに接続できる場所が変わります",
-        "新しい設定に入っていない場所からは、kubectl・helm・Cutover がつながらなくなります。動いている Pod はそのままです。",
+        "新しい設定に入っていない場所からは、kubectl・helm・Shiome がつながらなくなります。動いている Pod はそのままです。",
         "運用で使う接続元と CI が、変更後の許可に入っていることを確かめます。",
         PROVIDER,
     );
@@ -727,7 +727,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         lost.0,
         Level::Unknown,
         gone,
-        "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Cutover は確かめられていません。",
+        "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Shiome は確かめられていません。",
         "このプールで動いている Pod を調べ、ほかのプールに空きがあることを確かめます。",
         NODE_POOLS,
     );
@@ -845,7 +845,7 @@ fn node_pool(case: &mut Case, report: &mut Report) {
         unread_empty,
         Level::Unknown,
         "ノードプールのノードが 0 台になります",
-        "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Cutover は確かめられていません。",
+        "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Shiome は確かめられていません。",
         "このプールで動いている Pod を調べ、ほかのプールに空きがあることを確かめます。",
         NODE_POOLS,
     );
@@ -1553,7 +1553,7 @@ fn network(case: &mut Case, report: &mut Report) {
         paths,
         Level::Unknown,
         "通信の許可や経路が変わります",
-        "拒否の規則や経路は、動いているものの通信をすぐに止めることがあります。止まるかどうかは、優先順位とほかの規則で決まるため、Cutover は判断できません。",
+        "拒否の規則や経路は、動いているものの通信をすぐに止めることがあります。止まるかどうかは、優先順位とほかの規則で決まるため、Shiome は判断できません。",
         "入口のポートへの通信、ロードバランサーのヘルスチェック（35.191.0.0/16、130.211.0.0/22 など）、Pod とノードの範囲が、変更後も通ることを確かめます。",
         "VPC ドキュメント「Firewall policies」「Routes」",
     );
@@ -1616,7 +1616,7 @@ fn address(case: &mut Case, report: &mut Report) {
         unknown,
         Level::Unknown,
         "IP アドレスを手放します",
-        "使っているものがあるかどうかを、Cutover は確かめられていません。",
+        "使っているものがあるかどうかを、Shiome は確かめられていません。",
         "DNS とロードバランサーで、この IP を使っていないことを確かめます。",
         PROVIDER,
     );
@@ -1657,7 +1657,7 @@ fn helm_release(case: &mut Case, report: &mut Report) {
                 Level::Unknown,
                 "この plan は Helm リリースも変えます",
                 "リリースの中身への影響は、この plan だけでは分かりません。",
-                "「変更」で、この plan の Helm リリースを開いて確かめます（コマンドでは cutover check --plan）。",
+                "「変更」で、この plan の Helm リリースを開いて確かめます（コマンドでは shiome check --plan）。",
             )
             .because(evidence);
     }
@@ -1816,7 +1816,7 @@ fn unexplained(case: &mut Case, report: &mut Report) {
     report
         .add(
             Level::Unknown,
-            "Cutover が影響を知らない変更があります",
+            "Shiome が影響を知らない変更があります",
             "止まるもの、消えるものがあるかどうかを判断できません。",
             "それぞれの公式ドキュメントで、動いているものへの影響を確かめます。",
         )

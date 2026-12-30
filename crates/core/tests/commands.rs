@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use cutover_core::{
+use shiome_core::{
     assess::Level,
     collect::{Change, InputDigest, Snapshot, checksums, guarded},
     config::Terraform,
@@ -70,7 +70,7 @@ fn an_upgrade_names_everything_that_was_reviewed() {
     assert_eq!(
         command,
         format!(
-            "helm upgrade moqt '{dir}/chart' --kube-context kind-cutover-e2e --kube-apiserver https://127.0.0.1:56112 --namespace moqt \
+            "helm upgrade moqt '{dir}/chart' --kube-context kind-shiome-e2e --kube-apiserver https://127.0.0.1:56112 --namespace moqt \
              --reset-values --values '{dir}/values.yaml' --set relay.replicas=2"
         )
     );

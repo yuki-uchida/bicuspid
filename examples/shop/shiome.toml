@@ -3,7 +3,7 @@ schema = 1
 [[environment]]
 name = "shop"
 label = "見本の店"
-context = "kind-cutover-shop"
+context = "kind-shiome-shop"
 namespace = "shop"
 release = "shop"
 chart = "chart"

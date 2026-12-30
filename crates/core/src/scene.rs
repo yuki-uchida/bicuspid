@@ -101,7 +101,7 @@ impl When {
         }
     }
 
-    /// Whether Cutover expects this, and nobody has seen it.
+    /// Whether Shiome expects this, and nobody has seen it.
     pub fn is_expected(self) -> bool {
         matches!(self, Self::Applied | Self::Settled)
     }
@@ -413,7 +413,7 @@ fn marks(
 }
 
 /// The change as a story: now, what it touches, right after it is applied, and
-/// once it has settled. The last two are what Cutover expects, not what it saw.
+/// once it has settled. The last two are what Shiome expects, not what it saw.
 pub fn story(review: &Snapshot) -> Vec<Beat> {
     let mut overlay = Scene::planned(review);
     let mut beats = Vec::new();
