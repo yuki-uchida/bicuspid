@@ -15,9 +15,14 @@
 | `server` | | API サーバーの URL。違うクラスタへの接続を拒否する。本番で省くと `cutover doctor` が `✗` にする |
 | `namespace` | はい | リリースの namespace |
 | `release` | はい | Helm のリリース名 |
-| `chart` | はい | moq-wasm のチャートのフォルダ |
+| `chart` | はい | チャートのフォルダ |
 | `values` | | `helm upgrade` に渡すファイル。後のものが優先 |
-| `sessions` | | `"none"`（既定）か `"redis-exec"`。後者はセッション数を Redis から読む |
+| `[environment.load]` | | Pod ごとの数を図に出す場合に書く |
+| `source` | はい | `"prometheus"`。moq-wasm のリレーなら `"moq-wasm"` と書き、ほかの項目は書かない |
+| `name` | はい | 数の呼び名。`接続`、`リクエスト/秒` など |
+| `service` | はい | Prometheus の Service。`NAMESPACE/NAME:PORT` |
+| `query` | はい | `pod` のラベルごとに 1 つの数になる PromQL |
+| `rate` | | `true` なら、リクエスト/秒のように流れていく数。省くと、接続のように Pod が抱える数 |
 | `[environment.terraform]` | | Terraform も見る場合に書く |
 | `dir` | はい | `terraform init` を済ませたフォルダ |
 | `plan` | | `terraform plan -out` のファイル。`terraform show -json` の `.json` も確認できるが、適用のコマンドは出ない |
@@ -27,13 +32,14 @@
 
 | 言葉 | 意味 |
 | --- | --- |
-| 現用 | 共有アドレスの先にあり、新しい接続を受けるグループ |
-| 待機 | 動いているが、共有アドレスの先にないグループ |
-| 起動前 | 共有アドレスの先になく、Ready のリレーが 1 台もないグループ |
-| 停止（グループ） | リレーが 1 台もないグループ |
-| 共有アドレス | すべてのクライアントが最初につなぐ Service |
-| 公開名 | リレー 1 台ずつの名前。GOAWAY はこの名前へ案内する |
-| GOAWAY | リレーがクライアントに「別のリレーへ移って」と伝える合図 |
+| ワークロード | 同じ中身の Pod のまとまり。Deployment、StatefulSet、DaemonSet |
+| 入口 | 外からの接続が最初に届く所。Ingress か、`LoadBalancer` か `NodePort` の Service。どちらもないリリースでは、だれからも呼ばれていない Service |
+| 接続を受ける | 入口の先にあるワークロード |
+| 待機 | 入口の先にあるワークロードと組になっていて、入口からつながっていないもの |
+| 起動前 | 待機の側で、Ready の Pod が 1 台もないもの |
+| 内側 | 入口からつながっていないワークロード。リリースの中から呼び出されるものが多い |
+| 停止（ワークロード） | 台数が 0 のもの |
+| 呼び出し先 | 環境変数、引数、ConfigMap に書いてある Service の名前から分かるつながり。通信は見ていない |
 
 ## 重さと判定
 
@@ -99,5 +105,12 @@
 
 ## 対応するもの
 
-- moq-wasm のチャート 0.1.0（コミット `994e242`）で確かめています。ほかの版でも、リレーの台数、グループ、共有アドレスの書き方が同じなら動きます。
+- Helm 3 と 4 で入れたリリース。`helm_release` を使った Terraform の plan も同じように見る。
+- Deployment、StatefulSet、DaemonSet、Service、Ingress。Pod の置き場所を決める設定、ボリューム、PodDisruptionBudget、HorizontalPodAutoscaler、Helm の hook も判定に使う。
 - Terraform は `google` provider の GKE、Compute Engine、Cloud SQL、BigQuery、Cloud Run、Cloud Storage、VPC、IAM の主な変更を説明できます。それ以外は **未確認** になります。
+
+次のものは、まだ読みません。
+
+- Gateway API の `HTTPRoute`、Argo Rollouts、Istio の `VirtualService`。変わるときは **未確認** になり、図の入口には出ません。
+- `kubectl apply` や Kustomize だけで入れたもの。
+- 1 つの図に入るのは、1 つのリリースです。ほかのリリースとのつながりは出ません。

@@ -19,7 +19,7 @@ check() { # <file> <name> <sed expression>
   mv "$file.orig" "$file"
 }
 (cd "$copy" && cargo test -q -p cutover-core >/dev/null 2>&1) || { echo "the tests fail before planting anything"; exit 1; }
-for rules in crates/core/src/assess/rules.rs crates/core/src/tf/judge.rs; do
+for rules in crates/core/src/assess/{rules,moq_wasm}.rs crates/core/src/tf/judge.rs; do
   for rule in $(sed -nE 's/^    \("([a-z-]+)", [a-z_]+\),$/\1/p' "$root/$rules"); do
     check "$rules" "$rule" "/^    \\(\"$rule\", [a-z_]+\\),\$/d"
   done

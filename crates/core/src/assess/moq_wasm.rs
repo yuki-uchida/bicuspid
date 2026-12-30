@@ -674,7 +674,7 @@ fn affinity(context: &Context, report: &mut Report) {
                 Level::Stop,
                 "sessionAffinity の変更で、接続中のクライアントが切れます",
                 "約 25 秒後に、共有アドレスで接続したセッションの大半が切れます。",
-                "この適用では今のチャートのバージョンを使い、チャートの更新は旧リレーを止める手順 2/2 で行います。",
+                "この適用では今のチャートのバージョンを使い、チャートの更新は、旧リレーを止める適用で行います。",
             )
             .because(evidence)
             .documented_in(README_UPDATE);

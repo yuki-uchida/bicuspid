@@ -5,13 +5,16 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: cutover-viewer
-  namespace: moqt
+  namespace: shop
 rules:
   - apiGroups: [""]
-    resources: [pods, services, persistentvolumeclaims]
+    resources: [pods, services]
     verbs: [get, list]
   - apiGroups: [apps]
-    resources: [statefulsets, deployments]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
     verbs: [get, list]
   # Helm はリリースの記録を Secret に置きます。Kubernetes には「この Secret だけ list」が
   # ないため、namespace の Secret をすべて読める権限になります。
@@ -19,19 +22,16 @@ rules:
     resources: [secrets]
     verbs: [get, list]
 ---
-# sessions = "redis-exec" を使う場合だけ。Pod の中でコマンドを実行できる強い権限です。
-# 渡せないときは外してください。セッション数が「未確認」になるほかは、そのまま使えます。
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+kind: RoleBinding
 metadata:
-  name: cutover-sessions
-  namespace: moqt
-rules:
-  - apiGroups: [""]
-    resources: [pods/exec]
-    verbs: [create]
+  name: cutover-viewer
+  namespace: shop
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-viewer}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}
 ---
-# ノードの空きを確かめます。外すと「未確認」になります。
+# ノードの空きと、Pod のあるゾーンを読みます。外すと「未確認」になります。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -39,25 +39,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [list]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: cutover-viewer
-  namespace: moqt
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-viewer}
-subjects:
-  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: relay-operators@example.com}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: cutover-sessions
-  namespace: moqt
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-sessions}
-subjects:
-  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: relay-operators@example.com}
+    verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -65,4 +47,27 @@ metadata:
   name: cutover-nodes
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cutover-nodes}
 subjects:
-  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: relay-operators@example.com}
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}
+---
+# 設定に source = "prometheus" と書いた場合だけ。この Service の API を GET で読めます。
+# namespace と resourceNames を、設定の service に合わせます。resourceNames の
+# 形は「名前:ポート」です。外すと、Pod ごとの数が「未確認」になります。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cutover-prometheus
+  namespace: monitoring
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames: ["prometheus-server:80"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cutover-prometheus
+  namespace: monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cutover-prometheus}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}

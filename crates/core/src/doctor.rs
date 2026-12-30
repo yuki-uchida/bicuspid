@@ -2,8 +2,8 @@
 
 use crate::{
     collect::Reader,
-    config::LoadSource,
     exec::{Query, Target},
+    live::{Fetched, LiveState},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl Reader<'_> {
         if !report("接続先", self.server()) {
             return;
         }
-        let mut needed = vec![
+        let needed = [
             (
                 "リリースの読み取り（secrets）",
                 "list",
@@ -128,21 +128,6 @@ impl Reader<'_> {
                 "ノードの空きは「未確認」になります",
             ),
         ];
-        match &environment.load {
-            Some(LoadSource::Prometheus { .. }) => needed.push((
-                "Prometheus への問い合わせ（services/proxy）",
-                "get",
-                "services/proxy",
-                "Pod ごとの数は「未確認」になります",
-            )),
-            Some(LoadSource::MoqWasm) => needed.push((
-                "セッション数の読み取り（pods/exec）",
-                "create",
-                "pods/exec",
-                "セッション数は「未確認」になります",
-            )),
-            None => {}
-        }
         for (name, verb, resource, without) in needed {
             // `can-i` exits with 1 for "no", so an error is a "no" too.
             let answer = tools.run(target, &Query::CanI { verb, resource });
@@ -156,9 +141,36 @@ impl Reader<'_> {
                 }),
             );
         }
+        let live = self.live();
+        // Asked for real: whether it may ask says nothing about the answer.
+        if let Ok(LiveState {
+            pods,
+            load: Some(load),
+            ..
+        }) = &live
+        {
+            let result = match &load.counts {
+                Fetched::Known(counts) => {
+                    match pods
+                        .iter()
+                        .filter(|pod| counts.contains_key(&pod.name))
+                        .count()
+                    {
+                        0 => Err(anyhow::anyhow!(
+                            "答えは返りましたが、このリリースの Pod の数がありません。設定の query と、pod のラベルを確かめます"
+                        )),
+                        count => Ok(format!("{count} 台の Pod の数を読めました")),
+                    }
+                }
+                Fetched::Unavailable(reason) => Err(anyhow::anyhow!(
+                    "読めません。図では「?」になります（{reason}）"
+                )),
+            };
+            report(&format!("Pod ごとの{}", load.name), result);
+        }
         report(
             "リリース",
-            self.live().map(|live| match live.release.revision {
+            live.map(|live| match live.release.revision {
                 0 => format!("{} はまだインストールされていません", environment.release),
                 revision => format!(
                     "{} revision {revision}（{}）",

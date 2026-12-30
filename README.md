@@ -1,14 +1,14 @@
 # Cutover
 
-Cutover は、moq-wasm のリリースを変えるときに「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の図で見せる道具です。Helm と Terraform のどちらの変更も扱います。
+Cutover は、デプロイを理解しながら進めるためのデスクトップアプリです。「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の図で見せます。Kubernetes に Helm で入れたリリースと、Terraform で作った Google Cloud の構成を扱います。
 
 ![変更の確認](docs/images/change.png)
 
 Cutover はクラスタにも Google Cloud にも書き込みません。変更は、Cutover が最後に渡すコマンドを、あなたが自分の端末で実行して適用します。
 
-- **現状**: どのリレーが動き、新しい接続がどこへ行き、何セッションつながっているかを見ます。GKE、Cloud SQL、Compute Engine、BigQuery、Cloud Run は、Terraform の state から VPC とサブネットの入れ子の図にします。
+- **現状**: 外からの接続がどこに入り、どの Pod が受け、何を呼び出しているかを見ます。GKE、Cloud SQL、Compute Engine、BigQuery、Cloud Run は、Terraform の state から VPC とサブネットの入れ子の図にします。
 - **変更**: 「いま」から「落ち着いた後」までを 4 枚の図で順に見ます。変わる所だけに色が付きます。止めるべき理由があれば、根拠と直し方を示します。
-- **ライブ**: 適用している間、セッションが移る様子を見守り、そのまま記録に残します。
+- **ライブ**: 適用している間、Pod が入れ替わり、接続が移る様子を見守り、そのまま記録に残します。
 
 図の見せ方は、画面の中で **流れ**、**配置**、**立体**、**一覧** から選べます。違いと記号の意味は [図の見かた](docs/pictures.md) にあります。
 
@@ -30,12 +30,15 @@ Linux では、コマンドの `cutover` だけを使えます。`cargo build --
 | したいこと | 文書 |
 | --- | --- |
 | クラスタなしで画面に慣れる | [記録で練習する](docs/tutorial.md) |
+| 手元の Kubernetes で、見本のアプリを本当に更新してみる | [見本のアプリ](examples/shop/README.md) |
 | チームで使えるようにする | [チームに導入する](docs/setup.md) |
 | 図の記号と、4 つの見せ方の違いを知る | [図の見かた](docs/pictures.md) |
-| 本番のリレーを新しいイメージに替える | [リレーを止めずに切り替える](docs/cutover.md) |
+| リリースの変更を確かめて適用する | [変更を確かめて適用する](docs/deploy.md) |
 | Terraform の変更を適用する | [Terraform の変更を適用する](docs/terraform.md) |
 | 設定項目、終了コード、言葉の意味を調べる | [リファレンス](docs/reference.md) |
 | 何を読み、何を残すのかを知る | [安全のしくみ](docs/safety.md) |
+
+moq-wasm のリレーには、専用の判定があります。[moq-wasm のリレーを切り替える](docs/moq-wasm.md) を読んでください。
 
 ## 開発する
 
@@ -53,8 +56,15 @@ scripts/package-macos.sh                  # dist/ に dmg を作る
 | `crates/core` | 読み取り、判定、図に描く内容（`scene.rs`、`tf/estate.rs`）、記録。画面を持たない |
 | `crates/cli` | `cutover` コマンド |
 | `crates/app` | デスクトップアプリ。図の描き方は `stage/` に、見せ方ごとに 1 つのファイルで置く |
+| `crates/core/tests/recordings` | 本物のクラスタでの適用を、`cutover watch --save` で記録したもの |
 | `crates/core/tests/rendered` | 本物のチャートを展開した結果（`scripts/render-scenarios.sh`） |
 | `crates/core/tests/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
 | `crates/core/tests/terraform` | 本物の Terraform の plan と state（`scripts/terraform-fixtures.sh`） |
 
-判定を足すときは `crates/core/src/assess/rules.rs`（Helm）か `crates/core/src/tf/judge.rs`（Terraform）に関数を 1 つ足し、先頭の表に登録します。`scripts/planted-failures.sh` は判定を 1 つずつ外し、テストが必ず落ちることを確かめます。
+判定を足すときは、次のファイルに関数を 1 つ足し、先頭の表に登録します。`scripts/planted-failures.sh` は判定を 1 つずつ外し、テストが必ず落ちることを確かめます。
+
+| ファイル | 判定するもの |
+| --- | --- |
+| `crates/core/src/assess/rules.rs` | どの Helm リリースにも当てはまること |
+| `crates/core/src/assess/moq_wasm.rs` | moq-wasm のリレーだけに当てはまること。リレーがあるリリースでだけ動く |
+| `crates/core/src/tf/judge.rs` | Terraform の変更 |
