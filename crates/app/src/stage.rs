@@ -789,6 +789,14 @@ fn moves(before: &Scene, after: &Scene) -> Vec<Move> {
     moves
 }
 
+/// What the Pods of a lane carry together. What that is stands below the
+/// clients and in the legend.
+pub fn sum(group: &Group) -> Option<String> {
+    let count = group.load.map(|load| load.to_string());
+    (group.is_measured && !group.pods.is_empty())
+        .then(|| format!("計 {}", count.unwrap_or_else(|| "?".to_owned())))
+}
+
 /// The Pods of a group, `3/4 台`, or how many there will be.
 fn standing(group: &Group) -> String {
     let all = group.wanted();

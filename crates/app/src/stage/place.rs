@@ -17,7 +17,7 @@ use super::{
     Amount, Frame, Shot, at, badge, called,
     flow::{clients_label, corner, entry, is_target, per_dot},
     ink::{At, Curve, Pen, Rect, heap},
-    lanes, mark_color, number, sign, standing, state_color, tile, tiles, top_of,
+    lanes, mark_color, number, sign, standing, state_color, sum, tile, tiles, top_of,
 };
 use crate::{
     draw::{chip, mono},
@@ -292,7 +292,7 @@ fn head(scene: &Scene, width: f32, frame: &mut Frame) -> f32 {
     let room = width - left - 8.;
     let count = lanes(scene).count().max(1);
     let across = count.min(((room / 130.) as usize).max(1));
-    let wide = (room / across as f32 - 10.).min(250.);
+    let wide = (room / across as f32 - 10.).min(300.);
     for (index, group) in lanes(scene).enumerate() {
         frame.boxes.insert(
             Key::Group(group.id.clone()),
@@ -700,11 +700,7 @@ pub fn heads(shot: &Shot, cx: &App) -> Vec<AnyElement> {
         };
         let serves = group.role == Role::Serving;
         let hue = shot.tint(key, id);
-        let count = if group.is_measured {
-            shot.told(group.load)
-        } else {
-            standing(group)
-        };
+        let count = sum(group).unwrap_or_else(|| standing(group));
         all.push(
             at(*rect)
                 .opacity(shot.alpha(key))
@@ -731,11 +727,7 @@ pub fn heads(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                                         .text_sm()
                                         .font_semibold()
                                         .child(group.name().to_owned()),
-                                )
-                                .child(chip(
-                                    group.role.label(),
-                                    if serves { hue } else { ink.faint },
-                                )),
+                                ),
                         )
                         .child(
                             h_flex()
@@ -748,7 +740,14 @@ pub fn heads(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                                         .truncate()
                                         .text_color(ink.faint),
                                 )
-                                .child(div().flex_shrink_0().child(count)),
+                                // The Pods below say it too.
+                                .when(rect.w >= 220., |row| {
+                                    row.child(div().flex_shrink_0().child(count))
+                                })
+                                .child(chip(
+                                    group.role.label(),
+                                    if serves { hue } else { ink.faint },
+                                )),
                         ),
                 )
                 .children(corner(shot, key, *rect))

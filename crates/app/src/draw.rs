@@ -1,6 +1,6 @@
 //! The pieces every page is made of, and the picture of a release in words.
 
-use std::net::IpAddr;
+use std::{collections::BTreeMap, net::IpAddr};
 
 use cutover_core::{
     assess::{Fate, Level, Verdict},
@@ -31,21 +31,30 @@ const HUES: [(u32, u32); 4] = [
 /// Which workload has which colour, on every page. The first ones seen have
 /// one of their own, and keep it whatever comes later.
 #[derive(Debug, Clone, Default)]
-pub struct Tints(Vec<String>);
+pub struct Tints(BTreeMap<String, usize>);
 
 impl Tints {
     pub fn learn<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        let last = HUES.len() - 1;
+        // Nobody should have to read `blue` in green.
+        let wanted = |name: &str| {
+            let mut words = name.split(['-', '.']);
+            words.find_map(|word| ["blue", "green"].iter().position(|hue| *hue == word))
+        };
+        let mut names: Vec<&str> = names.into_iter().collect();
+        names.sort_by_key(|name| wanted(name).is_none());
         for name in names {
-            if !self.0.iter().any(|known| known == name) {
-                self.0.push(name.to_owned());
+            if !self.0.contains_key(name) {
+                let is_free = |index: &usize| !self.0.values().any(|used| used == index);
+                let index = wanted(name).into_iter().chain(0..last).find(is_free);
+                self.0.insert(name.to_owned(), index.unwrap_or(last));
             }
         }
     }
 
     pub fn of(&self, name: &str, is_dark: bool) -> Hsla {
-        let index = self.0.iter().position(|known| known == name);
-        let last = HUES.len() - 1;
-        let (light, dark) = HUES[index.map_or(last, |index| index.min(last))];
+        let index = self.0.get(name).copied().unwrap_or(HUES.len() - 1);
+        let (light, dark) = HUES[index];
         rgb(if is_dark { dark } else { light }).into()
     }
 }
@@ -508,4 +517,22 @@ pub fn release_list(scene: &Scene, tints: &Tints, most: u64, cx: &App) -> Div {
         .when(is_empty, |all| {
             all.child(muted("動いているものはありません", cx).pt_3())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tints;
+
+    #[test]
+    fn a_name_with_a_colour_gets_that_colour() {
+        let mut tints = Tints::default();
+        tints.learn(["api", "web-blue", "web-green", "web-green"]);
+        let before = tints.clone();
+        tints.learn(["shop-blue", "worker"]);
+        let hue = |name| tints.0[name];
+        assert_eq!(["web-blue", "web-green", "api"].map(hue), [0, 1, 2]);
+        // Whatever comes later has no colour of its own, and takes none away.
+        assert_eq!(["shop-blue", "worker"].map(hue), [3, 3]);
+        assert!(before.0.iter().all(|(name, index)| tints.0[name] == *index));
+    }
 }

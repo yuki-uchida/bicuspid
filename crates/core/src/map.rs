@@ -234,6 +234,11 @@ impl Group {
     }
 }
 
+/// What connections reach comes first.
+fn is_inner(group: &Group) -> bool {
+    group.role == Role::Internal
+}
+
 fn role(topology: &Topology, workload: &Workload) -> Role {
     if workload.replicas == 0 {
         Role::Stopped
@@ -274,7 +279,7 @@ pub(crate) fn entries(topology: &Topology) -> Vec<Entry> {
 impl Map {
     pub fn now(live: &LiveState) -> Self {
         let topology = Topology::now(live);
-        let groups = topology
+        let mut groups: Vec<Group> = topology
             .workloads
             .values()
             .map(|workload| {
@@ -323,6 +328,7 @@ impl Map {
                 }
             })
             .collect();
+        groups.sort_by_key(is_inner);
         Self {
             measure: live.load.as_ref().map(|load| load.name.clone()),
             is_rate: live.load.as_ref().is_some_and(|load| load.is_rate),
@@ -378,7 +384,7 @@ impl Map {
             .keys()
             .chain(after.workloads.keys())
             .collect();
-        let groups = ids
+        let mut groups: Vec<Group> = ids
             .into_iter()
             .filter_map(|id| {
                 let new = after.workloads.get(id);
@@ -397,6 +403,7 @@ impl Map {
                 })
             })
             .collect();
+        groups.sort_by_key(is_inner);
         let load = live.and_then(|live| live.load.as_ref());
         Self {
             measure: load.map(|load| load.name.clone()),

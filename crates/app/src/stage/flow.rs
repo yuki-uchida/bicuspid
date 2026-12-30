@@ -17,7 +17,7 @@ use gpui_kit::*;
 use super::{
     Amount, Frame, Shot, at, badge, called, counted, drawn,
     ink::{At, Curve, Pen, Rect, heap},
-    lanes, mark_color, number, sign, state_color, takes, tile, tiles, top_of,
+    lanes, mark_color, number, sign, state_color, sum, takes, tile, tiles, top_of,
 };
 use crate::draw::{chip, mono};
 
@@ -578,9 +578,11 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
     let (needed, others) = sides(&shot.scene);
     let title = |text: &'static str, x: f32, y: f32| {
         at(Rect::new(x, y, 220., 16.))
+            .flex()
             .text_xs()
             .text_color(ink.faint)
-            .child(text)
+            // The lines pass behind it.
+            .child(div().pr_1().bg(ink.paper).child(text))
             .into_any_element()
     };
     let first = |groups: &[&Group]| shot.rect(&Key::Group(groups.first()?.id.clone()));
@@ -738,7 +740,6 @@ fn lane_head(shot: &Shot, group: &Group, rect: Rect, cx: &App) -> AnyElement {
     let key = Key::Group(group.id.clone());
     let hue = shot.tint(&key, &group.id);
     let serves = group.role == Role::Serving;
-    let is_counted = group.is_measured && !group.pods.is_empty();
     at(rect)
         .opacity(shot.alpha(&key))
         .child(
@@ -762,9 +763,7 @@ fn lane_head(shot: &Shot, group: &Group, rect: Rect, cx: &App) -> AnyElement {
                         .text_color(ink.faint),
                 )
                 .child(div().flex_1())
-                .when(is_counted, |head| {
-                    head.child(div().flex_shrink_0().text_xs().child(shot.told(group.load)))
-                })
+                .children(sum(group).map(|sum| div().flex_shrink_0().text_xs().child(sum)))
                 .child(chip(
                     group.role.label(),
                     if serves { hue } else { ink.faint },
