@@ -35,7 +35,7 @@ macOS 13 以降で動きます。`kubectl` と `helm` が必要です。Terrafor
 	sudo ln -s /Applications/Shiome.app/Contents/MacOS/shiome /usr/local/bin/shiome
 	```
 
-Linux では、コマンドの `shiome` だけを使えます。
+Linux では、コマンドの `shiome` だけを使えます。Rust 1.100 以降が必要です。古いときは、先に `rustup update stable` を実行します。
 
 ```sh
 cargo install --locked --git https://github.com/yuki-uchida/shiome shiome-cli
