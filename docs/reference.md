@@ -95,7 +95,7 @@
 
 | 場所 | 中身 |
 | --- | --- |
-| `~/Library/Application Support/Cutover/settings.json` | 最後に開いた設定、確認した人の名前、図の見せ方、図の動きを止めているか |
+| `~/Library/Application Support/Cutover/settings.json` | 最後に開いた設定、確認した人の名前、図と一覧のどちらで見るか、図の動きを止めているか |
 | `~/Library/Application Support/Cutover/records/<日時>-<環境>/確認の記録.md` | だれが何を理解して適用したか |
 | 同じフォルダの `確認.json` | 確認の元になった情報。アプリで開ける |
 | 同じフォルダの `確認した入力.sha256` | 確認したチャート、values、plan の指紋。適用のコマンドが、変わっていないことを確かめるのに使う |

@@ -7,10 +7,10 @@ Cutover は、デプロイを理解しながら進めるためのデスクトッ
 Cutover はクラスタにも Google Cloud にも書き込みません。変更は、Cutover が最後に渡すコマンドを、あなたが自分の端末で実行して適用します。
 
 - **現状**: 外からの接続がどこに入り、どの Pod が受け、何を呼び出しているかを見ます。GKE、Cloud SQL、Compute Engine、BigQuery、Cloud Run は、Terraform の state から VPC とサブネットの入れ子の図にします。
-- **変更**: 「いま」から「落ち着いた後」までを 4 枚の図で順に見ます。変わる所だけに色が付きます。止めるべき理由があれば、根拠と直し方を示します。
+- **変更**: 「いま」から「落ち着いた後」までを 4 つの場面で順に見ます。変わる所だけに色が付きます。止めるべき理由があれば、図の中の場所と、根拠、直し方を示します。
 - **ライブ**: 適用している間、Pod が入れ替わり、接続が移る様子を見守り、そのまま記録に残します。
 
-図の見せ方は、画面の中で **流れ**、**配置**、**立体**、**一覧** から選べます。違いと記号の意味は [図の見かた](docs/pictures.md) にあります。
+図は 1 つの画面に収まります。上に接続の流れ、下に Pod が動いているゾーンとノードを描きます。記号の意味は [図の見かた](docs/pictures.md) にあります。
 
 ## 入れる
 
@@ -32,7 +32,7 @@ Linux では、コマンドの `cutover` だけを使えます。`cargo build --
 | クラスタなしで画面に慣れる | [記録で練習する](docs/tutorial.md) |
 | 手元の Kubernetes で、見本のアプリを本当に更新してみる | [見本のアプリ](examples/shop/README.md) |
 | チームで使えるようにする | [チームに導入する](docs/setup.md) |
-| 図の記号と、4 つの見せ方の違いを知る | [図の見かた](docs/pictures.md) |
+| 図の記号の意味を知る | [図の見かた](docs/pictures.md) |
 | リリースの変更を確かめて適用する | [変更を確かめて適用する](docs/deploy.md) |
 | Terraform の変更を適用する | [Terraform の変更を適用する](docs/terraform.md) |
 | 設定項目、終了コード、言葉の意味を調べる | [リファレンス](docs/reference.md) |
@@ -55,7 +55,7 @@ scripts/package-macos.sh                  # dist/ に dmg を作る
 | --- | --- |
 | `crates/core` | 読み取り、判定、図に描く内容（`scene.rs`、`tf/estate.rs`）、記録。画面を持たない |
 | `crates/cli` | `cutover` コマンド |
-| `crates/app` | デスクトップアプリ。図の描き方は `stage/` に、見せ方ごとに 1 つのファイルで置く |
+| `crates/app` | デスクトップアプリ。図の描き方は `stage/` にあり、流れは `flow.rs`、ゾーンとノードは `floor.rs` |
 | `crates/core/tests/recordings` | 本物のクラスタでの適用を、`cutover watch --save` で記録したもの |
 | `crates/core/tests/rendered` | 本物の moq-wasm のチャート（MIT、同じ場所の `LICENSE`）を展開した結果（`scripts/render-scenarios.sh`） |
 | `crates/core/tests/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
