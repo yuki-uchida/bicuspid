@@ -721,11 +721,15 @@ async fn the_chosen_picture_stays(cx: &mut TestAppContext) {
             // Whatever is drawn tells more when somebody clicks on it.
             // A Pod lies on its group or its node, which is not meant.
             if is_drawn {
-                click(window, r#"Pod("moqt-relay-0")"#, cx);
+                click(window, r#"Pod("shop-web-green-6b657774c-cwjrm")"#, cx);
                 cx.update_window(window.into(), |_, window, cx| {
                     window.render_frame(cx);
                     let panel = window.find("panel");
-                    assert_eq!(panel.label(), Some("moqt-relay-0"), "{page:?} {look:?}");
+                    assert_eq!(
+                        panel.label(),
+                        Some("shop-web-green-6b657774c-cwjrm"),
+                        "{page:?} {look:?}"
+                    );
                     window.click("close-panel", cx);
                 })
                 .unwrap();
@@ -753,7 +757,7 @@ async fn the_moments_of_a_change_follow_each_other(cx: &mut TestAppContext) {
         workspace.read_with(cx, |workspace, _| assert_eq!(workspace.beat, Some(beat)));
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            for id in [r#"Pod("moqt-relay-0")"#, "Clients"] {
+            for id in [r#"Pod("shop-web-green-6b657774c-cwjrm")"#, "Clients"] {
                 let part = window.find(id);
                 let label = part.label().unwrap();
                 assert_eq!(label.contains("（予想）"), is_expected, "{beat} {label}");

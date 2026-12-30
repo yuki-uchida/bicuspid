@@ -677,7 +677,7 @@ impl Watch {
             let Some(id) = gone
                 .workload
                 .as_ref()
-                .filter(|id| self.counted.contains(*id))
+                .filter(|id| !self.is_rate() && self.counted.contains(*id))
             else {
                 continue;
             };
@@ -872,7 +872,7 @@ impl Watch {
                     StepKind::Arrive,
                     title,
                     StepState::Unknown,
-                    format!("{}の数を読めません", self.measure()),
+                    format!("{}が分かりません", self.measure()),
                 ),
             }
         }
@@ -884,6 +884,10 @@ impl Watch {
         self.last.load.as_ref().map_or("接続", |load| &load.name)
     }
 
+    fn is_rate(&self) -> bool {
+        self.last.load.as_ref().is_some_and(|load| load.is_rate)
+    }
+
     /// Whether what a stopping workload carries has moved on.
     fn leaving(&self, id: &ObjectId, pods: usize, working: StepState) -> (StepState, String) {
         let measure = self.measure();
@@ -891,8 +895,11 @@ impl Watch {
             return match self.last.total_load(id) {
                 Some(0) => (StepState::Done, format!("残り 0 {measure}")),
                 Some(left) => (working, format!("残り {left} {measure}")),
-                None => (StepState::Unknown, format!("{measure}の数を読めません")),
+                None => (StepState::Unknown, format!("{measure}が分かりません")),
             };
+        }
+        if self.is_rate() {
+            return (StepState::Done, "停止しました".to_owned());
         }
         let hands_over = self.drain_secs(id).is_some();
         match self.left.get(id) {

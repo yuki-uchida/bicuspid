@@ -140,7 +140,7 @@ pub struct Workspace {
 }
 
 /// A real cutover of 21 clients, to learn the screens without a cluster.
-const EXERCISE: &str = include_str!("../../core/tests/recordings/moved.jsonl");
+const EXERCISE: &str = include_str!("../../core/tests/recordings/switch.jsonl");
 const TICK: Duration = Duration::from_millis(500);
 
 impl Workspace {

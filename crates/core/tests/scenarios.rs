@@ -133,6 +133,7 @@ fn healthy(name: &str, spare: usize) -> LiveState {
         nodes: Fetched::Known(nodes),
         load: Some(Load {
             name: "セッション".into(),
+            is_rate: false,
             counts: Fetched::Known(counts),
         }),
     }
@@ -1035,7 +1036,9 @@ fn the_story_says_when_nobody_can_take_new_clients() {
     assert!(story[3].text.contains("切れたまま"), "{}", story[3].text);
     let (_, story) = pictures("steady", "prepared");
     assert!(
-        story[2].text.contains("いまの接続には触れません"),
+        story[2].text.starts_with(
+            "いま接続を受けている Pod には触れません。moqt-relay-next の 3 台が起動し始めます。"
+        ),
         "{}",
         story[2].text
     );

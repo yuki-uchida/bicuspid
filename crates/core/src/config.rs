@@ -52,6 +52,10 @@ pub enum LoadSource {
         service: String,
         /// Its result has one number for each label `pod`.
         query: String,
+        /// Something that passes, such as requests per second. Otherwise the
+        /// Pod holds what is counted, such as connections, until it stops.
+        #[serde(default)]
+        rate: bool,
     },
     /// The relays of moq-wasm write their sessions into Redis. Read with
     /// `redis-cli EVAL_RO` through `kubectl exec`, which needs `pods/exec`.
@@ -64,6 +68,10 @@ impl LoadSource {
             Self::Prometheus { name, .. } => name,
             Self::MoqWasm => "セッション",
         }
+    }
+
+    pub fn is_rate(&self) -> bool {
+        matches!(self, Self::Prometheus { rate: true, .. })
     }
 }
 
@@ -235,6 +243,7 @@ values = ["values/production.yaml"]
 # name = "接続"
 # service = "monitoring/prometheus-server:80"    # NAMESPACE/NAME:PORT
 # query = "sum by (pod) (http_open_connections)" # pod ごとに 1 つの数になる式
+# rate = false # リクエスト/秒のように、Pod が抱えない数なら true
 
 # [environment.terraform]
 # dir = "../infra/production"
@@ -268,6 +277,7 @@ mod tests {
             ))
         };
         assert_eq!(prometheus("mon/prom:80").unwrap().unwrap().name(), "接続");
+        assert!(!prometheus("mon/prom:80").unwrap().unwrap().is_rate());
         assert!(prometheus("prom:80").is_err());
         assert!(prometheus("mon/prom:80/../../secrets").is_err());
         assert_eq!(

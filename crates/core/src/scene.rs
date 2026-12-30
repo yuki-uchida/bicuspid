@@ -650,6 +650,7 @@ fn tell_at_once(map: &Map, overlay: &Scene, before: &Topology) -> String {
             list(shut.map(|entry| &entry.id))
         ));
     }
+    let place = text.len();
     let served = before.serving();
     let leaving: Vec<&Replica> = map
         .groups
@@ -661,18 +662,61 @@ fn tell_at_once(map: &Map, overlay: &Scene, before: &Topology) -> String {
     let carried: u64 = leaving.iter().filter_map(|pod| pod.load).sum();
     match &map.measure {
         Some(measure) if carried > 0 => text.push(format!(
-            "止まり始めた {} 台の {carried} {measure}は、つなぎ直しになります。",
+            "止まり始めた {} 台の {carried} {measure}は、{}。",
+            leaving.len(),
+            if map.is_rate {
+                "ほかの Pod が受けます"
+            } else {
+                "つなぎ直しになります"
+            }
+        )),
+        _ if leaving.is_empty() => {}
+        _ if map.is_rate => text.push(format!(
+            "止まり始めた {} 台の分は、ほかの Pod が受けます。",
             leaving.len()
         )),
-        _ if !leaving.is_empty() => text.push(format!(
+        _ => text.push(format!(
             "止まり始めた {} 台の接続は、つなぎ直しになります。",
             leaving.len()
         )),
-        _ => {}
+    }
+    let mut is_touched = !leaving.is_empty();
+    for (group, planned) in map.groups.iter().zip(&overlay.map.groups) {
+        let count = |state| group.pods.iter().filter(|pod| pod.state == state).count();
+        let is_served = served.contains(&group.id);
+        let has = |fate| {
+            let mut pods = planned.pods.iter();
+            pods.any(|pod| pod.state == State::Planned(fate))
+        };
+        is_touched |= is_served && (has(Fate::Replaced) || has(Fate::MayStop));
+        if has(Fate::Replaced) {
+            text.push(format!(
+                "{} は、順に新しい Pod へ入れ替わっていきます。",
+                group.name()
+            ));
+            continue;
+        }
+        for (count, begins) in [
+            (count(State::Starting), "起動し始めます"),
+            // The others were told above.
+            (
+                if is_served { 0 } else { count(State::Draining) },
+                "止まり始めます",
+            ),
+        ] {
+            if count > 0 {
+                text.push(format!("{} の {count} 台が{begins}。", group.name()));
+            }
+        }
     }
     text.extend(shrinking(overlay));
-    if text.is_empty() {
-        text.push("いまの接続には触れません。".to_owned());
+    if !is_touched && !served.is_empty() {
+        text.insert(
+            place,
+            "いま接続を受けている Pod には触れません。".to_owned(),
+        );
+    } else if text.is_empty() {
+        text.push("動いている Pod には触れません。".to_owned());
     }
     text.extend(broken(map));
     text.concat()
@@ -691,10 +735,15 @@ fn tell_settled(
             text.push("つなぎ直す先がなく、接続は切れたままになります。".to_owned());
         }
         (Some(measure), None) => text.push(format!(
-            "いまの{measure}の数が分からないので、移った後の数も分かりません。"
+            "いまの{measure}が分からないので、移った後の数も分かりません。"
         )),
         (Some(measure), Some(1..)) => text.push(format!(
-            "つなぎ直した{measure}が、均等に分かれた場合の図です。実際の数はライブで確かめます。"
+            "{}{measure}が、均等に分かれた場合の図です。実際の数はライブで確かめます。",
+            if map.is_rate {
+                ""
+            } else {
+                "つなぎ直した"
+            }
         )),
         _ => text.push("新しい Pod が、すべて起動した後の図です。".to_owned()),
     }

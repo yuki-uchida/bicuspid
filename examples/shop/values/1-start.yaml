@@ -1,2 +1,6 @@
 # 最初の状態。web は blue の 3 台が接続を受ける。
-{}
+active: blue
+api: {version: 7.0.0, replicas: 3}
+web:
+  blue: {version: 7.0.0, replicas: 3}
+  green: {version: 7.0.0, replicas: 0}

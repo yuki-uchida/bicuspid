@@ -12,5 +12,12 @@ values = ["values/2-api.yaml"]
 [environment.load]
 source = "prometheus"
 name = "リクエスト/秒"
+rate = true
 service = "monitoring/prometheus:9090"
-query = 'round(sum by (pod) (rate(http_request_duration_seconds_count{namespace="shop",path="echo"}[20s])))'
+# or の後は、まだ 1 件も受けていない Pod を 0 と数えるため
+query = '''
+round(
+  sum by (pod) (rate(http_request_duration_seconds_count{namespace="shop",path="echo"}[20s]))
+  or sum by (pod) (up{namespace="shop"} * 0)
+)
+'''

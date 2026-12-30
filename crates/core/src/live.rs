@@ -63,6 +63,9 @@ pub struct LiveState {
 pub struct Load {
     /// What is counted, such as 接続.
     pub name: String,
+    /// It passes, so a Pod that stops leaves none of it behind.
+    #[serde(default)]
+    pub is_rate: bool,
     /// By Pod name.
     pub counts: Fetched<BTreeMap<String, Count>>,
 }

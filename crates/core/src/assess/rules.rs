@@ -1351,11 +1351,14 @@ fn image(context: &Context, report: &mut Report) {
         report.pass("新しく動く Pod のイメージは固定されている");
     }
     if let Phase::Prepare { workloads } = context.phase {
+        let serving = context.before.serving();
         for new in workloads
             .iter()
             .filter_map(|id| context.after.workloads.get(id))
         {
-            if let Some(old) = context.before.running().find(|old| old.image == new.image) {
+            // Others in the release may well run the same image.
+            let mut old = context.before.running();
+            if let Some(old) = old.find(|old| serving.contains(&old.id) && old.image == new.image) {
                 report
                     .add(
                         Level::Caution,
@@ -1435,7 +1438,11 @@ fn load(context: &Context, report: &mut Report) {
         .map(|id| Some((id, live.total_load(id)?)))
         .collect::<Option<Vec<_>>>()
         .filter(|counts| !counts.is_empty());
-    let effect = "Pod が止まるたびに、その Pod の分が切れます。";
+    let effect = if measure.is_rate {
+        "Pod が止まるときに、処理の途中だった分は切れることがあります。"
+    } else {
+        "Pod が止まるたびに、その Pod の分が切れます。"
+    };
     let advice = "少ない時間に適用します。";
     match counts {
         Some(counts) => {
@@ -1458,7 +1465,7 @@ fn load(context: &Context, report: &mut Report) {
             report
                 .add(
                     Level::Unknown,
-                    format!("いまの{name}の数が分かりません"),
+                    format!("いまの{name}が分かりません"),
                     format!("影響を受ける数を示せません。{effect}"),
                     advice,
                 )

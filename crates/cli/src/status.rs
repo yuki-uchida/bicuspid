@@ -81,7 +81,7 @@ pub fn print(out: &mut impl Write, title: &str, live: &LiveState) -> Result<()> 
                 (Some(measure), Some(count)) if group.is_measured => {
                     format!("  {count} {measure}")
                 }
-                (Some(measure), None) if group.is_measured => format!("  {measure}の数は不明"),
+                (Some(measure), None) if group.is_measured => format!("  {measure}は不明"),
                 _ => String::new(),
             };
             let node = pod.node.as_deref().unwrap_or("ノード未定");

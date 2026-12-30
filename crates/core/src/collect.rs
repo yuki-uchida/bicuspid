@@ -487,6 +487,7 @@ impl Reader<'_> {
             nodes: Fetched::from_result(nodes),
             load: self.environment.load.as_ref().map(|source| Load {
                 name: source.name().to_owned(),
+                is_rate: source.is_rate(),
                 counts: Fetched::from_result(self.counts(source, &pods)),
             }),
         })

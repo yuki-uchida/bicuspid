@@ -640,19 +640,15 @@ fn load(watch: &Watch, tints: &Tints, cx: &App) -> Option<Div> {
         };
         format!("{}〜{} は読めていません{more}。", clock(*from), clock(*to))
     });
+    let double = (!load.is_rate)
+        .then(|| "つなぎ直している間は、合計が一時的に多く見えることがあります。".to_owned());
+    let note: String = unseen.into_iter().chain(double).collect();
     Some(
         base.child(legend)
             .child(div().w_full().h(px(170.)).child(chart))
-            .child(
-                muted(
-                    format!(
-                        "{}つなぎ直している間は、合計が一時的に多く見えることがあります。",
-                        unseen.unwrap_or_default()
-                    ),
-                    cx,
-                )
-                .text_xs(),
-            ),
+            .when(!note.is_empty(), |card| {
+                card.child(muted(note, cx).text_xs())
+            }),
     )
 }
 

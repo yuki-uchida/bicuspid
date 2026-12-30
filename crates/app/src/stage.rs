@@ -485,6 +485,7 @@ impl Stage {
         let nothing = Rc::new(Scene {
             map: Map {
                 measure: None,
+                is_rate: false,
                 entries: Vec::new(),
                 groups: Vec::new(),
             },

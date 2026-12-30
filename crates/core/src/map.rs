@@ -18,6 +18,8 @@ use crate::{
 pub struct Map {
     /// What is counted for each Pod. `None` when the team has not said so.
     pub measure: Option<String>,
+    /// It passes, as requests do, and nobody holds it.
+    pub is_rate: bool,
     pub entries: Vec<Entry>,
     pub groups: Vec<Group>,
 }
@@ -323,6 +325,7 @@ impl Map {
             .collect();
         Self {
             measure: live.load.as_ref().map(|load| load.name.clone()),
+            is_rate: live.load.as_ref().is_some_and(|load| load.is_rate),
             entries: entries(&topology)
                 .into_iter()
                 .map(|entry| Entry {
@@ -394,10 +397,10 @@ impl Map {
                 })
             })
             .collect();
+        let load = live.and_then(|live| live.load.as_ref());
         Self {
-            measure: live
-                .and_then(|live| live.load.as_ref())
-                .map(|load| load.name.clone()),
+            measure: load.map(|load| load.name.clone()),
+            is_rate: load.is_some_and(|load| load.is_rate),
             entries: entries(&after),
             groups,
         }
@@ -443,29 +446,29 @@ impl Map {
         let mut text = if of(Role::Serving).next().is_none() {
             match (self.entries.is_empty(), told(Role::Internal)) {
                 (_, inside) if inside.is_empty() => "動いているものはありません。".to_owned(),
-                (true, inside) => format!("外からの入口はなく、{inside} が動いています。"),
+                (true, inside) => format!("外からの入口はなく、{inside}が動いています。"),
                 (false, _) => "新しい接続を受ける Pod がありません。".to_owned(),
             }
         } else if of(Role::Serving).any(|group| group.ready() > 0) {
-            format!("{from}は {} が受けています。", told(Role::Serving))
+            format!("{from}は {}が受けています。", told(Role::Serving))
         } else {
             format!(
-                "{from}は {} に向かいますが、受けられる Pod がありません。",
+                "{from}は {}に向かいますが、受けられる Pod がありません。",
                 told(Role::Serving)
             )
         };
         if of(Role::Standby).next().is_some() {
-            text += &format!("{} は待機中です。", told(Role::Standby));
+            text += &format!("{}は待機中です。", told(Role::Standby));
         }
         if of(Role::Down).next().is_some() {
-            text += &format!("{} は、まだ起動していません。", told(Role::Down));
+            text += &format!("{}は、まだ起動していません。", told(Role::Down));
         }
         let broken: Vec<String> = of(Role::Internal)
             .filter(|group| group.ready() < group.wanted())
             .map(Group::told)
             .collect();
         if !broken.is_empty() && of(Role::Serving).next().is_some() {
-            text += &format!("内側の {} がそろっていません。", broken.join("・"));
+            text += &format!("内側の {}がそろっていません。", broken.join("・"));
         }
         let leaving = self
             .pods()
@@ -476,8 +479,8 @@ impl Map {
         }
         if let Some(measure) = &self.measure {
             text += &match self.total_load() {
-                Some(total) => format!("いまの{measure}は合わせて {total} です。"),
-                None => format!("{measure}の数は分かりません。"),
+                Some(total) => format!("いまは合わせて {total} {measure}です。"),
+                None => format!("{measure}は分かりません。"),
             };
         }
         text

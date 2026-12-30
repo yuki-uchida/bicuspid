@@ -132,7 +132,7 @@ fn the_map_follows_a_cutover() {
     );
     assert_eq!(
         first.summary(),
-        "外からの接続は moqt-relay-next（2 台） が受けています。moqt-relay（2 台） は待機中です。いまのセッションは合わせて 21 です。"
+        "外からの接続は moqt-relay-next（2 台）が受けています。moqt-relay（2 台）は待機中です。いまは合わせて 21 セッションです。"
     );
 
     let planned = Map::planned(recording.review.as_ref().unwrap());
