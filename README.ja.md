@@ -1,3 +1,5 @@
+<img src="packaging/social-preview.png" width="640" alt="Bicuspid: See what a deploy will change, then follow it as you apply it.">
+
 # Bicuspid
 
 [English](README.md)
@@ -91,6 +93,6 @@ scripts/package-macos.sh                  # dist/ に dmg を作る
 
 ## ライセンス
 
-[MIT](LICENSE-MIT) か [Apache-2.0](LICENSE-APACHE) の、どちらかを選んで使えます。アイコンは [Lucide](https://lucide.dev)（ISC と MIT）です。アプリに入っている部品のライセンスは、`Bicuspid.app/Contents/Resources/THIRD-PARTY-LICENSES.txt` にまとめています。
+[MIT](LICENSE-MIT) か [Apache-2.0](LICENSE-APACHE) の、どちらかを選んで使えます。画面の中のアイコンは [Lucide](https://lucide.dev)（ISC と MIT）です。アプリに入っている部品のライセンスは、`Bicuspid.app/Contents/Resources/THIRD-PARTY-LICENSES.txt` にまとめています。
 
 特に断りなく送られた変更は、同じ 2 つのライセンスで受け取ります。

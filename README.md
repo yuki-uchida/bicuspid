@@ -1,3 +1,5 @@
+<img src="packaging/social-preview.png" width="640" alt="Bicuspid: See what a deploy will change, then follow it as you apply it.">
+
 # Bicuspid
 
 [日本語](README.ja.md)
