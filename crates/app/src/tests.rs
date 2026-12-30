@@ -737,10 +737,10 @@ async fn the_chosen_picture_stays(cx: &mut TestAppContext) {
             }
         }
     }
-    workspace.update(cx, |workspace, cx| workspace.set_look(Look::Place, cx));
+    workspace.update(cx, |workspace, cx| workspace.set_look(Look::List, cx));
     let (_, again) = desk.start(None, size, cx);
     again.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.look(), Look::Place);
+        assert_eq!(workspace.look(), Look::List);
     });
 }
 

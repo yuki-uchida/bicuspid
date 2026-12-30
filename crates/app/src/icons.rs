@@ -201,3 +201,46 @@ pub fn resource(kind: &str) -> IconName {
         IconName::Box
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource as _;
+
+    use super::Icons;
+
+    /// An icon that is not in the list above would be a blank space, and nobody
+    /// would tell.
+    #[test]
+    fn every_icon_that_is_used_is_there() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let mut files = vec![std::path::PathBuf::from(folder)];
+        let mut seen = 0;
+        while let Some(file) = files.pop() {
+            if file.is_dir() {
+                files.extend(
+                    std::fs::read_dir(&file)
+                        .unwrap()
+                        .map(|one| one.unwrap().path()),
+                );
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            for part in text.split("IconName::").skip(1) {
+                let end = part.find(|c: char| !c.is_ascii_alphanumeric()).unwrap();
+                let mut path = "icons/".to_owned();
+                for (index, c) in part[..end].char_indices() {
+                    if index > 0 && (c.is_ascii_uppercase() || c.is_ascii_digit()) {
+                        path.push('-');
+                    }
+                    path.push(c.to_ascii_lowercase());
+                }
+                if part.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    seen += 1;
+                    let icon = Icons.load(&format!("{path}.svg")).unwrap();
+                    assert!(icon.is_some(), "{}: {path}", file.display());
+                }
+            }
+        }
+        assert!(seen > 50, "{seen}");
+    }
+}

@@ -17,7 +17,8 @@ use cutover_core::{
     tf::progress::{Outcome, Progress},
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar,
+    WindowExt as _,
     alert::Alert,
     button::*,
     h_flex,
@@ -37,6 +38,7 @@ use jiff::Timestamp;
 use crate::{
     draw::{clock, muted, show_path, stamp},
     live,
+    pictures::{MARGIN, Sheet},
     settings::{self, Home, Settings},
     space::{self, Draft, Infra, Kind, Load, Resumed, Reviewed, Saved, Space},
     stage::{Look, Stage},
@@ -134,6 +136,8 @@ pub struct Workspace {
     pub site: Option<String>,
     /// Where a recording is.
     pub slider: Entity<SliderState>,
+    /// How far each page of each space is scrolled.
+    scrolls: BTreeMap<(u64, u8), ScrollHandle>,
     /// Shown as soon as there is a window to show them in.
     messages: Vec<String>,
     focus: FocusHandle,
@@ -166,7 +170,7 @@ impl Workspace {
             }
         })
         .detach();
-        let stage = cx.new(|_| Stage::new(settings.look));
+        let stage = cx.new(|_| Stage::new());
         let slider = cx.new(|_| SliderState::new().min(0.).max(1.).step(1.));
         cx.subscribe(&slider, |this, _, event, cx| {
             if let SliderEvent::Change(value) = event
@@ -182,6 +186,7 @@ impl Workspace {
             tour: None,
             site: None,
             slider,
+            scrolls: BTreeMap::new(),
             config: None,
             config_error: None,
             home,
@@ -686,7 +691,6 @@ impl Workspace {
     pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.settings.look = look;
         self.remember();
-        self.stage.update(cx, |stage, _| stage.set_look(look));
         cx.notify();
     }
 
@@ -917,82 +921,57 @@ impl Workspace {
                     format!("{}（{seconds} 秒前）", clock(live.taken_at))
                 }
             });
-        v_flex()
+        h_flex()
             .w_full()
             .flex_shrink_0()
+            .h(px(46.))
+            .px_4()
+            .gap_4()
             .when(space.production, |header| {
                 header.border_t_2().border_color(danger)
             })
             .child(
                 h_flex()
-                    .w_full()
-                    .px_5()
-                    .pt_3()
+                    .flex_1()
+                    .min_w_0()
                     .gap_3()
-                    .justify_between()
                     .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_semibold()
-                                    .flex_shrink_0()
-                                    .child(space.title.clone()),
-                            )
-                            .when(space.production, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_md()
-                                        .bg(rgb(0xc62828))
-                                        .text_color(white())
-                                        .text_xs()
-                                        .font_semibold()
-                                        .child("本番"),
-                                )
-                            })
-                            .children(revision.map(|revision| muted(revision, cx).flex_shrink_0()))
-                            .child(muted(space.detail.clone(), cx).truncate()),
-                    )
-                    .child(
-                        h_flex()
+                        div()
                             .flex_shrink_0()
-                            .gap_2()
-                            .children(age.map(|age| muted(age, cx)))
-                            .when(space.environment().is_some(), |row| {
-                                row.child(
-                                    Button::new("refresh")
-                                        .small()
-                                        .ghost()
-                                        .icon(IconName::RefreshCw)
-                                        .tooltip("いま読み直す")
-                                        .accessibility_label("いま読み直す")
-                                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                                )
-                            })
-                            .when(space.playback().is_some(), |row| {
-                                row.child(
-                                    Button::new("close-file")
-                                        .small()
-                                        .ghost()
-                                        .icon(IconName::Close)
-                                        .tooltip("閉じる")
-                                        .accessibility_label("このファイルを閉じる")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.close_file(id, cx)
-                                        })),
-                                )
-                            }),
+                            .max_w(relative(0.75))
+                            .truncate()
+                            .text_lg()
+                            .font_semibold()
+                            .child(space.title.clone()),
+                    )
+                    .when(space.production, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(rgb(0xc62828))
+                                .text_color(white())
+                                .text_xs()
+                                .font_semibold()
+                                .child("本番"),
+                        )
+                    })
+                    .child(
+                        muted(
+                            [revision.unwrap_or_default(), space.detail.clone()].join(" "),
+                            cx,
+                        )
+                        .min_w_0()
+                        .text_xs()
+                        .truncate(),
                     ),
             )
             .child(
-                div().px_5().child(
+                div().flex_shrink_0().child(
                     TabBar::new("pages")
-                        .underline()
+                        .segmented()
                         .children(Page::ALL.map(|page| Tab::new().label(page.label())))
                         .selected_index(
                             Page::ALL
@@ -1005,6 +984,115 @@ impl Workspace {
                         })),
                 ),
             )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .gap_2()
+                    .children(age.map(|age| muted(age, cx).min_w_0().text_xs().truncate()))
+                    .child(div().flex_shrink_0().child(self.look_switch(cx)))
+                    .when(space.environment().is_some(), |row| {
+                        row.child(
+                            Button::new("refresh")
+                                .small()
+                                .ghost()
+                                .icon(IconName::RefreshCw)
+                                .tooltip("いま読み直す")
+                                .accessibility_label("いま読み直す")
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        )
+                    })
+                    .when(space.playback().is_some(), |row| {
+                        row.child(
+                            Button::new("close-file")
+                                .small()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .tooltip("閉じる")
+                                .accessibility_label("このファイルを閉じる")
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.close_file(id, cx)),
+                                ),
+                        )
+                    }),
+            )
+    }
+
+    /// Down to what the page tells below the picture.
+    pub fn scroll_below(&self, cx: &mut Context<Self>) {
+        let scroll = self.selected.map(|id| (id, self.page as u8));
+        if let Some(scroll) = scroll.and_then(|page| self.scrolls.get(&page)) {
+            scroll.scroll_to_top_of_item(1);
+            cx.notify();
+        }
+    }
+
+    /// A page: what stays in sight above and below, and the middle that scrolls.
+    fn sheet(&self, sheet: Sheet, scroll: &ScrollHandle, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (line, fill) = (theme.border, theme.muted.opacity(0.4));
+        let stage = self.stage.downgrade();
+        let (more, below) = sheet.more.unzip();
+        let body = match sheet.body {
+            Some(body) => div().w_full().p_4().child(body),
+            None => self.picture(more, cx),
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .when(!sheet.top.is_empty(), |page| {
+                page.child(
+                    v_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_4()
+                        .pb_2()
+                        .gap_2()
+                        .children(sheet.top),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    // Whatever is above and below: the middle is never gone.
+                    .min_h(px(160.))
+                    .w_full()
+                    .border_t_1()
+                    .border_color(line)
+                    .on_prepaint(move |bounds, window, cx| {
+                        let room = f32::from(bounds.size.height) - MARGIN;
+                        let moved = stage.update(cx, |stage, _| stage.set_room(room));
+                        if moved.unwrap_or(false) {
+                            let stage = stage.clone();
+                            window.on_next_frame(move |_, cx| {
+                                stage.update(cx, |_, cx| cx.notify()).ok();
+                            });
+                        }
+                    })
+                    .child(
+                        div()
+                            .id("page")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(scroll)
+                            .child(body)
+                            .children(below.map(|below| div().w_full().p_4().child(below)))
+                            .vertical_scrollbar(scroll),
+                    ),
+            )
+            .children(sheet.foot.map(|foot| {
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(line)
+                    .bg(fill)
+                    .child(foot)
+            }))
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -1081,10 +1169,12 @@ impl Render for Workspace {
         }
         self.set_stage(window, cx);
         let place = self.config.as_deref().map(show_path).unwrap_or_default();
+        let scroll = self.selected.map(|id| (id, self.page as u8));
+        let scroll = scroll.map(|page| self.scrolls.entry(page).or_default().clone());
         let page: AnyElement = match self.current() {
             None => self.welcome(cx).into_any_element(),
             Some(space) => {
-                let body = match self.page {
+                let sheet = match self.page {
                     Page::Now => self.now_page(space, cx),
                     Page::Change => self.change_page(space, cx),
                     Page::Live => self.live_page(space, cx),
@@ -1107,17 +1197,7 @@ impl Render for Workspace {
                             .as_ref()
                             .map(|_| div().px_5().pt_3().child(live::unfinished(space.id, cx))),
                     )
-                    .child(
-                        div().flex_1().min_h_0().w_full().child(
-                            div()
-                                .size_full()
-                                .p_5()
-                                .child(body)
-                                .overflow_y_scrollbar()
-                                // Each page has a scroll position of its own.
-                                .id(("page", space.id * 4 + self.page as u64)),
-                        ),
-                    )
+                    .child(self.sheet(sheet, &scroll.unwrap_or_default(), cx))
                     .into_any_element()
             }
         };

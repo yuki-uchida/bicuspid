@@ -1,4 +1,4 @@
-//! What each page puts on the stage, and the controls around it.
+//! What each page puts on the stage, and what stands around it.
 
 use std::time::{Duration, Instant};
 
@@ -14,13 +14,28 @@ use gpui_kit::*;
 
 use crate::{
     app::{Page, Workspace},
-    draw::{Tints, card, chip, heading, muted},
+    draw::{Tints, chip, muted},
     space::{Reviewed, Space},
     stage::{Look, Picture, thumb},
 };
 
 /// Long enough to read a sentence and see where things went.
 const BEAT: Duration = Duration::from_millis(4500);
+
+/// One page. The picture is in the middle and as large as it fits; what one
+/// has to know about it stays in sight above and below.
+#[derive(Default)]
+pub struct Sheet {
+    pub top: Vec<AnyElement>,
+    /// Instead of the picture.
+    pub body: Option<AnyElement>,
+    /// What one scrolls down to, and what it is called.
+    pub more: Option<(SharedString, AnyElement)>,
+    pub foot: Option<AnyElement>,
+}
+
+/// How much room a page needs around the picture.
+pub const MARGIN: f32 = 46.;
 
 impl Workspace {
     /// Hands the stage and the slider what the page is about to show.
@@ -85,10 +100,13 @@ impl Workspace {
             .into_iter()
             .chain(scenes)
             .flat_map(|scene| {
-                let ids = scene.map.groups.iter().map(|group| &group.id);
-                ids.filter(|id| scene.front.contains(id) || Tints::wanted(&id.name).is_some())
+                scene.map.groups.iter().filter(|group| {
+                    scene.front.contains(&group.id)
+                        || group.is_measured
+                        || Tints::wanted(group.name()).is_some()
+                })
             })
-            .map(|id| id.name.clone())
+            .map(|group| group.name().to_owned())
             .collect();
         let id = space.id;
         if let Some(space) = self.space(id) {
@@ -145,7 +163,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn look_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn look_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         TabBar::new("look")
             .segmented()
             .small()
@@ -165,40 +183,33 @@ impl Workspace {
             }))
     }
 
-    /// The legend of what the stage shows.
-    fn legend(&self, look: Look, cx: &App) -> Div {
-        legend(look, self.stage.read(cx).measure(), cx)
-    }
-
-    /// The picture of a page. `list` says the same in words and tables.
-    pub fn picture(
-        &self,
-        title: impl Into<SharedString>,
-        list: impl FnOnce(&mut Context<Self>) -> AnyElement,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let body = match self.look() {
-            Look::List => list(cx),
-            look => v_flex()
-                .w_full()
-                .gap_2()
-                .child(self.stage.clone())
-                .child(self.legend(look, cx))
-                .into_any_element(),
-        };
-        card(cx)
+    /// The picture with its legend and the way to what is below it.
+    pub fn picture(&self, more: Option<SharedString>, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .w_full()
+            .px_3()
+            .pt_2()
+            .gap_1()
+            .child(self.stage.clone())
             .child(
                 h_flex()
                     .w_full()
-                    .justify_between()
+                    .min_h(px(26.))
                     .gap_4()
-                    .child(heading(title).min_w_0().truncate())
-                    .child(div().flex_shrink_0().child(self.look_switch(cx))),
+                    .child(legend(self.stage.read(cx).measure(), cx).flex_1().min_w_0())
+                    .children(more.map(|more| {
+                        Button::new("more")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::ArrowDown)
+                            .label(more)
+                            .on_click(cx.listener(|this, _, _, cx| this.scroll_below(cx)))
+                    })),
             )
-            .child(body)
     }
 
-    /// The moments of a change side by side, each small, one of them large.
+    /// The moments of a change side by side, each small, and what happens in
+    /// the one that is on the stage.
     pub fn story(&self, space: &Space, reviewed: &Reviewed, cx: &mut Context<Self>) -> Option<Div> {
         let at = self.beat_of(reviewed);
         let beat = reviewed.beats.get(at)?;
@@ -214,12 +225,14 @@ impl Workspace {
             } else {
                 ""
             };
-            let stamp = v_flex()
+            let stamp = h_flex()
                 .id(("beat", index))
+                .relative()
                 .flex_1()
                 .min_w_0()
-                .p_2()
-                .gap_1p5()
+                .h(px(46.))
+                .px_1p5()
+                .gap_2()
                 .rounded_lg()
                 .border_2()
                 .border_color(if chosen { ring } else { line })
@@ -231,44 +244,30 @@ impl Workspace {
                 .role(gpui_kit::Role::Button)
                 .aria_label(format!("{label}{expected}"))
                 .aria_selected(chosen)
+                .child(div().flex_shrink_0().w(px(84.)).h(px(36.)).child(thumb(
+                    &beat.scene,
+                    &space.tints,
+                    cx,
+                )))
                 .child(
                     div()
-                        .w_full()
-                        .h(px(76.))
-                        .child(thumb(&beat.scene, &space.tints, cx)),
+                        .min_w_0()
+                        .line_clamp(2)
+                        .line_height(relative(1.2))
+                        .text_sm()
+                        .when(chosen, |label| label.font_semibold())
+                        .child(format!("{}. {label}", index + 1)),
                 )
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .size_5()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(if chosen { ring } else { fill })
-                                .text_xs()
-                                .text_color(if chosen {
-                                    cx.theme().primary_foreground
-                                } else {
-                                    cx.theme().foreground
-                                })
-                                .child((index + 1).to_string()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .when(chosen, |label| label.font_semibold())
-                                .child(label),
-                        )
-                        .when(beat.when.is_expected(), |row| {
-                            row.child(chip("予想", cx.theme().muted_foreground))
-                        }),
-                )
+                .when(beat.when.is_expected(), |stamp| {
+                    stamp.child(
+                        muted("予想", cx)
+                            .absolute()
+                            .bottom(px(1.))
+                            .right_1p5()
+                            .text_color(theme.info)
+                            .text_size(px(10.)),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.show_beat(Some(index));
                     cx.notify();
@@ -310,89 +309,52 @@ impl Workspace {
                     cx.theme().warning,
                 ))
             });
-        let mut title = beat.when.label().to_owned();
-        if beat.when.is_expected() {
-            title.push_str("（予想。まだ起きていません）");
-        }
-        let picture = self.picture(
-            title,
-            |cx| crate::change::before_and_after(&reviewed.beats, &space.tints, cx),
-            cx,
-        );
         Some(
             v_flex()
                 .w_full()
-                .gap_3()
+                .gap_1p5()
                 .child(h_flex().w_full().gap_1().children(strip))
-                .child(text)
-                .child(picture),
+                .child(text),
         )
     }
 }
 
 /// How to read what is drawn, and what it does not say. `measure` is what the
 /// picture has counts of.
-fn legend(look: Look, measure: Option<&str>, cx: &App) -> Div {
+fn legend(measure: Option<&str>, cx: &App) -> Div {
     let theme = cx.theme();
     let item = |mark: Div, text: SharedString| {
         h_flex()
             .gap_1p5()
             .child(mark.flex_shrink_0())
-            .child(muted(text, cx).text_xs())
+            .child(muted(text, cx).text_size(px(10.5)).whitespace_nowrap())
     };
     let swatch = || div().w(px(16.)).h(px(10.)).rounded_sm();
     let faint = theme.muted_foreground;
     let mut items = Vec::new();
     if let Some(measure) = measure {
-        items.push(match look {
-            Look::Place => item(
-                div().size_2().rounded_full().bg(theme.primary),
-                format!("Pod の中の点: {measure}").into(),
-            ),
-            Look::Solid => item(
-                swatch().h(px(14.)).bg(theme.primary),
-                format!("柱の高さ: {measure}").into(),
-            ),
-            Look::Flow | Look::List => item(
-                swatch().bg(theme.primary.opacity(0.3)),
-                format!("帯の太さと水位: {measure}").into(),
-            ),
-        });
+        items.push(item(
+            swatch().bg(theme.primary.opacity(0.3)),
+            format!("帯の太さと水位: {measure}").into(),
+        ));
+        items.push(item(
+            swatch().bg(pattern_slash(theme.magenta.opacity(0.6), 1.5, 5.)),
+            "読めなかった".into(),
+        ));
     }
     items.push(item(
         h_flex()
             .gap_0p5()
             .children((0..3).map(|_| div().size_1().rounded_full().bg(theme.primary))),
-        if look == Look::Flow && measure.is_none() {
-            "動く矢印: 向きだけ。流量は測っていません"
-        } else {
-            "動く点と矢印: 向きだけ。流量は測っていません"
-        }
-        .into(),
+        "動く点と矢印: 向きだけ".into(),
     ));
-    if look == Look::Flow {
-        items.push(item(
-            div().w(px(16.)).h(px(1.)).bg(faint),
-            "細い線: 設定にある呼び出し先".into(),
-        ));
-    }
+    items.push(item(
+        div().w(px(16.)).h(px(1.)).bg(faint),
+        "細い線: 設定にある呼び出し先".into(),
+    ));
     items.push(item(
         swatch().border_1().border_dashed().border_color(faint),
-        "破線の枠: まだない、または去っていく".into(),
+        "破線: まだない、または去っていく".into(),
     ));
-    if let Some(measure) = measure {
-        items.push(item(
-            match look {
-                Look::Solid => swatch().bg(theme.magenta.opacity(0.4)),
-                _ => swatch().bg(pattern_slash(theme.magenta.opacity(0.6), 1.5, 5.)),
-            },
-            format!("{measure}が分からない").into(),
-        ));
-    }
-    h_flex()
-        .w_full()
-        .flex_wrap()
-        .gap_x_4()
-        .gap_y_1()
-        .children(items)
+    h_flex().flex_wrap().gap_x_4().children(items)
 }

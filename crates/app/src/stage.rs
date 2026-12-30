@@ -1,10 +1,9 @@
-//! The moving picture of a release. One scene, drawn in several ways; whatever
-//! changes between two scenes moves to its new place.
+//! The moving picture of a release: whatever changes between two scenes moves
+//! to its new place.
 
+mod floor;
 mod flow;
 pub mod ink;
-mod place;
-mod solid;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,46 +35,30 @@ use crate::{
 };
 use ink::{At, Ink, Pen, Rect};
 
-/// The ways to draw a scene.
+/// The ways to show a scene.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Look {
-    /// From the clients through the entries to the Pods.
     #[default]
-    Flow,
-    /// Zones, their nodes, and what runs on them.
-    Place,
-    /// The same as `Place`, seen from above at an angle.
-    Solid,
+    #[serde(alias = "flow", alias = "place", alias = "solid")]
+    Picture,
     List,
 }
 
 impl Look {
-    pub const ALL: [Self; 4] = [Self::Flow, Self::Place, Self::Solid, Self::List];
+    pub const ALL: [Self; 2] = [Self::Picture, Self::List];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Flow => "流れ",
-            Self::Place => "配置",
-            Self::Solid => "立体",
+            Self::Picture => "図",
             Self::List => "一覧",
         }
     }
 
     pub fn icon(self) -> IconName {
         match self {
-            Self::Flow => IconName::Waypoints,
-            Self::Place => IconName::MapPinned,
-            Self::Solid => IconName::Cuboid,
+            Self::Picture => IconName::Waypoints,
             Self::List => IconName::List,
-        }
-    }
-
-    fn arrange(self, scene: &Scene, width: f32) -> Frame {
-        match self {
-            Self::Flow | Self::List => flow::arrange(scene, width),
-            Self::Place => place::arrange(scene, width),
-            Self::Solid => solid::arrange(scene, width),
         }
     }
 }
@@ -84,6 +67,10 @@ impl Look {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Frame {
     pub boxes: BTreeMap<Key, Rect>,
+    /// The groups without a place for each Pod.
+    pub tiles: BTreeSet<ObjectId>,
+    /// How dense it is, as an index into `flow::FITS`.
+    pub fit: usize,
     pub height: f32,
 }
 
@@ -118,7 +105,6 @@ struct Move {
 }
 
 pub struct Stage {
-    look: Look,
     about: Option<(u64, i128)>,
     moment: i128,
     tints: Tints,
@@ -136,7 +122,11 @@ pub struct Stage {
     events: usize,
     bubbles: Vec<Bubble>,
     width: f32,
+    /// How high the picture may be without a need to scroll.
+    room: f32,
     selected: Option<Key>,
+    /// What is under the mouse.
+    hovered: Option<Key>,
     opened: Instant,
 }
 
@@ -161,6 +151,11 @@ pub struct Shot {
     pub boxes: BTreeMap<Key, (Rect, f32)>,
     /// By Pod, on their way from the last count to this one.
     counts: BTreeMap<String, f32>,
+    tiles: BTreeSet<ObjectId>,
+    grain: floor::Grain,
+    /// The Pods that belong to what somebody points at.
+    lit: BTreeSet<String>,
+    pub width: f32,
     pub height: f32,
     pub ink: Ink,
     tints: Tints,
@@ -168,6 +163,7 @@ pub struct Shot {
     pub clock: f32,
     pub is_still: bool,
     pub is_overlay: bool,
+    pub is_expected: bool,
     moves: Vec<(ObjectId, ObjectId, usize)>,
     /// 0 to 1.
     travel: f32,
@@ -186,35 +182,15 @@ fn ease_out(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
 
-/// The groups at issue, each with a place of its own for every Pod.
-pub fn lanes(scene: &Scene) -> impl Iterator<Item = &Group> {
-    let groups = scene.map.groups.iter();
-    groups.filter(|group| scene.front.contains(&group.id))
-}
-
-/// All other groups.
-pub fn tiles(scene: &Scene) -> impl Iterator<Item = &Group> {
-    let groups = scene.map.groups.iter();
-    groups.filter(|group| !scene.front.contains(&group.id))
-}
-
-/// The lanes that clients connect to, as far as they are counted.
+/// The groups that clients connect to, as far as they are counted.
 fn counted(scene: &Scene) -> impl Iterator<Item = &Group> {
-    lanes(scene).filter(|group| group.is_measured && group.role != Role::Internal)
+    let groups = scene.map.groups.iter();
+    groups.filter(|group| group.is_measured && group.role != Role::Internal)
 }
 
 fn pods(scene: &Scene) -> impl Iterator<Item = (&Group, &Replica)> {
-    lanes(scene).flat_map(|group| group.pods.iter().map(move |pod| (group, pod)))
-}
-
-/// What stands for a thing in the picture: only lanes show their Pods.
-pub fn drawn(scene: &Scene, key: &Key) -> Key {
-    let Key::Pod(name) = key else {
-        return key.clone();
-    };
-    tiles(scene)
-        .find(|group| group.pods.iter().any(|pod| pod.name == *name))
-        .map_or_else(|| key.clone(), |group| Key::Group(group.id.clone()))
+    let groups = scene.map.groups.iter();
+    groups.flat_map(|group| group.pods.iter().map(move |pod| (group, pod)))
 }
 
 /// What is known of how much something holds.
@@ -235,7 +211,6 @@ impl Shot {
         find(&self.scene).or_else(|| find(&self.old))
     }
 
-    /// A Pod of a lane.
     pub fn pod(&self, name: &str) -> Option<(&Group, &Replica)> {
         self.find(|scene| pods(scene).find(|(_, pod)| pod.name == name))
     }
@@ -244,9 +219,16 @@ impl Shot {
         self.find(|scene| scene.map.group(id))
     }
 
-    /// The group when it has a lane.
-    pub fn lane(&self, id: &ObjectId) -> Option<&Group> {
-        self.find(|scene| lanes(scene).find(|group| group.id == *id))
+    pub fn is_lit(&self, pod: &str) -> bool {
+        self.lit.contains(pod)
+    }
+
+    /// Where a thing is, or the group that stands for it.
+    fn place_of(&self, key: &Key) -> Option<Rect> {
+        self.rect(key).or_else(|| match key {
+            Key::Pod(name) => self.rect(&Key::Group(self.pod(name)?.0.id.clone())),
+            _ => None,
+        })
     }
 
     pub fn entry(&self, id: &ObjectId) -> Option<&Entry> {
@@ -294,13 +276,12 @@ impl Shot {
             .map_or(Amount::Unknown, |sum| Amount::Known(sum + gone))
     }
 
-    /// The lanes that clients connect to, and how many of them do. A lane
+    /// The groups that clients connect to, and how many of them do. A group
     /// whose last Pods are just leaving is still one of them.
     fn amounts(&self) -> impl Iterator<Item = (&Group, Amount)> {
-        let is_lane = |id| self.scene.front.contains(id) || self.old.front.contains(id);
         let groups = self.scene.map.groups.iter();
         groups
-            .filter(move |group| is_lane(&group.id) && group.role != Role::Internal)
+            .filter(|group| group.role != Role::Internal)
             .map(|group| (group, self.group_amount(&group.id)))
             .filter(|(_, amount)| *amount != Amount::NotCounted)
     }
@@ -340,14 +321,16 @@ impl Shot {
     }
 
     /// All that somebody counted, which is what widths are compared with. Some
-    /// Pods may be missing from it, so it is never written as a total.
+    /// Pods may be missing from it, so it is never written as a total. What the
+    /// inner Pods pass on is the same once more.
     pub fn scale(&self) -> f32 {
-        self.counts.values().sum::<f32>().max(1.)
-    }
-
-    /// So many Pods that a name and a line for each would hide each other.
-    pub fn is_crowded(&self) -> bool {
-        pods(&self.scene).count() > 8
+        let is_outer = |pod: &str| {
+            self.pod(pod)
+                .is_some_and(|(group, _)| group.role != Role::Internal)
+        };
+        let counts = self.counts.iter();
+        let counts = counts.filter(|(pod, _)| is_outer(pod));
+        counts.map(|(_, count)| count).sum::<f32>().max(1.)
     }
 
     /// The fullest Pod, before and after, so that levels can be compared.
@@ -382,11 +365,9 @@ impl Shot {
                 }
                 Key::Clients | Key::Zone(_) => false,
                 Key::Node(name) => !self.scene.map.groups.iter().any(|group| {
+                    let is_group = self.scene.mark(&Key::Group(group.id.clone())).is_some();
                     group.pods.iter().any(|pod| {
-                        pod.node.as_ref() == Some(name)
-                            && (self.is_marked(pod)
-                                || !self.scene.front.contains(&group.id)
-                                    && self.scene.mark(&Key::Group(group.id.clone())).is_some())
+                        pod.node.as_ref() == Some(name) && (self.is_marked(pod) || is_group)
                     })
                 }),
                 _ => true,
@@ -498,7 +479,7 @@ pub fn mark_color(mark: Mark, ink: &Ink) -> Hsla {
 }
 
 impl Stage {
-    pub fn new(look: Look) -> Self {
+    pub fn new() -> Self {
         let nothing = Rc::new(Scene {
             map: Map {
                 measure: None,
@@ -515,7 +496,6 @@ impl Stage {
         });
         let now = Instant::now();
         Self {
-            look,
             about: None,
             moment: 0,
             tints: Tints::default(),
@@ -532,7 +512,9 @@ impl Stage {
             events: 0,
             bubbles: Vec::new(),
             width: 1060.,
+            room: 560.,
             selected: None,
+            hovered: None,
             opened: now,
         }
     }
@@ -546,17 +528,6 @@ impl Stage {
         let map = &self.scene.map;
         let is_counted = map.groups.iter().any(|group| group.is_measured);
         map.measure.as_deref().filter(|_| is_counted)
-    }
-
-    pub fn set_look(&mut self, look: Look) {
-        if self.look != look {
-            self.from = self.shown();
-            self.look = look;
-            self.old = self.scene.clone();
-            self.moves.clear();
-            self.since = Instant::now();
-            self.arrange();
-        }
     }
 
     pub fn show(&mut self, picture: Picture) {
@@ -577,7 +548,6 @@ impl Stage {
         if is_next && self.events <= picture.events.len() {
             for event in &picture.events[self.events..] {
                 for key in spots(self.scene.named_in(&event.text)) {
-                    let key = drawn(&self.scene, &key);
                     self.bubbles.retain(|bubble| bubble.key != key);
                     self.bubbles.push(Bubble {
                         text: brief(&event.text),
@@ -594,10 +564,7 @@ impl Stage {
         self.pins.clear();
         if let Some(review) = &picture.review {
             for (index, finding) in review.findings.iter().enumerate() {
-                let about = self.scene.about(finding);
-                let about = about.iter().map(|key| drawn(&self.scene, key));
-                let about: BTreeSet<Key> = about.collect();
-                for key in fewer(&self.scene, about.into_iter().collect()) {
+                for key in fewer(&self.scene, self.scene.about(finding)) {
                     self.pins
                         .entry(key)
                         .or_default()
@@ -609,31 +576,61 @@ impl Stage {
         if !is_next {
             self.old = self.scene.clone();
             self.selected = None;
+            self.hovered = None;
+            self.to.fit = 0;
         }
         self.since = if is_next { now } else { now - TRAVEL };
         self.arrange();
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|key| !self.to.boxes.contains_key(key))
-        {
+        if self.selected.as_ref().is_some_and(|key| !self.knows(key)) {
             self.selected = None;
         }
     }
 
-    fn arrange(&mut self) {
-        self.to = self.look.arrange(&self.scene, self.width);
+    /// Whether a thing is in the picture, on its own or in its group.
+    fn knows(&self, key: &Key) -> bool {
+        self.to.boxes.contains_key(key)
+            || matches!(key, Key::Pod(name) if pods(&self.scene).any(|(_, pod)| pod.name == *name))
     }
 
-    fn resize(&mut self, width: f32) -> bool {
+    /// No looser than before, so that the picture does not jump to and fro
+    /// while Pods come and go.
+    fn arrange(&mut self) {
+        self.to = flow::arrange(&self.scene, self.width, self.room, self.to.fit);
+    }
+
+    /// Whether anything moved.
+    fn resize(&mut self, width: f32, room: f32) -> bool {
         // A scroll bar that comes and goes is no reason to move everything.
-        if (self.width - width).abs() < 1. || width < 200. {
+        let is_same = (self.width - width).abs() < 1. && (self.room - room).abs() < 1.;
+        if is_same || width < 200. {
             return false;
         }
-        self.width = width;
+        (self.width, self.room) = (width, room);
         self.since = Instant::now() - TRAVEL;
+        self.to.fit = 0;
         self.arrange();
         true
+    }
+
+    /// How high the part of the window is that the picture stands in.
+    pub fn set_room(&mut self, room: f32) -> bool {
+        self.resize(self.width, room.max(200.))
+    }
+
+    /// The Pods that belong to a thing.
+    fn lit(&self) -> BTreeSet<String> {
+        let Some(key) = self.hovered.as_ref().or(self.selected.as_ref()) else {
+            return BTreeSet::new();
+        };
+        pods(&self.scene)
+            .filter(|(group, pod)| match key {
+                Key::Pod(name) => pod.name == *name,
+                Key::Node(node) => pod.node.as_ref() == Some(node),
+                Key::Group(id) => group.id == *id,
+                _ => false,
+            })
+            .map(|(_, pod)| pod.name.clone())
+            .collect()
     }
 
     /// What is on the screen right now.
@@ -709,12 +706,17 @@ impl Stage {
             old: self.old.clone(),
             boxes: shown.boxes,
             counts: shown.counts,
+            tiles: self.to.tiles.clone(),
+            grain: floor::Grain::of(self.to.fit),
+            lit: self.lit(),
+            width: self.width,
             height: shown.height,
             ink: Ink::of(cx),
             tints: self.tints.clone(),
             clock: self.opened.elapsed().as_secs_f32(),
             is_still: cx.reduce_motion(),
             is_overlay: self.is_overlay,
+            is_expected: self.is_expected,
             moves: self
                 .moves
                 .iter()
@@ -732,12 +734,29 @@ impl Stage {
         self.selected = if self.selected == key { None } else { key };
         cx.notify();
     }
+
+    fn hover(&mut self, key: &Key, is_over: bool, cx: &mut Context<Self>) {
+        if is_over {
+            self.hovered = Some(key.clone());
+        } else if self.hovered.as_ref() == Some(key) {
+            self.hovered = None;
+        }
+        cx.notify();
+    }
+
+    /// Opens what a finding is about, the first of them.
+    pub fn point_at(&mut self, finding: usize, cx: &mut Context<Self>) {
+        let mut pins = self.pins.iter();
+        let found = pins.find(|(_, pins)| pins.iter().any(|(number, _)| *number == finding + 1));
+        self.selected = found.map(|(key, _)| key.clone());
+        cx.notify();
+    }
 }
 
 /// A finding about every Pod of a large group is about the group.
 fn fewer(scene: &Scene, keys: Vec<Key>) -> Vec<Key> {
     let mut keys = keys;
-    for group in lanes(scene) {
+    for group in &scene.map.groups {
         let all: Vec<Key> = group
             .pods
             .iter()
@@ -752,15 +771,16 @@ fn fewer(scene: &Scene, keys: Vec<Key>) -> Vec<Key> {
 }
 
 /// Where to tell of an event: at the entry if that is what it is about, or else
-/// at the smallest things it names.
+/// at the group. A Pod shows on its own what happens to it.
 fn spots(keys: Vec<Key>) -> Vec<Key> {
-    let some = |is: fn(&Key) -> bool| -> Option<Vec<Key>> {
-        let some: Vec<Key> = keys.iter().filter(|key| is(key)).cloned().collect();
-        (!some.is_empty()).then_some(some)
-    };
-    some(|key| matches!(key, Key::Entry(_)))
-        .or_else(|| some(|key| matches!(key, Key::Pod(_))))
-        .unwrap_or(keys)
+    let some =
+        |is: fn(&Key) -> bool| -> Vec<Key> { keys.iter().filter(|key| is(key)).cloned().collect() };
+    let entries = some(|key| matches!(key, Key::Entry(_)));
+    if entries.is_empty() {
+        some(|key| matches!(key, Key::Group(_)))
+    } else {
+        entries
+    }
 }
 
 /// What a bubble next to the thing itself still has to say.
@@ -777,10 +797,14 @@ fn brief(text: &str) -> String {
 }
 
 /// Which groups gained clients that other groups are losing.
-fn moves(before: &Scene, after: &Scene) -> Vec<Move> {
+fn moves<'a>(before: &'a Scene, after: &'a Scene) -> Vec<Move> {
     let count = |scene: &Scene, id: &ObjectId| scene.map.group(id)?.load;
     let mut moves = Vec::new();
-    for to in lanes(after) {
+    let outer = |scene: &'a Scene| {
+        let groups = scene.map.groups.iter();
+        groups.filter(|group| group.role != Role::Internal)
+    };
+    for to in outer(after) {
         let (Some(was), Some(now)) = (count(before, &to.id), to.load) else {
             continue;
         };
@@ -788,7 +812,7 @@ fn moves(before: &Scene, after: &Scene) -> Vec<Move> {
             continue;
         }
         // Clients also come from outside, so somebody has to be leaving.
-        let from = lanes(before).find(|from| {
+        let from = outer(before).find(|from| {
             from.id != to.id
                 && from.load > Some(0)
                 && (count(after, &from.id) < from.load
@@ -807,7 +831,7 @@ fn moves(before: &Scene, after: &Scene) -> Vec<Move> {
     moves
 }
 
-/// What the Pods of a lane carry together. What that is stands below the
+/// What the Pods of a group carry together. What that is stands below the
 /// clients and in the legend.
 pub fn sum(group: &Group) -> Option<String> {
     let count = group.load.map(|load| load.to_string());
@@ -818,10 +842,16 @@ pub fn sum(group: &Group) -> Option<String> {
 /// The Pods of a group, `3/4 台`, or how many there will be.
 fn standing(group: &Group) -> String {
     let all = group.wanted();
+    let is_new = |pod: &&Replica| pod.state == State::Planned(Fate::Starts);
+    let now = group.pods.len() - group.pods.iter().filter(is_new).count();
     if all == 0 && group.pods.is_empty() {
         "0 台".to_owned()
     } else if group.pods.iter().any(|pod| is_planned(pod.state)) {
-        format!("{all} 台")
+        if now == all {
+            format!("{all} 台")
+        } else {
+            format!("{now} → {all} 台")
+        }
     } else {
         format!("{}/{all} 台", group.ready())
     }
@@ -886,7 +916,7 @@ pub fn sign(state: State, shot: &Shot) -> Icon {
     }
 }
 
-/// A workload that has no lane, with a light for every Pod.
+/// A workload in small, with a light for every Pod.
 pub fn tile(group: &Group, shot: &Shot, cx: &App) -> Div {
     let ink = &shot.ink;
     let mark = shot.scene.mark(&Key::Group(group.id.clone()));
@@ -962,12 +992,7 @@ impl Render for Stage {
         }
         self.bubbles
             .retain(|bubble| bubble.since.elapsed() < BUBBLE);
-        let look = self.look;
-        let labels = match look {
-            Look::Flow | Look::List => flow::labels(&shot, cx),
-            Look::Place => place::labels(&shot, cx),
-            Look::Solid => solid::labels(&shot, cx),
-        };
+        let labels = flow::labels(&shot, cx);
         let this = cx.entity().downgrade();
         let drawing = {
             let shot = shot.clone();
@@ -978,11 +1003,7 @@ impl Render for Stage {
                         window,
                         origin: bounds.origin,
                     };
-                    match look {
-                        Look::Flow | Look::List => flow::paint(&shot, &mut pen),
-                        Look::Place => place::paint(&shot, &mut pen),
-                        Look::Solid => solid::paint(&shot, &mut pen),
-                    }
+                    flow::paint(&shot, &mut pen);
                 },
             )
             .absolute()
@@ -1000,27 +1021,33 @@ impl Render for Stage {
             .into_iter()
             .map(|(key, rect)| self.hit(key, rect, &shot, cx))
             .collect();
-        let pins: Vec<AnyElement> = self
-            .pins
-            .iter()
-            .filter_map(|(key, pins)| {
-                let rect = shot.rect(key)?;
-                // Above a small sign, which it would hide.
-                let up = if rect.h > place::SIGN { 9. } else { 17. };
-                Some(
-                    at(Rect::new(rect.x - 7., rect.y - up, 80., 20.))
-                        .flex()
-                        .gap_0p5()
-                        .children(pins.iter().take(4).map(|(number, level)| {
-                            pin(*number, level_color(*level, cx))
-                                .border_2()
-                                .border_color(shot.ink.paper)
-                                .text_size(px(10.))
-                        }))
-                        .into_any_element(),
-                )
-            })
+        let chips = floor::chips(&shot).into_iter();
+        let chips: Vec<AnyElement> = chips
+            .map(|(pod, rect)| self.chip(pod, rect, &shot, cx))
             .collect();
+        // Several can be about one group, whose Pods have no place of their own.
+        let mut spots = BTreeMap::<(i32, i32), (Rect, Vec<_>)>::new();
+        for (key, pins) in &self.pins {
+            if let Some(rect) = shot.place_of(key) {
+                let spot = spots.entry((rect.x as i32, rect.y as i32));
+                spot.or_insert((rect, Vec::new())).1.extend(pins);
+            }
+        }
+        let pins = spots.into_values().map(|(rect, mut pins)| {
+            pins.sort_by_key(|(number, _)| *number);
+            pins.dedup();
+            at(Rect::new(rect.x - 7., rect.y - 9., 80., 20.))
+                .flex()
+                .gap_0p5()
+                .children(pins.into_iter().take(4).map(|(number, level)| {
+                    pin(number, level_color(level, cx))
+                        .border_2()
+                        .border_color(shot.ink.paper)
+                        .text_size(px(10.))
+                }))
+                .into_any_element()
+        });
+        let pins: Vec<AnyElement> = pins.collect();
         let bubbles: Vec<AnyElement> = self
             .bubbles
             .iter()
@@ -1029,22 +1056,25 @@ impl Render for Stage {
                 let age = bubble.since.elapsed().as_secs_f32();
                 let alpha = (age * 4.).min(1.).min((BUBBLE.as_secs_f32() - age) * 2.);
                 let color = event_color(bubble.kind, cx);
-                // Under a Pod, because its group's name is above, and as wide,
-                // so that neighbours do not collide. Above anything else.
-                let is_pod = matches!(bubble.key, Key::Pod(_));
-                let (wide, top) = if is_pod {
-                    let top = (rect.bottom() + 3.).min(shot.height - 60.);
-                    (rect.w + 6., top)
+                let is_below = matches!(bubble.key, Key::Entry(_));
+                // Next to an entry stands what it leads to.
+                let wide = if is_below {
+                    (rect.w + 60.).min(230.)
                 } else {
-                    (rect.w.max(230.), (rect.y - 3.).max(24.) - 60.)
+                    rect.w.max(230.)
                 };
-                let left = (rect.middle().0 - wide / 2.).max(2.);
-                Some(
+                let left = (rect.middle().0 - wide / 2.).clamp(2., shot.width - wide);
+                let top = (rect.y - 3.).max(24.) - 60.;
+                // Below an entry is nothing, and above it are the clients.
+                let spot = if is_below {
+                    at(Rect::new(rect.x, rect.bottom() + 4., wide, 60.)).items_start()
+                } else {
                     at(Rect::new(left, top, wide, 60.))
-                        .flex()
-                        .when(!is_pod, |spot| spot.items_end())
-                        .when(is_pod, |spot| spot.items_start())
+                        .items_end()
                         .justify_center()
+                };
+                Some(
+                    spot.flex()
                         .opacity(alpha.max(0.))
                         .child(
                             h_flex()
@@ -1087,7 +1117,7 @@ impl Render for Stage {
             .on_prepaint(move |bounds, window, cx| {
                 let width = bounds.size.width.into();
                 this.update(cx, |this, cx| {
-                    if this.resize(width) {
+                    if this.resize(width, this.room) {
                         cx.on_next_frame(window, |_, _, cx| cx.notify());
                     }
                 })
@@ -1096,6 +1126,7 @@ impl Render for Stage {
             .child(drawing)
             .children(labels)
             .children(hits)
+            .children(chips)
             .children(pins)
             .children(bubbles)
             .children(panel)
@@ -1129,7 +1160,7 @@ impl Stage {
     fn hit(&self, key: &Key, rect: Rect, shot: &Shot, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_ref() == Some(key);
         let color = cx.theme().ring;
-        let (chosen, under) = (key.clone(), key.clone());
+        let (chosen, under, pointed) = (key.clone(), key.clone(), key.clone());
         let stage = cx.weak_entity();
         // The picture goes on under a mouse that rests, and so do the words.
         let now = move |cx: &App| {
@@ -1154,7 +1185,24 @@ impl Stage {
                 Tooltip::element(move |_, cx| div().children(now(cx))).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, _, cx| this.select(Some(chosen.clone()), cx)))
+            .on_hover(cx.listener(move |this, is_over, _, cx| this.hover(&pointed, *is_over, cx)))
             .test_support()
+            .into_any_element()
+    }
+
+    /// A Pod on the floor. With the keyboard, one gets to it above.
+    fn chip(&self, pod: String, rect: Rect, shot: &Shot, cx: &mut Context<Self>) -> AnyElement {
+        let key = Key::Pod(pod);
+        let label = self.label(&key, shot);
+        let (chosen, pointed) = (key.clone(), key.clone());
+        at(rect)
+            .id(ElementId::Name(format!("on the floor {key:?}").into()))
+            .rounded_sm()
+            .block_mouse_except_scroll()
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.select(Some(chosen.clone()), cx)))
+            .on_hover(cx.listener(move |this, is_over, _, cx| this.hover(&pointed, *is_over, cx)))
             .into_any_element()
     }
 
@@ -1204,7 +1252,7 @@ impl Stage {
                     } else {
                         "（Ready ではない）"
                     };
-                    format!("ノード{ready} {}", place::holds(scene, node))
+                    format!("ノード{ready} {}", floor::holds(scene, node))
                 });
                 (name.clone(), text.unwrap_or_default())
             }
@@ -1347,7 +1395,7 @@ impl Stage {
                     }
                     .to_owned(),
                 ));
-                facts.push(("Pod".into(), place::holds(scene, node)));
+                facts.push(("Pod".into(), floor::holds(scene, node)));
             }
             Key::Zone(_) => return None,
         }
@@ -1502,10 +1550,10 @@ pub fn top_of(rect: Rect) -> At {
 
 /// A scene the size of a stamp, to compare several at a glance.
 pub fn thumb(scene: &Scene, tints: &Tints, cx: &App) -> impl IntoElement + use<> {
-    const WIDE: f32 = 1000.;
+    const WIDE: f32 = 1100.;
     let ink = Ink::of(cx);
     let hue = |group: &Group| tints.of(group.name(), ink.is_dark);
-    let frame = flow::arrange(scene, WIDE);
+    let frame = flow::brief(scene, WIDE);
     let most = scene.map.most_load().max(1) as f32;
     let is_overlay = !scene.marks.is_empty();
     // A level, or `None` when nobody could count.
@@ -1533,7 +1581,7 @@ pub fn thumb(scene: &Scene, tints: &Tints, cx: &App) -> impl IntoElement + use<>
                     let edge = if is_marked { edge } else { hue };
                     (*rect, level, hue, edge, is_marked)
                 }
-                Key::Group(id) if scene.front.contains(id) => {
+                Key::Group(id) if !frame.tiles.contains(id) => {
                     (*rect, Some(0.), ink.fill, ink.line, false)
                 }
                 Key::Entry(_) | Key::Group(_) => (*rect, Some(0.), ink.fill, edge, is_marked),
@@ -1706,55 +1754,46 @@ mod tests {
     fn everything_has_a_place_of_its_own() {
         for count in [0, 1, 2, 5, 12, 40] {
             let scene = scene(count);
-            for look in [Look::Flow, Look::Place, Look::Solid] {
-                // The narrowest window, and a wide one.
-                for width in [780., 1100., 2200.] {
-                    let frame = look.arrange(&scene, width);
-                    let case = format!("{} with {count} Pods at {width}", look.label());
-                    // Whatever a change can mark, so that no mark gets lost.
-                    let names = pods(&scene)
-                        .map(|(_, pod)| Key::Pod(pod.name.clone()))
-                        .chain(
-                            scene
-                                .map
-                                .groups
-                                .iter()
-                                .map(|group| Key::Group(group.id.clone())),
-                        )
-                        .chain(
-                            scene
-                                .map
-                                .entries
-                                .iter()
-                                .map(|entry| Key::Entry(entry.id.clone())),
-                        )
-                        .chain([Key::Clients]);
-                    for key in names {
-                        assert!(frame.boxes.contains_key(&key), "{case}: no {key:?}");
-                    }
-                    for (key, rect) in &frame.boxes {
-                        assert!(
-                            rect.x >= 0.
-                                && rect.right() <= width + 0.5
-                                && rect.y >= 0.
-                                && rect.bottom() <= frame.height + 0.5,
-                            "{case}: {key:?} is outside: {rect:?}"
-                        );
-                    }
-                    if look == Look::Solid {
-                        continue;
-                    }
-                    let things: Vec<(&Key, Rect)> = frame
-                        .boxes
-                        .iter()
-                        .filter(|(key, _)| {
-                            matches!(key, Key::Pod(_) | Key::Entry(_) | Key::Clients)
-                        })
-                        .map(|(key, rect)| (key, *rect))
-                        .collect();
+            // The narrowest window and a wide one, a low one and a high one.
+            for (width, room) in [(780., 300.), (1100., 560.), (1340., 700.), (2200., 1200.)] {
+                let frame = flow::arrange(&scene, width, room, 0);
+                let case = format!("{count} Pods in {width}x{room}");
+                // Whatever a change can mark, so that no mark gets lost. The
+                // Pods of a tile are lights in it.
+                let groups = scene.map.groups.iter().map(|group| &group.id);
+                let entries = scene.map.entries.iter().map(|entry| &entry.id);
+                let names = pods(&scene)
+                    .filter(|(group, _)| !frame.tiles.contains(&group.id))
+                    .map(|(_, pod)| Key::Pod(pod.name.clone()))
+                    .chain(groups.map(|id| Key::Group(id.clone())))
+                    .chain(entries.map(|id| Key::Entry(id.clone())))
+                    .chain([Key::Clients]);
+                for key in names {
+                    assert!(frame.boxes.contains_key(&key), "{case}: no {key:?}");
+                }
+                for id in &scene.front {
+                    assert!(!frame.tiles.contains(id), "{case}: {id} is at issue");
+                }
+                for (key, rect) in &frame.boxes {
+                    assert!(
+                        rect.x >= 0.
+                            && rect.right() <= width + 0.5
+                            && rect.y >= 0.
+                            && rect.bottom() <= frame.height + 0.5,
+                        "{case}: {key:?} is outside: {rect:?}"
+                    );
+                }
+                let kinds: [fn(&Key) -> bool; 3] = [
+                    |key| matches!(key, Key::Pod(_) | Key::Entry(_) | Key::Clients),
+                    |key| matches!(key, Key::Group(_) | Key::Entry(_) | Key::Clients),
+                    |key| matches!(key, Key::Group(_) | Key::Zone(_)),
+                ];
+                for is_kind in kinds {
+                    let things: Vec<_> =
+                        frame.boxes.iter().filter(|(key, _)| is_kind(key)).collect();
                     for (index, (key, rect)) in things.iter().enumerate() {
                         for (other, second) in &things[index + 1..] {
-                            assert!(!meet(*rect, *second), "{case}: {key:?} covers {other:?}");
+                            assert!(!meet(**rect, **second), "{case}: {key:?} covers {other:?}");
                         }
                     }
                 }
@@ -1762,10 +1801,53 @@ mod tests {
         }
     }
 
+    /// Where the loosest arrangement is too high, a denser one is taken.
+    #[test]
+    fn the_picture_keeps_to_its_room() {
+        let scene = scene(5);
+        let of = |room| flow::arrange(&scene, 1100., room, 0);
+        let loose = of(2000.);
+        assert_eq!(loose.fit, 0);
+        // Less than it needs without the air between the groups.
+        let room = loose.height - 221.;
+        let dense = of(room);
+        assert!(dense.fit > 0 && dense.height <= room, "{}", dense.height);
+        // And what is dense stays so, so that nothing jumps in a recording.
+        assert_eq!(
+            flow::arrange(&scene, 1100., 2000., dense.fit).fit,
+            dense.fit
+        );
+    }
+
+    /// One reads the picture from the left to the right.
+    #[test]
+    fn who_calls_stands_before_what_is_called() {
+        let scene = scene(2);
+        let ids: Vec<ObjectId> = scene
+            .map
+            .groups
+            .iter()
+            .map(|group| group.id.clone())
+            .collect();
+        let group = |index: usize| Key::Group(ids[index].clone());
+        let place = |links: &[(usize, usize)]| {
+            let mut scene = scene.clone();
+            scene.links = links.iter().map(|(a, b)| (group(*a), group(*b))).collect();
+            let frame = flow::arrange(&scene, 1340., 700., 0);
+            move |index: usize| frame.boxes[&group(index)].x
+        };
+        let x = place(&[(0, 1), (1, 2)]);
+        assert!(x(0) < x(1) && x(1) < x(2));
+        // Two that call each other have no order, but a place all the same.
+        let x = place(&[(0, 1), (1, 0), (1, 2)]);
+        assert!(x(0) < x(2) && x(1) < x(2));
+    }
+
     #[test]
     fn a_finding_about_every_pod_points_at_the_group() {
         let scene = scene(5);
-        let first = lanes(&scene).next().unwrap();
+        let is_front = |group: &&Group| scene.front.contains(&group.id);
+        let first = scene.map.groups.iter().find(is_front).unwrap();
         let keys: Vec<Key> = first
             .pods
             .iter()
@@ -1785,7 +1867,7 @@ mod tests {
         let blue = ObjectId::new("Deployment", "shop-web-blue");
         let is_empty = |scene: &Scene| scene.map.group(&blue).unwrap().pods.is_empty();
         let gone = scenes.iter().position(is_empty).unwrap();
-        let mut stage = Stage::new(Look::Flow);
+        let mut stage = Stage::new();
         for (moment, scene) in scenes.into_iter().enumerate().take(gone + 1) {
             stage.since -= TRAVEL;
             stage.show(Picture {
@@ -1824,7 +1906,7 @@ mod tests {
             review: None,
             events: Vec::new(),
         };
-        let mut stage = Stage::new(Look::Flow);
+        let mut stage = Stage::new();
         stage.show(picture(3));
         stage.show(picture(6));
         assert!(!stage.moves.is_empty());

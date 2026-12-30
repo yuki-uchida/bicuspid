@@ -19,6 +19,7 @@ use crate::{
     app::Workspace,
     draw::{Tints, card, chip, clock, heading, mono, muted, release_list},
     estate::View,
+    pictures::Sheet,
     space::{Load, Space},
     stage::Look,
 };
@@ -27,7 +28,7 @@ use crate::{
 const SLOW: Duration = Duration::from_secs(10);
 
 impl Workspace {
-    pub fn now_page(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
+    pub fn now_page(&self, space: &Space, cx: &mut Context<Self>) -> Sheet {
         let (Some(live), Some(watch)) = (space.live(), &space.watch) else {
             return self.waiting(space, cx);
         };
@@ -42,54 +43,50 @@ impl Workspace {
                 .reason()
                 .map(|reason| ("ノードを読めていません".to_owned(), reason)),
         ];
-        v_flex()
-            .w_full()
-            .gap_4()
-            .children(self.lost(space, cx))
-            .child(div().text_lg().font_medium().child(scene.map.summary()))
-            .children(
-                unread
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(index, (title, reason))| {
-                        Alert::warning(("unread", index), reason.to_owned()).title(title)
-                    }),
-            )
-            .child(self.picture(
-                "リリースの全体",
-                |cx| {
-                    v_flex()
+        let summary = div().font_medium().child(scene.map.summary());
+        let unread = unread.into_iter().flatten().enumerate();
+        let unread = unread.map(|(index, (title, reason))| {
+            Alert::warning(("unread", index), reason.to_owned())
+                .title(title)
+                .into_any_element()
+        });
+        let list = (self.look() == Look::List).then(|| {
+            v_flex()
+                .w_full()
+                .gap_4()
+                .child(release_list(
+                    &scene,
+                    &space.tints,
+                    scene.map.most_load(),
+                    cx,
+                ))
+                .child(
+                    h_flex()
                         .w_full()
+                        .items_start()
                         .gap_4()
-                        .child(release_list(
-                            &scene,
-                            &space.tints,
-                            scene.map.most_load(),
-                            cx,
-                        ))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_start()
-                                .gap_4()
-                                .child(places(&scene, &space.tints, cx).flex_1())
-                                .children(
-                                    others(&scene, cx)
-                                        .map(|others| others.w(px(320.)).flex_shrink_0()),
-                                ),
-                        )
-                        .into_any_element()
-                },
-                cx,
-            ))
-            .children(self.infra(space, cx))
-            .into_any_element()
+                        .child(places(&scene, &space.tints, cx).flex_1())
+                        .children(
+                            others(&scene, cx).map(|others| others.w(px(320.)).flex_shrink_0()),
+                        ),
+                )
+                .into_any_element()
+        });
+        let top = self.lost(space, cx).into_iter();
+        let top = top.chain([summary.into_any_element()]).chain(unread);
+        Sheet {
+            top: top.collect(),
+            body: list,
+            more: self
+                .infra(space, cx)
+                .map(|infra| ("インフラ".into(), infra.into_any_element())),
+            foot: None,
+        }
     }
 
     /// Nothing has been read yet.
-    pub fn waiting(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
-        match &space.lost {
+    pub fn waiting(&self, space: &Space, cx: &mut Context<Self>) -> Sheet {
+        let body = match &space.lost {
             Some(_) => v_flex()
                 .w_full()
                 .gap_4()
@@ -105,6 +102,10 @@ impl Workspace {
                 .child(Spinner::new().small())
                 .child(muted("クラスタを読んでいます", cx))
                 .into_any_element(),
+        };
+        Sheet {
+            body: Some(body),
+            ..Sheet::default()
         }
     }
 

@@ -29,7 +29,9 @@ use crate::{
         muted, pin, release_list, show_path, verdict_look,
     },
     estate::{View, actions},
+    pictures::Sheet,
     space::{Kind, Load, Reviewed, Space},
+    stage::Look,
 };
 
 /// The release now and afterwards, as lists.
@@ -65,31 +67,54 @@ pub fn before_and_after(beats: &[Beat], tints: &Tints, cx: &App) -> AnyElement {
 }
 
 impl Workspace {
-    pub fn change_page(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
+    pub fn change_page(&self, space: &Space, cx: &mut Context<Self>) -> Sheet {
+        let state = match &space.reviewed {
+            Load::Ready(reviewed) => return self.result(space, reviewed, cx),
+            Load::Idle if space.playback().is_some() => {
+                muted("この記録には変更の確認が入っていません。", cx).into_any_element()
+            }
+            Load::Idle => muted(
+                "確認を始めると、クラスタの現在とこの変更を比べ、何が起きるか・止めるべきかを示します。クラスタには何も書き込みません。",
+                cx,
+            )
+            .into_any_element(),
+            Load::Busy => h_flex()
+                .gap_2()
+                .child(Spinner::new().small())
+                .child(muted("現在の状態を読み、変更後と比べています", cx))
+                .into_any_element(),
+            Load::Failed(reason) => {
+                Alert::error("review-failed", reason.clone()).title("確認できませんでした。何も分かっていないので、適用しないでください").into_any_element()
+            }
+        };
+        let ask = self.ask_review(space, cx);
+        let body = v_flex()
             .w_full()
             .gap_4()
-            .children(space.environment().map(|_| self.draft(space, cx)))
-            .child(match &space.reviewed {
-                Load::Idle if space.playback().is_some() => {
-                    muted("この記録には変更の確認が入っていません。", cx).into_any_element()
-                }
-                Load::Idle => muted(
-                    "確認を始めると、クラスタの現在とこの変更を比べ、何が起きるか・止めるべきかを示します。クラスタには何も書き込みません。",
-                    cx,
-                )
-                .into_any_element(),
-                Load::Busy => h_flex()
-                    .gap_2()
-                    .child(Spinner::new().small())
-                    .child(muted("現在の状態を読み、変更後と比べています", cx))
-                    .into_any_element(),
-                Load::Failed(reason) => {
-                    Alert::error("review-failed", reason.clone()).title("確認できませんでした。何も分かっていないので、適用しないでください").into_any_element()
-                }
-                Load::Ready(reviewed) => self.result(space, reviewed, cx),
+            .children(space.environment().map(|_| {
+                self.draft(space, cx)
+                    .child(h_flex().w_full().justify_end().child(ask))
+            }))
+            .child(state);
+        Sheet {
+            body: Some(body.into_any_element()),
+            ..Sheet::default()
+        }
+    }
+
+    fn ask_review(&self, space: &Space, cx: &mut Context<Self>) -> Button {
+        let id = space.id;
+        let is_first = space.reviewed.ready().is_none();
+        Button::new("review")
+            .label(if is_first {
+                "変更を確認する"
+            } else {
+                "確認し直す"
             })
-            .into_any_element()
+            .when(is_first, |button| button.primary())
+            .when(!is_first, |button| button.small())
+            .loading(space.reviewed.is_busy() || self.tools.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| this.review(id, cx)))
     }
 
     fn draft(&self, space: &Space, cx: &mut Context<Self>) -> Div {
@@ -193,58 +218,38 @@ impl Workspace {
                         this.edit(id, cx, |draft| draft.kind = kind);
                     }))
             }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_end()
-                    .justify_between()
-                    .gap_4()
-                    .child(inputs.min_w_0())
-                    .child(
-                        Button::new("review")
-                            .primary()
-                            .label(if space.reviewed.ready().is_some() {
-                                "確認し直す"
-                            } else {
-                                "変更を確認する"
-                            })
-                            .loading(space.reviewed.is_busy() || self.tools.is_none())
-                            .on_click(cx.listener(move |this, _, _, cx| this.review(id, cx))),
-                    ),
-            )
+            .child(inputs.min_w_0())
     }
 
-    fn result(&self, space: &Space, reviewed: &Reviewed, cx: &mut Context<Self>) -> AnyElement {
+    fn result(&self, space: &Space, reviewed: &Reviewed, cx: &mut Context<Self>) -> Sheet {
         let review = &reviewed.review;
         let (icon, color) = verdict_look(review.verdict, cx);
         let id = space.id;
+        let ask = space
+            .environment()
+            .is_some()
+            .then(|| self.ask_review(space, cx));
         let banner = h_flex()
             .w_full()
-            .items_start()
-            .gap_4()
-            .p_4()
+            .gap_3()
+            .px_3()
+            .py_1p5()
             .rounded_lg()
             .bg(color.opacity(0.12))
-            .child(Icon::new(icon).large().text_color(color))
+            .child(Icon::new(icon).size_5().flex_shrink_0().text_color(color))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
                     .child(
                         h_flex()
                             .flex_wrap()
                             .items_baseline()
-                            .gap_x_4()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_semibold()
-                                    .child(review.verdict.label()),
-                            )
-                            .child(div().font_medium().child(review.headline.clone())),
+                            .gap_x_3()
+                            .child(div().font_semibold().child(review.verdict.label()))
+                            .child(div().text_sm().font_medium().child(review.headline.clone())),
                     )
-                    .child(div().text_sm().child(review.summary.clone())),
+                    .child(div().text_xs().child(review.summary.clone())),
             )
             .child(
                 h_flex()
@@ -261,7 +266,8 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .child(muted(format!("{} に確認", clock(review.taken_at)), cx)),
+                    .child(muted(format!("{} に確認", clock(review.taken_at)), cx).text_xs())
+                    .children(ask),
             );
         let hint = |icon: IconName, title: &'static str, text: String| {
             h_flex()
@@ -290,39 +296,45 @@ impl Workspace {
                     .way_back
                     .map(|way_back| hint(IconName::Undo2, "戻すとき", way_back.to_owned())),
             );
-        v_flex()
+        let stale = reviewed.stale.clone().map(|stale| {
+            Alert::error(
+                "stale",
+                "下の内容は、いま適用されるものと合いません。確認し直してください。",
+            )
+            .title(stale)
+            .into_any_element()
+        });
+        let mut estate = (!reviewed.sites.is_empty()).then(|| {
+            card(cx)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_4()
+                        .child(heading("Terraform で変わるところ"))
+                        .child(actions(&reviewed.sites, cx)),
+                )
+                .child(self.estate(
+                    &reviewed.sites,
+                    View {
+                        is_plan: true,
+                        progress: None,
+                        findings: &review.findings,
+                    },
+                    cx,
+                ))
+                .into_any_element()
+        });
+        let story = self.story(space, reviewed, cx);
+        // A plan alone has no moments, but it has a picture of its own.
+        let body = if story.is_none() {
+            Some(estate.take().unwrap_or_else(|| div().into_any_element()))
+        } else {
+            (self.look() == Look::List).then(|| before_and_after(&reviewed.beats, &space.tints, cx))
+        };
+        let more = v_flex()
             .w_full()
             .gap_4()
-            .children(reviewed.stale.clone().map(|stale| {
-                Alert::error(
-                    "stale",
-                    "下の内容は、いま適用されるものと合いません。確認し直してください。",
-                )
-                .title(stale)
-            }))
-            .child(banner)
-            .children(self.story(space, reviewed, cx))
-            .when(!reviewed.sites.is_empty(), |page| {
-                page.child(
-                    card(cx)
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .gap_4()
-                                .child(heading("変わるところ"))
-                                .child(actions(&reviewed.sites, cx)),
-                        )
-                        .child(self.estate(
-                            &reviewed.sites,
-                            View {
-                                is_plan: true,
-                                progress: None,
-                                findings: &review.findings,
-                            },
-                            cx,
-                        )),
-                )
-            })
+            .children(estate)
             .child(hints)
             .when(!review.findings.is_empty(), |page| {
                 page.child(heading(format!(
@@ -360,7 +372,88 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, _, cx| this.save_review(id, cx))),
                     ),
             )
-            .into_any_element()
+            .children(space.environment().map(|_| {
+                self.draft(space, cx)
+                    .child(muted("変えたら「確認し直す」を押します。", cx))
+            }));
+        let top = stale.into_iter().chain([banner.into_any_element()]);
+        let top = top.chain(story.map(IntoElement::into_any_element));
+        Sheet {
+            top: top.collect(),
+            body,
+            more: Some(("指摘の詳細と適用".into(), more.into_any_element())),
+            foot: self.strip(reviewed, cx),
+        }
+    }
+
+    /// The findings in short, always in sight. Each opens what it is about.
+    fn strip(&self, reviewed: &Reviewed, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const SHOWN: usize = 3;
+        let findings = &reviewed.review.findings;
+        let left = findings.len().saturating_sub(SHOWN);
+        let first = reviewed.first_beat();
+        let has_picture = !reviewed.beats.is_empty();
+        let cards = findings.iter().take(SHOWN).enumerate();
+        let cards = cards.map(|(index, finding)| {
+            let color = level_color(finding.level, cx);
+            h_flex()
+                .id(("strip", index))
+                .flex_1()
+                .min_w_0()
+                .items_start()
+                .gap_2()
+                .p_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(color.opacity(0.5))
+                .bg(color.opacity(0.08))
+                .hover(|card| card.border_color(color))
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(|card| card.border_color(cx.theme().ring))
+                .role(gpui_kit::Role::Button)
+                .aria_label(format!("{}: {}", finding.level.label(), finding.title))
+                .child(pin(index + 1, color))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .line_clamp(2)
+                                .child(finding.title.clone()),
+                        )
+                        .child(muted(finding.impact.clone(), cx).text_xs().line_clamp(3)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !has_picture {
+                        return this.scroll_below(cx);
+                    }
+                    this.show_beat(Some(first));
+                    this.set_stage(window, cx);
+                    this.stage.update(cx, |stage, cx| stage.point_at(index, cx));
+                    cx.notify();
+                }))
+                .test_support()
+        });
+        (!findings.is_empty()).then(|| {
+            h_flex()
+                .w_full()
+                .items_stretch()
+                .gap_2()
+                .children(cards)
+                .when(left > 0, |row| {
+                    row.child(
+                        Button::new("other-findings")
+                            .small()
+                            .ghost()
+                            .label(format!("ほか {left} 件"))
+                            .on_click(cx.listener(|this, _, _, cx| this.scroll_below(cx))),
+                    )
+                })
+                .into_any_element()
+        })
     }
 
     fn finding(

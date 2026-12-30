@@ -1,11 +1,13 @@
-//! The flow: who connects on the left, the ways in, the workloads that matter
-//! in a lane each, and what those call at the right. The columns never move, so
-//! that before, during and after look alike.
+//! The picture: who connects on the left, the ways in, and then the workloads,
+//! each to the right of what calls it. Below stands where all of it runs. As
+//! far as it can, everything keeps to the room on the screen, and a thing is in
+//! the same place before, during and after a change.
 
 use std::{collections::BTreeSet, f32::consts::PI};
 
 use cutover_core::{
-    map::{Entry, Group, Role, State},
+    assess::Fate,
+    map::{Entry, Group, Replica, Role, State},
     object::ObjectId,
     scene::{Key, Mark, Scene},
 };
@@ -15,52 +17,193 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{
-    Amount, Frame, Shot, at, badge, called, counted, drawn,
+    Amount, Frame, Shot, at, badge, called,
+    floor::{self, Grain},
     ink::{At, Curve, Pen, Rect, heap},
-    lanes, mark_color, number, sign, state_color, sum, takes, tile, tiles, top_of,
+    mark_color, number, sign, standing, state_color, sum, tile, top_of,
 };
-use crate::draw::{chip, mono};
+use crate::draw::mono;
 
-const HEAD: f32 = 40.;
-const GAP: f32 = 34.;
-const PART: (f32, f32) = (148., 48.);
-const GATE: f32 = 68.;
+/// Above everything, for what is said of the picture as a whole.
+const TOP: f32 = 30.;
+const HEAD: f32 = 46.;
+const GAP: f32 = 26.;
+const GATE: f32 = 62.;
+const TILE: f32 = 48.;
+/// Between the Pods of a group.
+const SLIT: f32 = 6.;
+/// Less than this has no room for words.
+const WORDS: f32 = 30.;
 /// The widest a band of clients gets.
-const BAND: f32 = 46.;
+const BAND: f32 = 36.;
+/// The narrowest column.
+const COLUMN: f32 = 140.;
 
-/// How high the vessels of a group are: lower when there are many, or when
-/// there is no level to read.
-fn tank(group: &Group) -> f32 {
-    if group.pods.len() > 8 || !group.is_measured {
-        72.
+/// How high a Pod is, in the groups at issue and in the others. Without a
+/// height, a group is a tile with a light for every Pod. The first one that
+/// fits the screen is taken. In the last one the nodes lose their names.
+pub const FITS: [(f32, Option<f32>); 6] = [
+    (92., Some(60.)),
+    (66., Some(46.)),
+    (46., Some(46.)),
+    (46., None),
+    (20., None),
+    (20., None),
+];
+
+/// The groups in columns, each to the right of those that call it.
+fn columns(scene: &Scene, most: usize) -> Vec<Vec<&Group>> {
+    let groups = &scene.map.groups;
+    let count = groups.len();
+    let find = |key: &Key| {
+        groups.iter().position(|group| match key {
+            Key::Group(id) => group.id == *id,
+            Key::Pod(name) => group.pods.iter().any(|pod| pod.name == *name),
+            _ => false,
+        })
+    };
+    let mut calls = vec![Vec::new(); count];
+    for (from, to) in &scene.links {
+        if let (Some(from), Some(to)) = (find(from), find(to))
+            && from != to
+        {
+            calls[from].push(to);
+        }
+    }
+    // Callers before what they call. Of a circle, one call goes back.
+    let mut order = Vec::new();
+    let mut seen = vec![false; count];
+    for start in 0..count {
+        let mut path = vec![(start, 0)];
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        while let Some((group, next)) = path.last_mut() {
+            if let Some(to) = calls[*group].get(*next).copied() {
+                *next += 1;
+                if !std::mem::replace(&mut seen[to], true) {
+                    path.push((to, 0));
+                }
+            } else {
+                order.push(*group);
+                path.pop();
+            }
+        }
+    }
+    order.reverse();
+    let mut turn = vec![0; count];
+    for (index, group) in order.iter().enumerate() {
+        turn[*group] = index;
+    }
+    let mut rank = vec![0usize; count];
+    let mut is_called = vec![false; count];
+    for from in &order {
+        for to in calls[*from].iter().filter(|to| turn[**to] > turn[*from]) {
+            rank[*to] = rank[*to].max(rank[*from] + 1);
+            is_called[*to] = true;
+        }
+    }
+    let last = rank.iter().copied().max().unwrap_or(0);
+    // What works on its own stands next to what it calls, or behind the rest.
+    let has_way_in = !scene.map.entries.is_empty();
+    for index in (0..count).filter(|index| !is_called[*index]) {
+        if groups[index].role == Role::Internal && has_way_in {
+            let nearest = calls[index].iter().map(|to| rank[*to]).min();
+            rank[index] = nearest
+                .map_or(last, |nearest| nearest.saturating_sub(1))
+                .max(1);
+        }
+    }
+    let mut columns = vec![Vec::new(); most.max(1)];
+    let is_flat = rank.iter().all(|rank| *rank == 0) && !has_way_in;
+    for (index, rank) in rank.into_iter().enumerate() {
+        let column = if is_flat { index } else { rank.min(most - 1) };
+        columns[column % most].push(index);
+    }
+    columns.retain(|column| !column.is_empty());
+    // Level with its callers, so that few lines cross.
+    let mut height = vec![1.; count];
+    for column in &mut columns {
+        column.sort_by(|a, b| {
+            let level = |index: usize| {
+                let callers = (0..count).filter(|from| calls[*from].contains(&index));
+                let levels: Vec<f32> = callers
+                    .filter(|from| turn[*from] < turn[index])
+                    .map(|from| height[from])
+                    .collect();
+                match levels.len() {
+                    0 => 1.,
+                    count => levels.iter().sum::<f32>() / count as f32,
+                }
+            };
+            level(*a).total_cmp(&level(*b)).then(a.cmp(b))
+        });
+        let count = column.len() as f32;
+        for (index, group) in column.iter().enumerate() {
+            height[*group] = (index as f32 + 0.5) / count;
+        }
+    }
+    let group = |index: usize| &groups[index];
+    columns
+        .into_iter()
+        .map(|column| column.into_iter().map(group).collect())
+        .collect()
+}
+
+/// How the Pods of a group stand: how many side by side, and how large.
+struct Grid {
+    across: usize,
+    wide: f32,
+    high: f32,
+}
+
+fn grid(scene: &Scene, group: &Group, fit: usize, wide: f32) -> Option<Grid> {
+    let (front, others) = FITS[fit];
+    let high = if scene.front.contains(&group.id) {
+        front
     } else {
-        96.
+        others?
+    };
+    let (least, most) = if high < WORDS {
+        (20., 28.)
+    } else {
+        (55., 170.)
+    };
+    let inner = wide - 20.;
+    let across = ((inner + SLIT) / (least + SLIT)) as usize;
+    let across = across.min(group.pods.len()).max(1);
+    let wide = ((inner - SLIT * (across - 1) as f32) / across as f32).min(most);
+    Some(Grid { across, wide, high })
+}
+
+fn height(group: &Group, grid: Option<&Grid>) -> f32 {
+    match grid {
+        None => TILE,
+        Some(_) if group.pods.is_empty() => HEAD + 26.,
+        Some(grid) => {
+            let rows = group.pods.len().div_ceil(grid.across) as f32;
+            HEAD + rows * (grid.high + SLIT) + 4.
+        }
     }
 }
 
-/// The tiles that a lane calls, and the others.
-fn sides(scene: &Scene) -> (Vec<&Group>, Vec<&Group>) {
-    let called: BTreeSet<Key> = scene
-        .links
-        .iter()
-        .filter(|(from, _)| matches!(from, Key::Group(id) if scene.front.contains(id)))
-        .map(|(_, to)| drawn(scene, to))
-        .collect();
-    tiles(scene).partition(|group| called.contains(&Key::Group(group.id.clone())))
-}
-
-/// Next to the lanes an entry is about: between them, so that no band of
+/// Next to the groups an entry is about: between them, so that no band of
 /// clients crosses it. The only one is about them all, and does not move when
 /// it turns from one to another.
 fn beside(scene: &Scene, entry: &Entry, frame: &Frame) -> f32 {
-    let is_only = scene.map.entries.len() == 1;
-    let all = lanes(scene).filter(|_| is_only).map(|group| &group.id);
+    let all: &[Entry] = &scene.map.entries;
+    let is_only = all.len() == 1;
+    let outer = scene.map.groups.iter();
+    let outer = outer.filter(|group| is_only && group.role != Role::Internal);
     let turned = scene
         .turns
         .iter()
         .filter(|(from, _)| *from == entry.id)
         .map(|(_, id)| id);
-    let ids: BTreeSet<&ObjectId> = entry.targets.iter().chain(turned).chain(all).collect();
+    let mut ids: Vec<&ObjectId> = entry.targets.iter().chain(turned).collect();
+    ids.extend(outer.map(|group| &group.id));
+    ids.sort();
+    ids.dedup();
     let mut lanes: Vec<Rect> = ids
         .into_iter()
         .filter_map(|id| frame.boxes.get(&Key::Group(id.clone())).copied())
@@ -68,131 +211,148 @@ fn beside(scene: &Scene, entry: &Entry, frame: &Frame) -> f32 {
     lanes.sort_by(|a, b| a.y.total_cmp(&b.y));
     match lanes.len() {
         0 => f32::MAX,
-        1 => lanes[0].bottom() - 14.,
+        1 => lanes[0].bottom() + 8.,
         count => lanes[count.div_ceil(2) - 1].bottom() + GAP / 2.,
     }
 }
 
-pub fn arrange(scene: &Scene, width: f32) -> Frame {
+/// The densest arrangement that is needed for `room`, beginning with `fit`.
+pub fn arrange(scene: &Scene, width: f32, room: f32, fit: usize) -> Frame {
     let mut frame = Frame::default();
-    let (needed, others) = sides(scene);
+    for fit in fit.min(FITS.len() - 1)..FITS.len() {
+        frame = lay(scene, width, room, fit, true);
+        if frame.height <= room {
+            break;
+        }
+    }
+    frame
+}
+
+/// Only the groups and how one reaches them.
+pub fn brief(scene: &Scene, width: f32) -> Frame {
+    lay(scene, width, 0., 3, false)
+}
+
+fn lay(scene: &Scene, width: f32, room: f32, fit: usize, has_floor: bool) -> Frame {
+    let mut frame = Frame {
+        fit,
+        ..Frame::default()
+    };
     let is_open = !scene.map.entries.is_empty()
         || scene
             .map
             .groups
             .iter()
             .any(|group| group.role == Role::Serving);
+    let across = (width * 0.1).clamp(72., 108.);
+    let gate = (width * 0.145).clamp(112., 158.);
+    let from = 8. + across + 30.;
     let left = if is_open {
-        (width * 0.41).max(330.)
+        from + gate + (width * 0.095).clamp(48., 106.)
     } else {
-        18.
+        8.
     };
-    let right = if needed.is_empty() {
-        width - 12.
-    } else {
-        width - PART.0 - 80.
+    let inner = width - left - 8.;
+    let gap = (width * 0.04).clamp(28., 46.);
+    let columns = columns(scene, (((inner + gap) / (COLUMN + gap)) as usize).max(1));
+    let count = columns.len().max(1) as f32;
+    let wide = ((inner - gap * (count - 1.)) / count).min(380.);
+    let gap = ((inner - wide * count) / (count - 1.).max(1.)).min(120.);
+    let grids: Vec<Vec<(&Group, Option<Grid>)>> = columns
+        .into_iter()
+        .map(|column| {
+            let grid = |group| (group, grid(scene, group, fit, wide));
+            column.into_iter().map(grid).collect()
+        })
+        .collect();
+    let tall = |column: &[(&Group, Option<Grid>)]| {
+        let all = column
+            .iter()
+            .map(|(group, grid)| height(group, grid.as_ref()));
+        all.sum::<f32>() + GAP * (column.len().max(1) - 1) as f32
     };
-    let inner = right - left - 24.;
-    let mut y = 12.;
-    for group in lanes(scene) {
-        let count = group.pods.len();
-        let gap = 10.;
-        let across = count.min(((inner + gap) / (68. + gap)) as usize).max(1);
-        let wide = ((inner - gap * (across - 1) as f32) / across as f32).min(168.);
-        let (rows, high) = (count.div_ceil(across), tank(group));
-        let row = high + 22.;
-        let height = HEAD + if count == 0 { 44. } else { rows as f32 * row } + 8.;
-        frame.boxes.insert(
-            Key::Group(group.id.clone()),
-            Rect::new(left, y, right - left, height),
-        );
-        for (index, pod) in group.pods.iter().enumerate() {
-            frame.boxes.insert(
-                Key::Pod(pod.name.clone()),
-                Rect::new(
-                    left + 12. + (index % across) as f32 * (wide + gap),
-                    y + HEAD + (index / across) as f32 * row,
-                    wide,
-                    high,
-                ),
-            );
-        }
-        y += height + GAP;
+    let step = GATE + 12.;
+    let gates = scene.map.entries.len();
+    let mut region = grids.iter().map(|column| tall(column)).fold(150., f32::max);
+    region = region.max(step * gates as f32);
+    if is_open {
+        region = region.max(across + 60.);
     }
-    let mut bottom = (y - GAP).max(200.);
-    let radius = if counted(scene).next().is_some() {
-        (width * 0.06).clamp(46., 66.)
+    let floor = if has_floor {
+        floor::arrange(scene, width, Grain::of(fit))
     } else {
-        36.
+        floor::Floor::default()
     };
+    let needed = TOP + region + 24. + floor.height;
+    // Airy when there is room for it, but one picture and not two.
+    region += (room - needed).clamp(0., 220.);
+    let low = TOP + region;
+    for (index, column) in grids.iter().enumerate() {
+        let x = left + index as f32 * (wide + gap);
+        let mut y = TOP + (region - tall(column)) / 2.;
+        for (group, grid) in column {
+            let high = height(group, grid.as_ref());
+            let card = Rect::new(x, y, wide, high);
+            y += high + GAP;
+            frame.boxes.insert(Key::Group(group.id.clone()), card);
+            let Some(grid) = grid else {
+                frame.tiles.insert(group.id.clone());
+                continue;
+            };
+            for (index, pod) in group.pods.iter().enumerate() {
+                frame.boxes.insert(
+                    Key::Pod(pod.name.clone()),
+                    Rect::new(
+                        x + 10. + (index % grid.across) as f32 * (grid.wide + SLIT),
+                        card.y + HEAD + (index / grid.across) as f32 * (grid.high + SLIT),
+                        grid.wide,
+                        grid.high,
+                    ),
+                );
+            }
+        }
+    }
     // The middles of the entries, from the top, each clear of the others.
-    let mut gates: Vec<(f32, &Entry)> = scene
+    let mut middles: Vec<(f32, &Entry)> = scene
         .map
         .entries
         .iter()
         .map(|entry| (beside(scene, entry, &frame), entry))
         .collect();
-    gates.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    let step = GATE + 10.;
-    let mut limit = 12. + GATE / 2. + step * gates.len().saturating_sub(1) as f32;
-    bottom = bottom.max(limit + GATE / 2.);
-    limit = bottom - GATE / 2.;
-    for (middle, _) in gates.iter_mut().rev() {
+    middles.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    let mut limit = low - GATE / 2.;
+    for (middle, _) in middles.iter_mut().rev() {
         *middle = middle.min(limit);
         limit = *middle - step;
     }
-    let mut free = 12. + GATE / 2.;
-    let from = 18. + radius * 2. + 34.;
-    let wide = (left - from - 52.).clamp(112., 176.);
-    let (count, mut sum) = (gates.len(), 0.);
-    for (middle, entry) in gates {
+    let mut free = TOP + GATE / 2.;
+    let mut sum = 0.;
+    for (middle, entry) in middles {
         let middle = middle.max(free);
         free = middle + step;
         sum += middle;
         frame.boxes.insert(
             Key::Entry(entry.id.clone()),
-            Rect::new(from, middle - GATE / 2., wide, GATE),
+            Rect::new(from, middle - GATE / 2., gate, GATE),
         );
     }
     if is_open {
         // Level with the entries, as far as the words below find room.
-        let half = bottom / 2. + 6.;
-        let middle = if count == 0 { half } else { sum / count as f32 };
-        let middle = middle.clamp(half.min(12. + radius), half.max(bottom - radius - 44.));
-        frame.boxes.insert(
-            Key::Clients,
-            Rect::new(18., middle - radius, radius * 2., radius * 2.),
-        );
+        let radius = across / 2.;
+        let middle = if gates == 0 {
+            TOP + region / 2.
+        } else {
+            sum / gates as f32
+        };
+        let middle = middle.min(low - radius - 50.).max(TOP + radius);
+        frame
+            .boxes
+            .insert(Key::Clients, Rect::new(8., middle - radius, across, across));
     }
-    bottom = bottom.max(12. + needed.len() as f32 * (PART.1 + 12.));
-    let step = (bottom - 12.) / needed.len().max(1) as f32;
-    for (index, group) in needed.iter().enumerate() {
-        frame.boxes.insert(
-            Key::Group(group.id.clone()),
-            Rect::new(
-                width - PART.0 - 16.,
-                12. + step * (index as f32 + 0.5) - PART.1 / 2.,
-                PART.0,
-                PART.1,
-            ),
-        );
-    }
-    frame.height = bottom + 12.;
-    if !others.is_empty() {
-        let across = (((width - 16.) / (PART.0 + 14.)) as usize).max(1);
-        let top = bottom + 58.;
-        for (index, group) in others.iter().enumerate() {
-            frame.boxes.insert(
-                Key::Group(group.id.clone()),
-                Rect::new(
-                    18. + (index % across) as f32 * (PART.0 + 14.),
-                    top + (index / across) as f32 * (PART.1 + 12.),
-                    PART.0,
-                    PART.1,
-                ),
-            );
-        }
-        frame.height = top + others.len().div_ceil(across) as f32 * (PART.1 + 12.) + 4.;
+    frame.height = low + 24. + floor.height;
+    for (key, rect) in floor.boxes {
+        let rect = Rect::new(rect.x, rect.y + low + 24., rect.w, rect.h);
+        frame.boxes.insert(key, rect);
     }
     frame
 }
@@ -223,34 +383,60 @@ fn bands(shot: &Shot) -> Vec<(ObjectId, Curve, Option<f32>)> {
             };
             // They leave the clients one above the other.
             let side = match is_only {
-                // Around the entry, which is in the middle.
-                true if lane.middle().1 > clients.middle().1 => 1.,
+                // Around the entry, which is below.
+                true if lane.middle().1 > clients.bottom() => 1.,
                 true => -1.,
                 false => (index as f32 - last) / last,
             };
+            // Out of the circle, and at once clear of the entry in the middle.
             let from = At(
-                clients.middle().0 + clients.w / 2. * (1. - side.abs() * 0.4),
-                clients.middle().1 + side * clients.w * 0.36,
+                clients.middle().0,
+                clients.middle().1 + side * clients.w * 0.31,
             );
-            // Into the row of vessels, clear of the entry in the middle.
-            let to = At(lane.x, lane.y + (HEAD + 46.).min(lane.h * 0.55));
-            (group.id.clone(), Curve::level(from, to), width)
+            let row = (lane.h - HEAD).min(92.) * 0.45;
+            let to = At(lane.x, lane.y + HEAD + row);
+            (group.id.clone(), Curve::soon(from, to), width)
         })
         .collect()
 }
 
-fn door(lane: Rect, gate: Rect) -> At {
+/// Where an entry's ways to the groups part, when it has more than one.
+fn fork(gate: Rect) -> At {
+    At(gate.right() + 14., gate.middle().1)
+}
+
+fn way(gate: Rect, lane: Rect) -> Curve {
     // The side of the lane that is nearer to the entry.
     let near = if lane.middle().1 < gate.middle().1 {
         lane.bottom() - 16.
     } else {
         lane.y + 16.
     };
-    At(lane.x - 5., near)
+    Curve::level(fork(gate), At(lane.x - 5., near))
+}
+
+/// What nobody has seen yet lies on squared paper.
+fn blueprint(shot: &Shot, pen: &mut Pen) {
+    let color = shot.ink.info;
+    let step = 26.;
+    let (columns, rows) = ((shot.width / step) as usize, (shot.height / step) as usize);
+    for index in 1..=columns {
+        let x = index as f32 * step;
+        pen.plate(Rect::new(x, 0., 1., shot.height), 0., color.opacity(0.06));
+    }
+    for index in 1..=rows {
+        let y = index as f32 * step;
+        pen.plate(Rect::new(0., y, shot.width, 1.), 0., color.opacity(0.06));
+    }
+    let edge = Rect::new(1., 1., shot.width - 2., shot.height - 2.);
+    pen.frame(edge, 10., 1.5, color.opacity(0.7), true);
 }
 
 pub fn paint(shot: &Shot, pen: &mut Pen) {
     let ink = &shot.ink;
+    if shot.is_expected {
+        blueprint(shot, pen);
+    }
     links(shot, pen);
     let bands = bands(shot);
     for (id, curve, width) in &bands {
@@ -277,6 +463,7 @@ pub fn paint(shot: &Shot, pen: &mut Pen) {
     gates(shot, pen);
     paint_lanes(shot, pen);
     clients(shot, pen);
+    floor::paint(shot, pen);
     for (from, to, t) in shot.travellers() {
         let find = |id: &ObjectId| bands.iter().find(|(band, ..)| band == id);
         let (Some((_, back, _)), Some((_, on, _))) = (find(from), find(to)) else {
@@ -296,23 +483,27 @@ pub fn paint(shot: &Shot, pen: &mut Pen) {
 
 fn links(shot: &Shot, pen: &mut Pen) {
     let ink = &shot.ink;
-    let is_lane = |key: &Key| matches!(key, Key::Group(id) if shot.scene.front.contains(id));
-    for (from, to) in &shot.scene.links {
-        let (from, to) = (&drawn(&shot.scene, from), &drawn(&shot.scene, to));
+    // A Pod that is called by its own name stands for its group.
+    let home = |key: &Key| match key {
+        Key::Pod(name) => shot
+            .pod(name)
+            .map_or_else(|| key.clone(), |(group, _)| Key::Group(group.id.clone())),
+        _ => key.clone(),
+    };
+    let links = shot.scene.links.iter();
+    let links: BTreeSet<(Key, Key)> = links.map(|(from, to)| (home(from), home(to))).collect();
+    for (from, to) in links.iter().filter(|(from, to)| from != to) {
         let (Some(a), Some(b)) = (shot.rect(from), shot.rect(to)) else {
             continue;
         };
-        let curve = if is_lane(from) && b.x >= a.right() {
+        let curve = if b.x >= a.right() {
             Curve::level(a.right_middle(), At(b.x - 5., b.middle().1))
-        } else if is_lane(to) && b.right() <= a.x {
+        } else if b.right() <= a.x {
             Curve::level(a.left_middle(), At(b.right() + 5., b.middle().1))
-        } else if b.y >= a.bottom() {
+        } else if b.y >= a.y {
             Curve::upright(At(a.middle().0, a.bottom()), At(b.middle().0, b.y - 5.))
-        } else if a.y >= b.bottom() {
-            Curve::upright(top_of(a), At(b.middle().0, b.bottom() + 5.))
         } else {
-            // Neighbours in the row below: around the top.
-            Curve::over(top_of(a), top_of(b), 18.)
+            Curve::upright(top_of(a), At(b.middle().0, b.bottom() + 5.))
         };
         let is_new = [from, to]
             .iter()
@@ -351,21 +542,37 @@ fn gate(shot: &Shot, entry: &Entry, gate: Rect, alpha: f32, pen: &mut Pen) {
         );
         pen.curve(approach, 1.6, ink.faint.opacity(0.7 * alpha), Some(4.));
     }
-    let way = |lane: Rect| Curve::level(At(gate.right(), gate.middle().1), door(lane, gate));
+    let start = fork(gate);
+    let color = if shot.scene.mark(&Key::Entry(entry.id.clone())).is_some() {
+        ink.info
+    } else {
+        ink.faint
+    };
+    pen.line(
+        &[gate.right_middle(), start],
+        3.,
+        color.opacity(alpha),
+        None,
+    );
     for (from, id) in &shot.scene.turns {
         if *from == entry.id
             && let Some(lane) = shot.rect(&Key::Group(id.clone()))
         {
-            pen.curve(way(lane), 3., ink.faint.opacity(0.45), Some(6.));
+            pen.curve(way(gate, lane), 3., ink.bad.opacity(0.7 * alpha), Some(6.));
         }
     }
     for (group, is_open) in shot.targets(entry) {
         let Some(lane) = shot.rect(&Key::Group(group.id.clone())) else {
             continue;
         };
-        let way = way(lane);
+        let way = way(gate, lane);
         if is_open {
-            let color = shot.hue(&group.id);
+            // Grey as well, when neither it nor the group is at issue.
+            let color = if shot.is_aside(&Key::Entry(entry.id.clone())) {
+                shot.tint(&Key::Group(group.id.clone()), &group.id)
+            } else {
+                shot.hue(&group.id)
+            };
             pen.curve(way, 5., color.opacity(0.35 * alpha), None);
             for t in shot.stream(3, 1.6) {
                 let (here, ahead) = (way.at(t), way.at((t + 0.03).min(1.)));
@@ -395,13 +602,19 @@ fn gate(shot: &Shot, entry: &Entry, gate: Rect, alpha: f32, pen: &mut Pen) {
             }
         }
     }
+    // Like the points of a railway.
+    if shot.scene.turns.iter().any(|(from, _)| *from == entry.id) {
+        pen.dot(start, 7., ink.paper);
+        pen.ring(start, 7., 2.5, color.opacity(alpha));
+        pen.dot(start, 2.5, color.opacity(alpha));
+    }
 }
 
 fn paint_lanes(shot: &Shot, pen: &mut Pen) {
     let ink = &shot.ink;
     for (key, (rect, _)) in &shot.boxes {
         let Key::Group(id) = key else { continue };
-        let Some(group) = shot.lane(id) else {
+        let Some(group) = shot.group(id).filter(|_| !shot.tiles.contains(id)) else {
             continue;
         };
         let alpha = shot.alpha(key);
@@ -428,19 +641,9 @@ fn paint_lanes(shot: &Shot, pen: &mut Pen) {
     }
     for (key, (rect, _)) in &shot.boxes {
         let Key::Pod(name) = key else { continue };
-        let Some((_, pod)) = shot.pod(name) else {
-            continue;
-        };
         vessel(shot, name, *rect, pen);
-        if pod.state == State::Draining && !shot.is_still {
-            // It empties toward the clients.
-            for t in shot.stream(3, 1.2) {
-                pen.dot(
-                    At(rect.x - 2. - t * 12., rect.y + rect.h * 0.7),
-                    2.,
-                    ink.warn.opacity(1. - t),
-                );
-            }
+        if shot.is_lit(name) {
+            pen.frame(rect.inset(-3.), 11., 2., ink.focus, false);
         }
     }
 }
@@ -454,7 +657,9 @@ fn vessel(shot: &Shot, name: &str, rect: Rect, pen: &mut Pen) {
     let (state, hue) = (pod.state, shot.pod_hue(name));
     let key = Key::Pod(name.to_owned());
     let alpha = shot.alpha(&key);
-    pen.plate(rect, 9., ink.paper.opacity(alpha.max(0.6)));
+    let (corner, slit) = if rect.h < WORDS { (4., 2.) } else { (8., 3.) };
+    pen.plate(rect, corner, ink.paper.opacity(alpha.max(0.6)));
+    let inside = rect.inset(slit);
     let (coming, leaving) = (state.is_coming(), state.is_leaving());
     match shot.amount(name) {
         Amount::Known(count) => {
@@ -465,28 +670,28 @@ fn vessel(shot: &Shot, name: &str, rect: Rect, pen: &mut Pen) {
             };
             let strength = if leaving { 0.3 } else { 0.42 };
             pen.liquid(
-                rect.inset(3.),
+                inside,
                 count / shot.most() * 0.92,
                 phase,
                 hue.opacity(strength * alpha),
             );
         }
         Amount::Unknown if !coming => pen.plate(
-            rect.inset(3.),
-            6.,
+            inside,
+            corner - 2.,
             pattern_slash(ink.unknown.opacity(0.35 * alpha), 1.5, 7.),
         ),
         Amount::Unknown => {}
         // Only whose it is, and of which version.
         Amount::NotCounted => {
             let strength = if coming || leaving { 0.06 } else { 0.18 };
-            pen.plate(rect.inset(3.), 6., hue.opacity(strength * alpha));
+            pen.plate(inside, corner - 2., hue.opacity(strength * alpha));
         }
     }
     if leaving {
         pen.plate(
-            rect.inset(3.),
-            6.,
+            inside,
+            corner - 2.,
             pattern_slash(state_color(state, ink).opacity(0.22 * alpha), 1.5, 8.),
         );
     }
@@ -501,7 +706,7 @@ fn vessel(shot: &Shot, name: &str, rect: Rect, pen: &mut Pen) {
     let strong = mark.is_some() || !matches!(state, State::Ready | State::Planned(_));
     pen.frame(
         rect,
-        9.,
+        corner,
         if strong { 2. } else { 1. },
         color.opacity(alpha),
         coming || leaving,
@@ -556,7 +761,7 @@ fn clients(shot: &Shot, pen: &mut Pen) {
 }
 
 /// How many clients a dot stands for.
-pub fn per_dot(total: f32) -> f32 {
+fn per_dot(total: f32) -> f32 {
     [1., 5., 10., 50., 100., 500., 1000., 10_000.]
         .into_iter()
         .find(|per| total / per <= 160.)
@@ -567,15 +772,16 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
     let ink = &shot.ink;
     let mut all: Vec<AnyElement> = Vec::new();
     if let Some(rect) = shot.rect(&Key::Clients) {
-        all.extend(clients_label(shot, rect, rect, cx));
+        all.extend(clients_label(shot, rect, cx));
     }
     for (key, (rect, _)) in &shot.boxes {
         match key {
             Key::Entry(id) => all.extend(entry(shot, id, *rect, cx)),
             Key::Group(id) => {
-                if let Some(group) = shot.lane(id) {
-                    all.push(lane_head(shot, group, *rect, cx));
-                } else if let Some(group) = shot.group(id) {
+                let Some(group) = shot.group(id) else {
+                    continue;
+                };
+                if shot.tiles.contains(id) {
                     all.push(
                         at(*rect)
                             .opacity(shot.alpha(key))
@@ -583,37 +789,80 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                             .children(corner(shot, key))
                             .into_any_element(),
                     );
+                } else {
+                    all.push(lane_head(shot, group, *rect, cx));
                 }
             }
             Key::Pod(name) => all.extend(vessel_label(shot, name, *rect, cx)),
             _ => {}
         }
     }
-    let (needed, others) = sides(&shot.scene);
-    let title = |text: &'static str, x: f32, y: f32| {
-        at(Rect::new(x, y, 220., 16.))
-            .flex()
-            .text_xs()
-            .text_color(ink.faint)
-            // The lines pass behind it.
-            .child(div().pr_1().bg(ink.paper).child(text))
-            .into_any_element()
-    };
-    let first = |groups: &[&Group]| shot.rect(&Key::Group(groups.first()?.id.clone()));
-    if let Some(rect) = first(&others) {
-        all.push(title("ほかのワークロード", 18., rect.y - 22.));
+    all.extend(floor::labels(shot, cx));
+    for (from, to) in &shot.scene.turns {
+        let entry = shot.entry(from).into_iter();
+        let ways = entry.flat_map(|entry| {
+            let on = shot.targets(entry).into_iter();
+            on.map(|(group, _)| (&group.id, "変更後", ink.info))
+        });
+        for (id, word, color) in ways.chain([(to, "変更前", ink.bad)]) {
+            let ends = (
+                shot.rect(&Key::Entry(from.clone())),
+                shot.rect(&Key::Group(id.clone())),
+            );
+            let (Some(gate), Some(lane)) = ends else {
+                continue;
+            };
+            let middle = way(gate, lane).at(0.5);
+            all.push(
+                at(Rect::new(middle.0 - 19., middle.1 - 8., 38., 16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color)
+                    .bg(ink.paper)
+                    .text_size(px(9.5))
+                    .child(word)
+                    .into_any_element(),
+            );
+        }
     }
-    if let Some(rect) = first(&needed) {
-        all.push(title("呼び出し先", rect.x, rect.y - 20.));
+    if shot.is_expected {
+        all.push(
+            at(Rect::new(8., 6., 260., 20.))
+                .flex()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .px_2()
+                        .rounded_full()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(ink.info)
+                        .bg(ink.paper)
+                        .text_size(px(11.))
+                        .font_semibold()
+                        .child(Icon::new(IconName::Hourglass).size_3().text_color(ink.info))
+                        .child("予想図。まだ起きていません"),
+                )
+                .into_any_element(),
+        );
     }
     if shot.scene.map.groups.is_empty() {
-        all.push(title("動いているものはありません", 330., 90.));
+        all.push(
+            at(Rect::new(330., 90., 260., 20.))
+                .text_xs()
+                .text_color(ink.faint)
+                .child("動いているものはありません")
+                .into_any_element(),
+        );
     }
     all
 }
 
 /// The sign of a change, at the top right.
-pub fn corner(shot: &Shot, key: &Key) -> Option<Div> {
+fn corner(shot: &Shot, key: &Key) -> Option<Div> {
     let mark = shot.scene.mark(key)?;
     Some(
         div()
@@ -624,9 +873,9 @@ pub fn corner(shot: &Shot, key: &Key) -> Option<Div> {
     )
 }
 
-/// What the circle of clients is, under `rect`. Where nothing is counted, it
-/// has a sign instead of dots.
-pub fn clients_label(shot: &Shot, circle: Rect, rect: Rect, cx: &App) -> Vec<AnyElement> {
+/// What the circle of clients is. Where nothing is counted, it has a sign
+/// instead of dots.
+fn clients_label(shot: &Shot, circle: Rect, cx: &App) -> Vec<AnyElement> {
     let total = shot.counted_all();
     let per = total.flatten().map_or(1., |total| per_dot(total as f32));
     let sign = total.is_none().then(|| {
@@ -641,45 +890,48 @@ pub fn clients_label(shot: &Shot, circle: Rect, rect: Rect, cx: &App) -> Vec<Any
             )
             .into_any_element()
     });
-    let label = at(Rect::new(
-        rect.middle().0 - 70.,
-        rect.bottom() + 6.,
-        140.,
-        50.,
-    ))
-    .flex()
-    .flex_col()
-    .items_center()
-    .child(
-        h_flex()
-            .gap_1()
-            .when(total.is_some(), |row| {
-                row.child(Icon::new(IconName::Users).size_3p5())
-            })
-            .child(div().text_xs().child("接続元")),
-    )
-    .children(total.map(|total| {
-        div()
-            .text_sm()
-            .font_semibold()
-            .whitespace_nowrap()
-            .child(shot.told(total))
-    }))
-    .when(per > 1., |label| {
-        label.child(
-            div()
-                .text_size(px(10.))
-                .whitespace_nowrap()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("点 1 つが {per:.0}")),
+    // A band may pass behind it.
+    let words = v_flex()
+        .items_center()
+        .px_1()
+        .rounded_md()
+        .bg(shot.ink.paper.opacity(0.85))
+        .child(
+            h_flex()
+                .gap_1()
+                .when(total.is_some(), |row| {
+                    row.child(Icon::new(IconName::Users).size_3p5())
+                })
+                .child(div().text_xs().child("接続元")),
         )
-    })
-    .into_any_element();
+        .children(total.map(|total| {
+            div()
+                .text_sm()
+                .font_semibold()
+                .whitespace_nowrap()
+                .child(shot.told(total))
+        }))
+        .when(per > 1., |label| {
+            label.child(
+                div()
+                    .text_size(px(10.))
+                    .whitespace_nowrap()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("点 1 つが {per:.0}")),
+            )
+        });
+    let wide = circle.right() + 24.;
+    let label = at(Rect::new(0., circle.bottom() + 6., wide, 50.))
+        .flex()
+        .justify_center()
+        .items_start()
+        .child(words)
+        .into_any_element();
     sign.into_iter().chain([label]).collect()
 }
 
 /// A way in: what people type, what it is in the cluster, and its address.
-pub fn entry(shot: &Shot, id: &ObjectId, rect: Rect, cx: &App) -> Option<AnyElement> {
+fn entry(shot: &Shot, id: &ObjectId, rect: Rect, cx: &App) -> Option<AnyElement> {
     let ink = &shot.ink;
     let entry = shot.entry(id)?;
     let key = Key::Entry(id.clone());
@@ -704,7 +956,7 @@ pub fn entry(shot: &Shot, id: &ObjectId, rect: Rect, cx: &App) -> Option<AnyElem
                 v_flex()
                     .size_full()
                     .justify_center()
-                    .px_3()
+                    .px_2()
                     .gap_0p5()
                     .rounded_xl()
                     .border_2()
@@ -758,142 +1010,128 @@ fn lane_head(shot: &Shot, group: &Group, rect: Rect, cx: &App) -> AnyElement {
     let is_emptying = old
         .flat_map(|old| &old.pods)
         .any(|pod| shot.boxes.contains_key(&Key::Pod(pod.name.clone())));
+    let small = |text: String| div().flex_shrink_0().text_size(px(10.5)).child(text);
     at(rect)
         .opacity(shot.alpha(&key))
         .child(
-            h_flex()
-                .h(px(HEAD - 4.))
-                .px_3()
-                .gap_2()
-                .child(div().flex_shrink_0().size_2p5().rounded_sm().bg(hue))
+            v_flex()
+                .h(px(HEAD))
+                .px(px(10.))
+                .pt_1()
                 .child(
-                    div()
-                        .min_w(px(40.))
-                        .truncate()
-                        .text_sm()
-                        .font_semibold()
-                        .child(group.name().to_owned()),
+                    h_flex()
+                        .gap_1p5()
+                        .child(div().flex_shrink_0().size_2p5().rounded_sm().bg(hue))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                // Names differ in their last letters.
+                                .text_ellipsis_start()
+                                .text_sm()
+                                .font_semibold()
+                                .child(group.name().to_owned()),
+                        )
+                        .children(sum(group).map(|sum| small(sum).font_semibold())),
                 )
                 .child(
-                    mono(group.tag.clone(), cx)
-                        .min_w_0()
-                        .truncate()
-                        .text_color(ink.faint),
-                )
-                .child(div().flex_1())
-                .children(sum(group).map(|sum| div().flex_shrink_0().text_xs().child(sum)))
-                .child(chip(
-                    group.role.label(),
-                    if serves { hue } else { ink.faint },
-                )),
+                    h_flex()
+                        .gap_1p5()
+                        .text_color(ink.faint)
+                        .child(
+                            mono(group.tag.clone(), cx)
+                                .text_size(px(10.5))
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(small(standing(group)))
+                        .child(div().flex_1())
+                        // Where there is no room, the arrow tells it.
+                        .when(!serves || rect.w > 170., |row| {
+                            row.child(
+                                small(group.role.label().to_owned())
+                                    .when(serves, |role| role.text_color(hue).font_semibold()),
+                            )
+                        }),
+                ),
         )
         .when(group.pods.is_empty() && !is_emptying, |lane| {
             lane.child(
                 div()
-                    .px_3()
+                    .px(px(10.))
                     .text_xs()
                     .text_color(ink.faint)
                     .child("Pod はありません"),
             )
         })
+        .children(corner(shot, &key))
         .into_any_element()
+}
+
+/// What there is to say of a Pod that its sign does not.
+fn note(group: &Group, pod: &Replica) -> Option<String> {
+    let is_quiet = matches!(pod.state, State::Ready | State::Planned(Fate::Keeps));
+    let is_mixed = group.pods.iter().any(|pod| pod.is_old);
+    match (is_quiet, is_mixed) {
+        (false, _) => Some(pod.state.label().to_owned()),
+        (true, true) => Some(pod.tag.clone()),
+        (true, false) => None,
+    }
 }
 
 fn vessel_label(shot: &Shot, name: &str, rect: Rect, cx: &App) -> Option<AnyElement> {
     let ink = &shot.ink;
     let key = Key::Pod(name.to_owned());
     let (group, pod) = shot.pod(name)?;
+    let is_low = rect.h < 60.;
     let count = number(group, pod);
-    let is_open = pod.state.is_coming() || shot.scene.nodes.known().is_some();
-    let node = pod.node.clone().unwrap_or_else(|| {
-        if is_open {
-            "ノード未定"
-        } else {
-            "ノード不明"
-        }
-        .to_owned()
-    });
-    let small = rect.w < 90.;
-    let state = pod.state.label();
     let line = |text: String| {
         div()
             .max_w_full()
             .truncate()
-            .text_size(px(10.))
+            .text_size(px(9.5))
+            .line_height(relative(1.2))
             .text_color(ink.faint)
             .child(text)
     };
-    let body = v_flex().flex_1().min_w_0().items_center().justify_center();
-    let body = match &count {
-        Some(count) => {
-            // As large as the number fits.
-            let digits = count.chars().count().max(1) as f32;
-            let size = ((rect.w - 14.) / (digits * 0.64)).min(rect.h * 0.27);
-            body.child(
+    let words = (rect.h >= WORDS).then(|| {
+        let note = note(group, pod).filter(|_| !is_low || count.is_none());
+        let head = h_flex()
+            .w_full()
+            .gap_0p5()
+            .child(
+                mono(called(pod, rect.w - 30.), cx)
+                    .text_size(px(10.))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(sign(pod.state, shot).size_3p5().flex_shrink_0());
+        let size: f32 = if is_low { 14. } else { 19. };
+        v_flex()
+            .size_full()
+            .px(px(5.))
+            .py(px(3.))
+            .items_center()
+            .justify_between()
+            .child(head)
+            .children(count.map(|count| {
+                // As large as the number fits.
+                let digits = count.chars().count().max(1) as f32;
                 div()
-                    .text_size(px(size))
+                    .text_size(px(size.min((rect.w - 10.) / (digits * 0.64))))
                     .whitespace_nowrap()
                     .line_height(relative(1.1))
                     .font_semibold()
-                    .child(count.clone()),
-            )
-            .child(line(state.to_owned()))
-        }
-        None => body.child(div().text_xs().whitespace_nowrap().child(state)),
-    };
+                    .child(count)
+            }))
+            .child(line(note.unwrap_or_default()))
+    });
     Some(
-        at(Rect::new(rect.x, rect.y, rect.w, rect.h + 20.))
+        at(rect)
             .opacity(shot.alpha(&key))
-            .child(
-                v_flex()
-                    .h(px(rect.h))
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .when(!small, |head| {
-                                head.child(
-                                    Icon::new(IconName::Container).size_3p5().flex_shrink_0(),
-                                )
-                            })
-                            .child(
-                                mono(called(pod, rect.w - 58.), cx)
-                                    .text_size(px(10.5))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate(),
-                            )
-                            .child(sign(pod.state, shot).flex_shrink_0()),
-                    )
-                    .child(body.when(pod.is_old, |body| {
-                        body.child(line(format!("前の版 {}", pod.tag)))
-                    })),
-            )
-            .child(
-                h_flex()
-                    .h(px(20.))
-                    .gap_1()
-                    .text_color(ink.faint)
-                    .child(Icon::new(IconName::Server).size_3().flex_shrink_0())
-                    .child(
-                        mono(node, cx)
-                            .text_size(px(10.))
-                            .min_w_0()
-                            .truncate()
-                            .text_ellipsis_start(),
-                    ),
-            )
-            .children(corner(shot, &key))
+            .children(words)
             .into_any_element(),
     )
-}
-
-/// Used by the other looks as well: whether an arrow may point there.
-pub fn is_target(shot: &Shot, entry: &Entry, id: &ObjectId, state: State) -> bool {
-    takes(state)
-        && shot
-            .targets(entry)
-            .iter()
-            .any(|(target, _)| target.id == *id)
 }

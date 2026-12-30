@@ -77,6 +77,17 @@ impl Curve {
         }
     }
 
+    /// Like `level`, but at the height of its end as soon as it can be.
+    pub fn soon(from: At, to: At) -> Self {
+        let wide = to.0 - from.0;
+        Self {
+            from,
+            to,
+            a: At(from.0 + wide * 0.12, to.1),
+            b: At(from.0 + wide * 0.5, to.1),
+        }
+    }
+
     pub fn upright(from: At, to: At) -> Self {
         let half = (to.1 - from.1) / 2.;
         Self {
@@ -84,17 +95,6 @@ impl Curve {
             to,
             a: At(from.0, from.1 + half),
             b: At(to.0, to.1 - half),
-        }
-    }
-
-    /// Up and over, like something thrown.
-    pub fn over(from: At, to: At, height: f32) -> Self {
-        let top = from.1.min(to.1) - height;
-        Self {
-            from,
-            to,
-            a: At(from.0 + (to.0 - from.0) * 0.2, top),
-            b: At(from.0 + (to.0 - from.0) * 0.8, top),
         }
     }
 
@@ -120,6 +120,8 @@ pub struct Ink {
     pub warn: Hsla,
     pub info: Hsla,
     pub unknown: Hsla,
+    /// Of what somebody points at.
+    pub focus: Hsla,
     pub is_dark: bool,
 }
 
@@ -136,6 +138,7 @@ impl Ink {
             warn: theme.warning,
             info: theme.info,
             unknown: theme.magenta,
+            focus: theme.ring,
             is_dark: theme.is_dark(),
         }
     }

@@ -9,7 +9,7 @@ use cutover_core::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, alert::Alert, button::*,
-    chart::AreaChart, h_flex, slider::Slider, v_flex,
+    chart::AreaChart, h_flex, slider::Slider, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -20,7 +20,12 @@ use crate::{
     draw::{Tints, card, clock, event_color, heading, muted, release_list, stamp, step_mark},
     estate::View,
     icons,
+    pictures::Sheet,
     space::{Playback, Space, Tape},
+    stage::{
+        Look,
+        ink::{At, Pen},
+    },
 };
 
 /// More points than this cannot be told apart on the screen.
@@ -28,7 +33,7 @@ const POINTS: usize = 240;
 const EVENTS: usize = 200;
 
 impl Workspace {
-    pub fn live_page(&self, space: &Space, cx: &mut Context<Self>) -> AnyElement {
+    pub fn live_page(&self, space: &Space, cx: &mut Context<Self>) -> Sheet {
         let Some(watch) = &space.watch else {
             return self.waiting(space, cx);
         };
@@ -57,57 +62,63 @@ impl Workspace {
             .reviewed
             .ready()
             .map_or(&[][..], |reviewed| &reviewed.sites);
-        v_flex()
-            .w_full()
-            .gap_4()
-            .children(self.lost(space, cx))
-            .children(space.playback().map(|playback| self.player(space.id, playback, watch, cx)))
-            .children(space.follow.as_ref().map(|follow| {
-                let folder = follow.folder.clone();
-                let id = space.id;
-                h_flex()
-                    .justify_between()
-                    .gap_3()
-                    .child(muted(
+        let mut top: Vec<AnyElement> = self.lost(space, cx).into_iter().collect();
+        top.extend(space.playback().and_then(|playback| ends(playback, cx)));
+        top.extend(space.follow.as_ref().map(|follow| {
+            let folder = follow.folder.clone();
+            let id = space.id;
+            h_flex()
+                .justify_between()
+                .gap_3()
+                .child(
+                    muted(
                         match &follow.tape {
                             Tape::Running(_) => "動きを記録しています。ほかの画面に移っても続きます。Cutover を終了すると止まり、次に開いたときに続きから見守れます。".to_owned(),
                             Tape::Broken(reason) => format!("記録は途中で止まりました。画面の表示は続きます。{reason}"),
                         },
                         cx,
-                    ).flex_1().min_w_0())
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap_2()
-                            .child(
-                                Button::new("show-folder")
-                                    .small()
-                                    .icon(IconName::FolderOpen)
-                                    .label("記録を開く")
-                                    .on_click(move |_, _, cx| cx.reveal_path(&folder)),
-                            )
-                            .child(
-                                Button::new("stop-follow")
-                                    .small()
-                                    .label("見守りを終える")
-                                    .on_click(cx.listener(move |this, _, _, cx| this.stop_following(id, cx))),
-                            ),
                     )
-            }))
-            .children(watch.finished_at.map(|at| finished(space, at, watch, &steps, cx)))
-            .when(!steps.is_empty(), |page| {
-                page.child(
-                    card(cx)
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .gap_4()
-                                .child(heading("進み具合").flex_shrink_0())
-                                .children(way_back.map(|way_back| way_back.min_w_0().text_xs())),
-                        )
-                        .child(pipeline(&steps, cx)),
+                    .text_xs()
+                    .flex_1()
+                    .min_w_0(),
                 )
-            })
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(
+                            Button::new("show-folder")
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .label("記録を開く")
+                                .on_click(move |_, _, cx| cx.reveal_path(&folder)),
+                        )
+                        .child(
+                            Button::new("stop-follow")
+                                .small()
+                                .label("見守りを終える")
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.stop_following(id, cx)),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        }));
+        top.extend(
+            watch
+                .finished_at
+                .map(|at| finished(space, at, watch, &steps, cx).into_any_element()),
+        );
+        if !steps.is_empty() {
+            top.push(pipeline(&steps, cx).into_any_element());
+        }
+        let list = (self.look() == Look::List).then(|| {
+            let scene = watch.scene();
+            release_list(&scene, &space.tints, scene.map.most_load(), cx).into_any_element()
+        });
+        let more = v_flex()
+            .w_full()
+            .gap_4()
             .when(awaited || progress.is_some(), |page| {
                 page.child(terraform(progress, cx).when(!sites.is_empty(), |card| {
                     card.child(self.estate(
@@ -121,15 +132,6 @@ impl Workspace {
                     ))
                 }))
             })
-            .child(self.picture(
-                "リリースの全体",
-                |cx| {
-                    let scene = watch.scene();
-                    release_list(&scene, &space.tints, scene.map.most_load(), cx)
-                        .into_any_element()
-                },
-                cx,
-            ))
             .child(
                 h_flex()
                     .w_full()
@@ -143,28 +145,52 @@ impl Workspace {
                             }),
                     ),
             )
-            .into_any_element()
+            .children(way_back);
+        let player = space
+            .playback()
+            .map(|playback| self.player(space.id, playback, watch, &space.tints, cx));
+        let trend = v_flex().flex_1().min_w_0().gap_1().children(player);
+        let trend = if space.playback().is_none() {
+            trend.child(
+                div()
+                    .h(px(56.))
+                    .child(trend_line(watch, None, &space.tints, cx)),
+            )
+        } else {
+            trend
+        };
+        let foot =
+            h_flex()
+                .w_full()
+                .gap_5()
+                .child(trend)
+                .child(latest(&events, watch.last.taken_at, cx));
+        Sheet {
+            top,
+            body: list,
+            more: Some(("推移とできごと".into(), more.into_any_element())),
+            foot: Some(foot.into_any_element()),
+        }
     }
 
-    fn player(&self, id: u64, playback: &Playback, watch: &Watch, cx: &mut Context<Self>) -> Div {
+    fn player(
+        &self,
+        id: u64,
+        playback: &Playback,
+        watch: &Watch,
+        tints: &Tints,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (at, all) = (playback.at, playback.length());
         let ended = at + 1 == all;
-        let reason = playback.recording.ended.as_deref();
-        let cut_short = reason.is_none().then(|| {
-            Alert::warning(
-                "cut-short",
-                "記録している途中で Cutover が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。cutover watch を Ctrl+C で止めたときも、こうなります。",
-            )
-            .title("この記録は、終わりが欠けています")
-        });
-        let reason = reason.filter(|reason| ended && !reason.is_empty());
         let track = (all > 1).then(|| {
             v_flex()
-                .flex_1()
-                .min_w(px(160.))
-                // The marks take their room from below as well, so that the
-                // slider stays level with the buttons.
-                .pb(px(10.))
+                .w_full()
+                .child(
+                    div()
+                        .h(px(34.))
+                        .child(trend_line(watch, Some(playback), tints, cx)),
+                )
                 .child(marks(playback, &watch.events, cx))
                 .child(
                     Slider::new(&self.slider)
@@ -173,7 +199,6 @@ impl Workspace {
                 )
         });
         let controls = h_flex()
-            .w_full()
             .gap_3()
             .child(
                 Button::new("play")
@@ -194,16 +219,19 @@ impl Workspace {
             .child(
                 Button::new("step-back")
                     .small()
-                    .label("1 つ戻る")
+                    .icon(IconName::ChevronLeft)
+                    .tooltip("1 つ戻る")
+                    .accessibility_label("1 つ戻る")
                     .on_click(cx.listener(move |this, _, _, cx| this.step(id, -1, cx))),
             )
             .child(
                 Button::new("step")
                     .small()
-                    .label("1 つ進む")
+                    .icon(IconName::ChevronRight)
+                    .tooltip("1 つ進む")
+                    .accessibility_label("1 つ進む")
                     .on_click(cx.listener(move |this, _, _, cx| this.step(id, 1, cx))),
             )
-            .children(track.map(|track| track.mx_2()))
             .child(muted(format!("記録 {} / {all}", at + 1), cx))
             .children(
                 playback
@@ -212,13 +240,123 @@ impl Workspace {
                     .get(at)
                     .map(|state| muted(format!("{} の状態", clock(state.taken_at)), cx)),
             );
-        v_flex()
+        h_flex()
             .w_full()
-            .gap_3()
-            .children(cut_short)
-            .child(controls)
-            .children(reason.map(|reason| muted(format!("記録はここまでです。{reason}。"), cx)))
+            .gap_5()
+            .child(controls.flex_shrink_0())
+            .children(track.map(|track| track.flex_1().min_w_0()))
     }
+}
+
+/// How a recording ends, when there is something to say about it.
+fn ends(playback: &Playback, cx: &App) -> Option<AnyElement> {
+    let Some(reason) = playback.recording.ended.as_deref() else {
+        return Some(
+            Alert::warning(
+                "cut-short",
+                "記録している途中で Cutover が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。cutover watch を Ctrl+C で止めたときも、こうなります。",
+            )
+            .title("この記録は、終わりが欠けています")
+            .into_any_element(),
+        );
+    };
+    let is_last = playback.at + 1 == playback.length();
+    (is_last && !reason.is_empty()).then(|| {
+        muted(format!("記録はここまでです。{reason}。"), cx)
+            .text_xs()
+            .into_any_element()
+    })
+}
+
+/// What was counted for each group up to now, on the same scale of time as the
+/// slider. Where nobody could count there is no line.
+fn trend_line(
+    watch: &Watch,
+    playback: Option<&Playback>,
+    tints: &Tints,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let samples = &watch.samples;
+    let (first, last) = (samples.first(), samples.last());
+    let all = first.zip(last).map_or(1., |(first, last)| {
+        last.at.duration_since(first.at).as_secs_f32().max(1.)
+    });
+    let place = |at: Timestamp| match playback {
+        Some(playback) => {
+            let states = &playback.recording.states;
+            let index = states.partition_point(|state| state.taken_at < at);
+            index as f32 / (states.len().max(2) - 1) as f32
+        }
+        None => first.map_or(0., |first| at.duration_since(first.at).as_secs_f32() / all),
+    };
+    let names: BTreeSet<&String> = samples.iter().flat_map(|one| one.groups.keys()).collect();
+    let most = samples.iter().flat_map(|one| one.groups.values());
+    let most = most.max().copied().unwrap_or(0).max(1) as f32;
+    let is_dark = cx.theme().is_dark();
+    let lines: Vec<(Hsla, Vec<Vec<At>>)> = names
+        .into_iter()
+        .map(|name| {
+            let known = samples.chunk_by(|a, b| {
+                let unseen = watch.gaps.iter().any(|(from, _)| *from == a.at);
+                !unseen && a.groups.contains_key(name) == b.groups.contains_key(name)
+            });
+            let lines = known.map(|part| {
+                let points = part.iter().filter_map(|one| {
+                    Some(At(place(one.at), 1. - *one.groups.get(name)? as f32 / most))
+                });
+                points.collect::<Vec<At>>()
+            });
+            let lines = lines.filter(|line| !line.is_empty()).collect();
+            (tints.of(name, is_dark), lines)
+        })
+        .collect();
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (wide, high): (f32, f32) = (bounds.size.width.into(), bounds.size.height.into());
+            let mut pen = Pen {
+                window,
+                origin: bounds.origin,
+            };
+            let spot = |at: &At| At(at.0 * wide, 3. + at.1 * (high - 6.));
+            for (color, parts) in &lines {
+                for part in parts {
+                    let points: Vec<At> = part.iter().map(spot).collect();
+                    pen.line(&points, 2., *color, None);
+                    if let Some(end) = points.last() {
+                        pen.dot(*end, 3., *color);
+                    }
+                }
+            }
+        },
+    )
+    .size_full()
+}
+
+/// The last things that happened, always in sight.
+fn latest(events: &[&Event], today: Timestamp, cx: &App) -> Div {
+    let rows = events.iter().rev().take(3).map(|event| {
+        h_flex()
+            .gap_1p5()
+            .text_xs()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size_1p5()
+                    .rounded_full()
+                    .bg(event_color(event.kind, cx)),
+            )
+            .child(muted(stamp(event.at, today), cx).text_xs().flex_shrink_0())
+            .child(div().min_w_0().truncate().child(event.text.clone()))
+    });
+    v_flex()
+        .w(px(330.))
+        .flex_shrink_0()
+        .gap_0p5()
+        .children(rows)
+        .when(events.is_empty(), |list| {
+            list.child(muted("まだ何も変わっていません", cx).text_xs())
+        })
 }
 
 /// What has happened so far, above the place in the recording where it did.
@@ -261,27 +399,18 @@ fn pipeline(steps: &[Step], cx: &App) -> Div {
         StepState::Problem => theme.danger,
     };
     let is_past = |step: &Step| !matches!(step.state, StepState::Waiting | StepState::Doing);
-    let track = |before: Option<&Step>, after: Option<&Step>| {
-        let line = div().flex_1().h(px(3.));
-        match (before, after) {
-            (Some(before), Some(_)) if is_past(before) => line.bg(color(before.state)),
-            (Some(_), Some(_)) => line.bg(theme.border),
-            _ => line,
-        }
-    };
+    let count = steps.len();
+    let is_long = count > 4;
     h_flex()
         .w_full()
-        .items_start()
-        .flex_wrap()
-        .gap_y_4()
-        .children(steps.iter().enumerate().map(|(index, step)| {
-            let before = index.checked_sub(1).and_then(|index| steps.get(index));
+        .gap_2()
+        .children(steps.iter().enumerate().flat_map(|(index, step)| {
             let color = color(step.state);
             let waits = step.state == StepState::Waiting;
             let sign = div()
                 .relative()
                 .flex_shrink_0()
-                .size_10()
+                .size_8()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -294,7 +423,7 @@ fn pipeline(steps: &[Step], cx: &App) -> Div {
                 } else {
                     color.opacity(0.14)
                 })
-                .child(Icon::new(icons::step(step.kind)).size_5().text_color(color))
+                .child(Icon::new(icons::step(step.kind)).size_4().text_color(color))
                 .when(!waits, |sign| {
                     sign.child(
                         div()
@@ -306,35 +435,44 @@ fn pipeline(steps: &[Step], cx: &App) -> Div {
                             .child(step_mark(step.state, cx)),
                     )
                 });
-            v_flex()
-                .flex_1()
-                .min_w(px(132.))
-                .items_center()
-                .gap_1p5()
+            let words = format!("{}: {}", step.title, step.detail);
+            let part = h_flex()
+                .id(("step-of", index))
+                // The shortest title in one line.
+                .min_w(px(108.))
+                .gap_2()
+                .child(sign)
                 .child(
-                    h_flex()
-                        .w_full()
-                        .child(track(before, Some(step)))
-                        .child(sign)
-                        .child(track(Some(step), steps.get(index + 1))),
+                    v_flex()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_clamp(2)
+                                .when(waits, |title| title.text_color(theme.muted_foreground))
+                                .when(step.state == StepState::Doing, |title| {
+                                    title.font_semibold()
+                                })
+                                .child(step.title.clone()),
+                        )
+                        .child(
+                            muted(step.detail.clone(), cx)
+                                .text_size(px(10.5))
+                                .truncate(),
+                        ),
                 )
-                .child(
-                    div()
-                        .px_1()
-                        .text_sm()
-                        .text_center()
-                        .when(waits, |title| title.text_color(theme.muted_foreground))
-                        .when(step.state == StepState::Doing, |title| {
-                            title.font_semibold()
-                        })
-                        .child(step.title.clone()),
-                )
-                .child(
-                    muted(step.detail.clone(), cx)
-                        .px_1()
-                        .text_xs()
-                        .text_center(),
-                )
+                .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+                .into_any_element();
+            let line = (index + 1 < count).then(|| {
+                div()
+                    .flex_1()
+                    .min_w(px(if is_long { 8. } else { 24. }))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(if is_past(step) { color } else { theme.border })
+                    .into_any_element()
+            });
+            [Some(part), line].into_iter().flatten()
         }))
 }
 
@@ -386,14 +524,14 @@ fn finished(space: &Space, at: Timestamp, watch: &Watch, steps: &[Step], cx: &Ap
         (
             IconName::TriangleAlert,
             cx.theme().warning,
-            format!("変更は {at}に終わりましたが、下の「進み具合」に確かめることが残っています"),
+            format!("変更は {at}に終わりましたが、下の進み具合に確かめることが残っています"),
         )
     } else {
         (
             IconName::CircleX,
             cx.theme().danger,
             format!(
-                "変更は {at}に終わりましたが、その後で Pod の状態が変わりました。「進み具合」と「できごと」を確かめてください"
+                "変更は {at}に終わりましたが、その後で Pod の状態が変わりました。下の進み具合と「できごと」を確かめてください"
             ),
         )
     };
@@ -405,7 +543,9 @@ fn finished(space: &Space, at: Timestamp, watch: &Watch, steps: &[Step], cx: &Ap
         .w_full()
         .items_start()
         .gap_3()
-        .p_4()
+        .px_3()
+        .py_1p5()
+        .text_sm()
         .rounded_lg()
         .bg(color.opacity(0.12))
         .child(Icon::new(icon).text_color(color))
