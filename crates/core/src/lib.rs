@@ -16,5 +16,6 @@ pub mod recording;
 pub mod relay;
 pub mod report;
 pub mod review;
+pub mod scene;
 pub mod tf;
 pub mod watch;

@@ -8,9 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use cutover_core::{
     assess::{Assessment, Fate, Input, Level, Verdict, assess},
     live::{Endpoint, Fetched, LiveState, Node, Pod, RelayPresence, Release, Resources},
+    map::{Role, State},
     object::ManifestSet,
     phase::Phase,
+    recording::Recording,
     relay::Topology,
+    scene::{Beat, Key, Mark, Scene, story},
 };
 use serde_json::json;
 
@@ -857,4 +860,198 @@ fn a_secret_that_is_not_there_is_stopped() {
         "missing-secrets",
         Level::Stop,
     );
+}
+
+/// The pictures of `before` → `after` on a healthy cluster.
+fn pictures(before: &str, after: &str) -> (Scene, Vec<Beat>) {
+    let recording = Recording::parse(include_str!("recordings/moved.jsonl")).unwrap();
+    let mut review = recording.review.unwrap();
+    review.before = manifests(before);
+    review.after = manifests(after);
+    review.live = Fetched::Known(healthy(before, 3));
+    (Scene::planned(&review), story(&review))
+}
+
+fn part(name: &str) -> Key {
+    Key::Part(name.into())
+}
+
+fn group(name: &str) -> Key {
+    Key::Group(name.into())
+}
+
+fn sessions(beat: &Beat) -> Vec<(String, State, Option<u64>)> {
+    beat.scene
+        .map
+        .groups
+        .iter()
+        .flat_map(|group| &group.relays)
+        .map(|relay| (relay.name.clone(), relay.state, relay.sessions))
+        .collect()
+}
+
+#[test]
+fn the_picture_knows_who_calls_whom() {
+    let (scene, _) = pictures("prepared", "cutover");
+    for (from, to) in [
+        (group("main"), part("redis")),
+        (group("main"), part("vts")),
+        (group("next"), part("vts")),
+        (part("bot-dispatcher"), part("vts")),
+        // In the ConfigMap it reads.
+        (part("bot-dispatcher"), part("recorder")),
+    ] {
+        assert!(
+            scene.links.contains(&(from.clone(), to.clone())),
+            "{from:?} → {to:?} in {:?}",
+            scene.links
+        );
+    }
+    assert!(scene.links.iter().all(|(from, to)| from != to));
+}
+
+#[test]
+fn the_picture_marks_what_a_change_touches() {
+    let (prepare, _) = pictures("steady", "prepared");
+    assert_eq!(prepare.mark(&group("next")), Some(Mark::Adds));
+    assert_eq!(
+        prepare.mark(&Key::Relay("moqt-relay-next-0".into())),
+        Some(Mark::Adds)
+    );
+    assert_eq!(prepare.mark(&Key::Relay("moqt-relay-0".into())), None);
+
+    let (cutover, _) = pictures("prepared", "cutover");
+    assert_eq!(cutover.mark(&Key::Address), Some(Mark::Redirects));
+    assert_eq!(
+        cutover.mark(&Key::Relay("moqt-relay-0".into())),
+        Some(Mark::Removes)
+    );
+    assert_eq!(cutover.mark(&Key::Relay("moqt-relay-next-0".into())), None);
+
+    let (ingest, _) = pictures("steady", "ingest-image");
+    assert_eq!(ingest.mark(&part("ingest-gateway")), Some(Mark::Restarts));
+    assert_eq!(ingest.mark(&part("vts")), None);
+}
+
+/// A change the picture has no place for must not get lost.
+#[test]
+fn every_change_is_in_the_picture_or_counted() {
+    for (before, after) in [
+        ("single", "prepared"),
+        ("prepared", "cutover"),
+        ("cutover", "single"),
+        ("single", "scaled"),
+        ("cutover", "no-shared-address"),
+        ("cutover", "dispatcher-store"),
+    ] {
+        let (scene, _) = pictures(before, after);
+        let mut shown: BTreeSet<String> = scene
+            .marks
+            .values()
+            .flatten()
+            .map(|(_, target)| target.clone())
+            .collect();
+        shown.extend(scene.elsewhere.iter().cloned());
+        for change in judge(before, after).changes {
+            assert!(
+                shown.contains(&change.id.to_string()),
+                "{before} → {after}: {} is missing",
+                change.id
+            );
+        }
+    }
+}
+
+#[test]
+fn the_story_of_a_cutover_moves_every_session() {
+    let (_, story) = pictures("prepared", "cutover");
+    let titles: Vec<&str> = story.iter().map(|beat| beat.title).collect();
+    assert_eq!(
+        titles,
+        [
+            "いま",
+            "変わるところ",
+            "適用した直後",
+            "落ち着いた後（予想）"
+        ]
+    );
+    let total = |beat: &Beat| -> Option<u64> {
+        sessions(beat)
+            .iter()
+            .map(|(_, _, sessions)| *sessions)
+            .sum()
+    };
+    let before = total(&story[0]);
+    assert!(before > Some(0));
+    assert_eq!(total(&story[3]), before);
+    assert!(
+        sessions(&story[2])
+            .iter()
+            .any(|(name, state, sessions)| name == "moqt-relay-0"
+                && *state == State::Draining
+                && *sessions == Some(10))
+    );
+    // The old relays are gone, and their group is still in the picture.
+    let main = &story[3].scene.map.groups[0];
+    assert_eq!((main.role, main.relays.len()), (Role::Stopped, 0));
+}
+
+#[test]
+fn the_story_says_when_nobody_can_take_new_clients() {
+    let (_, story) = pictures("steady", "cutover");
+    assert!(
+        story[2].text.contains("受けられるリレーがありません"),
+        "{}",
+        story[2].text
+    );
+    let (_, story) = pictures("prepared", "outage");
+    assert!(story[3].text.contains("切れたまま"), "{}", story[3].text);
+    let (_, story) = pictures("steady", "prepared");
+    assert!(
+        story[2].text.contains("いまの接続には触れません"),
+        "{}",
+        story[2].text
+    );
+}
+
+/// What nobody could count is not made up afterwards.
+#[test]
+fn the_story_does_not_invent_a_count() {
+    let recording = Recording::parse(include_str!("recordings/moved.jsonl")).unwrap();
+    let mut review = recording.review.unwrap();
+    let Fetched::Known(live) = &mut review.live else {
+        panic!("the cluster is in the recording")
+    };
+    live.sessions = Fetched::Unavailable("no".into());
+    let story = story(&review);
+    let last = story.last().unwrap();
+    assert!(
+        last.scene
+            .map
+            .groups
+            .iter()
+            .filter(|group| group.role == Role::Serving)
+            .flat_map(|group| &group.relays)
+            .all(|relay| relay.sessions.is_none())
+    );
+    assert!(last.text.contains("分かりません"), "{}", last.text);
+}
+
+#[test]
+fn a_finding_points_at_what_it_is_about() {
+    let (before, after) = ("prepared", "cutover");
+    let (scene, _) = pictures(before, after);
+    let mut pointed = 0;
+    for finding in judge_with(before, after, |_| {}, BTreeMap::new()).findings {
+        let keys = scene.about(&finding);
+        pointed += usize::from(!keys.is_empty());
+        if finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("relay-next-1.example.com"))
+        {
+            assert!(keys.contains(&Key::Relay("moqt-relay-next-1".into())));
+        }
+    }
+    assert!(pointed > 0);
 }

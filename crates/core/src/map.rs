@@ -10,7 +10,7 @@ use crate::{
     assess::Fate,
     collect::Snapshot,
     live::{Fetched, LiveState, Pod},
-    object::component,
+    object::{ManifestSet, component},
     relay::{RelayGroup, Topology, image_tag},
 };
 
@@ -35,6 +35,8 @@ pub struct Group {
     pub name: String,
     pub role: Role,
     pub tag: String,
+    /// The StatefulSet.
+    pub workload: String,
     pub relays: Vec<Relay>,
     /// `None` when any relay's count is unknown.
     pub sessions: Option<u64>,
@@ -70,6 +72,8 @@ pub struct Relay {
     /// Of its own load balancer: empty while it has none yet, and `None`
     /// without a load balancer or in a picture of what is planned.
     pub addresses: Option<Vec<IpAddr>>,
+    /// The public `host:port` its clients are sent to.
+    pub host: Option<String>,
     pub sessions: Option<u64>,
     /// Why it does not run, in the cluster's own words.
     pub problem: Option<String>,
@@ -141,9 +145,12 @@ impl Map {
             .groups
             .values()
             .map(|group| {
+                let hosts: BTreeMap<String, String> =
+                    group.pods().zip(group.public_hosts()).collect();
                 let mut relays: Vec<Relay> = live
                     .relay_pods(&group.name)
                     .map(|pod| Relay {
+                        host: hosts.get(&pod.name).cloned(),
                         name: pod.name.clone(),
                         state: state(pod),
                         tag: image_tag(&pod.image).to_owned(),
@@ -156,6 +163,7 @@ impl Map {
                 for name in group.pods() {
                     if !relays.iter().any(|relay| relay.name == name) {
                         relays.push(Relay {
+                            host: hosts.get(&name).cloned(),
                             addresses: live.own_addresses(&name),
                             name,
                             state: State::Missing,
@@ -176,6 +184,7 @@ impl Map {
                         role => role,
                     },
                     tag: group.tag().to_owned(),
+                    workload: group.stateful_set.clone(),
                     sessions: live.group_sessions(&group.name),
                     relays,
                 }
@@ -205,6 +214,11 @@ impl Map {
             .filter_map(|name| {
                 let (old, new) = (before.groups.get(name), after.groups.get(name));
                 let group = new.or(old)?;
+                let hosts: BTreeMap<String, String> = [old, new]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|group| group.pods().zip(group.public_hosts()))
+                    .collect();
                 let relays: Vec<Relay> = fates
                     .iter()
                     .filter(|fate| fate.group == *name)
@@ -214,6 +228,7 @@ impl Map {
                         });
                         let stops = fate.fate == Fate::Drains;
                         Relay {
+                            host: hosts.get(&fate.pod).cloned(),
                             name: fate.pod.clone(),
                             state: State::Planned(fate.fate),
                             tag: if stops { old.unwrap_or(group) } else { group }
@@ -233,6 +248,7 @@ impl Map {
                     name: name.clone(),
                     role: new.map_or(Role::Stopped, |group| role(group, &serving)),
                     tag: group.tag().to_owned(),
+                    workload: group.stateful_set.clone(),
                     sessions: live.and_then(|live| live.group_sessions(name)),
                     relays,
                 })
@@ -330,6 +346,12 @@ impl Map {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Service {
     pub name: String,
+    /// The Deployment or StatefulSet.
+    pub workload: String,
+    /// It has an address of its own outside the cluster.
+    pub is_open: bool,
+    /// Where its Pods are.
+    pub nodes: Vec<String>,
     pub tag: String,
     pub wanted: u64,
     pub ready: u64,
@@ -338,19 +360,28 @@ pub struct Service {
 }
 
 pub fn services(live: &LiveState) -> Vec<Service> {
+    services_of(&live.objects, &live.pods)
+}
+
+pub(crate) fn services_of(objects: &ManifestSet, pods: &[Pod]) -> Vec<Service> {
     ["Deployment", "StatefulSet"]
         .into_iter()
-        .flat_map(|kind| live.objects.of_kind(kind))
+        .flat_map(|kind| objects.of_kind(kind))
         .filter(|(_, value)| component(value) != Some("relay"))
         .map(|(name, value)| {
             let what = component(value).unwrap_or(name);
-            let pods: Vec<&Pod> = live
-                .pods
+            let pods: Vec<&Pod> = pods
                 .iter()
                 .filter(|pod| pod.component.as_deref() == Some(what) && !pod.finished)
                 .collect();
             Service {
                 name: what.to_owned(),
+                workload: name.to_owned(),
+                is_open: objects.of_kind("Service").any(|(_, service)| {
+                    service["spec"]["type"] == "LoadBalancer"
+                        && service["spec"]["selector"]["app.kubernetes.io/name"] == what
+                }),
+                nodes: Service::nodes_of(&pods),
                 tag: image_tag(
                     value
                         .pointer("/spec/template/spec/containers/0/image")
