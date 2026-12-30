@@ -41,7 +41,12 @@ codesign --verify --deep --strict "$app"
 mkdir dist/image
 cp -R "$app" dist/image/
 ln -s /Applications dist/image/Applications
-hdiutil create -quiet -volname Cutover -srcfolder dist/image -format UDZO "$image"
+# It fails now and then for no lasting reason, and works a moment later.
+for attempt in 1 2 3; do
+  if hdiutil create -ov -volname Cutover -srcfolder dist/image -format UDZO "$image"; then break; fi
+  [ "$attempt" != 3 ] || exit 1
+  sleep 5
+done
 rm -rf dist/image
 if [ "$identity" != - ]; then codesign --sign "$identity" --timestamp "$image"; fi
 if [ -n "${NOTARY_PROFILE:-}" ]; then
