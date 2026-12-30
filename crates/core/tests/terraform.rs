@@ -22,7 +22,7 @@ fn plan() -> Value {
     serde_json::from_str(PLAN).unwrap()
 }
 
-/// Two relays on `relay-pool` and one VTS on `service-pool`.
+/// Two web Pods on `web-pool` and one API Pod on `service-pool`.
 fn live() -> LiveState {
     let pod = |name: &str, kind: &str, workload: &str, node: &str| {
         json!({"name": name, "workload": {"kind": kind, "name": workload}, "node": node, "ready": true, "terminating": false,
@@ -30,21 +30,21 @@ fn live() -> LiveState {
     };
     let node = |name: &str, pool: &str| json!({"name": name, "pool": pool, "zone": null, "ready": true, "schedulable": true, "labels": {}});
     let apart = json!({"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [
-        {"topologyKey": "kubernetes.io/hostname", "labelSelector": {"matchLabels": {"app": "relay"}}}
+        {"topologyKey": "kubernetes.io/hostname", "labelSelector": {"matchLabels": {"app": "web"}}}
     ]}});
     serde_json::from_value(json!({
         "taken_at": "2026-12-30T00:00:00Z",
         "release": {"revision": 3, "status": "deployed"},
         "objects": [
-            {"kind": "Service", "metadata": {"name": "relay"}, "spec": {"type": "LoadBalancer", "selector": {"app": "relay"}},
+            {"kind": "Service", "metadata": {"name": "web"}, "spec": {"type": "LoadBalancer", "selector": {"app": "web"}},
              "status": {"loadBalancer": {"ingress": [{"ip": "203.0.113.9"}]}}},
-            {"kind": "StatefulSet", "metadata": {"name": "relay"}, "spec": {"replicas": 2, "template": {
-                "metadata": {"labels": {"app": "relay"}}, "spec": {"affinity": apart}}}},
-            {"kind": "Deployment", "metadata": {"name": "vts"}, "spec": {"replicas": 1, "template": {"metadata": {"labels": {"app": "vts"}}}}}
+            {"kind": "StatefulSet", "metadata": {"name": "web"}, "spec": {"replicas": 2, "template": {
+                "metadata": {"labels": {"app": "web"}}, "spec": {"affinity": apart}}}},
+            {"kind": "Deployment", "metadata": {"name": "api"}, "spec": {"replicas": 1, "template": {"metadata": {"labels": {"app": "api"}}}}}
         ],
-        "pods": [pod("relay-0", "StatefulSet", "relay", "n1"), pod("relay-1", "StatefulSet", "relay", "n2"), pod("vts-x", "Deployment", "vts", "n3")],
-        "nodes": {"known": [node("n1", "relay-pool"), node("n2", "relay-pool"), node("n3", "service-pool")]},
-        "load": {"name": "接続", "counts": {"known": {"relay-0": {"value": 12}, "relay-1": {"value": 30}}}}
+        "pods": [pod("web-0", "StatefulSet", "web", "n1"), pod("web-1", "StatefulSet", "web", "n2"), pod("api-x", "Deployment", "api", "n3")],
+        "nodes": {"known": [node("n1", "web-pool"), node("n2", "web-pool"), node("n3", "service-pool")]},
+        "load": {"name": "接続", "counts": {"known": {"web-0": {"value": 12}, "web-1": {"value": 30}}}}
     }))
     .unwrap()
 }
@@ -143,7 +143,7 @@ fn the_real_plan_is_explained_completely() {
     assert_says(&review, "exposure", Level::Caution, "インターネット全体");
     assert_says(&review, "network", Level::Note, "サブネット");
     assert_says(&review, "access", Level::Caution, "パスワード");
-    // The operator sees which relays an innocent looking "update" moves.
+    // The operator sees which web Pods an innocent looking "update" moves.
     let nodes = review
         .findings
         .iter()
@@ -153,7 +153,7 @@ fn the_real_plan_is_explained_completely() {
         nodes
             .evidence
             .iter()
-            .any(|line| line.contains("relay-1（30 接続）")),
+            .any(|line| line.contains("web-1（30 接続）")),
         "{:#?}",
         nodes.evidence
     );
@@ -165,10 +165,7 @@ fn the_real_plan_is_explained_completely() {
             .unwrap()
             .effect
     };
-    assert_eq!(
-        effect("google_container_node_pool.relay"),
-        Effect::Restarted
-    );
+    assert_eq!(effect("google_container_node_pool.web"), Effect::Restarted);
     assert_eq!(
         effect("google_storage_bucket.recordings"),
         Effect::DataDeleted
@@ -203,14 +200,14 @@ fn no_secret_of_a_plan_survives() {
 }
 
 #[test]
-fn losing_the_pool_under_the_relays_is_stopped() {
-    let replace_relays = |actions: Value| {
+fn losing_the_pool_under_the_web_pods_is_stopped() {
+    let replace_web = |actions: Value| {
         only("google_container_node_pool.service", |change| {
             change["actions"] = actions;
-            change["before"]["name"] = "relay-pool".into();
+            change["before"]["name"] = "web-pool".into();
         })
     };
-    let gone_first = replace_relays(json!(["delete", "create"]));
+    let gone_first = replace_web(json!(["delete", "create"]));
     assert_only(
         &review(&gone_first),
         "node-pool",
@@ -218,7 +215,7 @@ fn losing_the_pool_under_the_relays_is_stopped() {
         "接続を受ける Pod が動いているノードプール",
     );
     assert_only(
-        &review(&replace_relays(json!(["create", "delete"]))),
+        &review(&replace_web(json!(["create", "delete"]))),
         "node-pool",
         Level::Caution,
         "なくなります",
@@ -238,7 +235,7 @@ fn losing_the_pool_under_the_relays_is_stopped() {
 #[test]
 fn node_pool_updates() {
     let update = |field: &str, before: Value, after: Value| {
-        review(&only("google_container_node_pool.relay", |change| {
+        review(&only("google_container_node_pool.web", |change| {
             for (side, value) in [("before", before), ("after", after)] {
                 change[side]["node_config"][0]["machine_type"] = "same".into();
                 *change[side].pointer_mut(field).unwrap() = value;
@@ -251,9 +248,9 @@ fn node_pool_updates() {
         Level::Caution,
         "台数",
     );
-    // Two relays run on the four nodes of the pool, in one zone.
+    // Two web Pods run on the four nodes of the pool, in one zone.
     let sizes = |after: Value| {
-        only("google_container_node_pool.relay", |change| {
+        only("google_container_node_pool.web", |change| {
             change["actions"] = json!(["update"]);
             change["before"]["node_locations"] = json!(["a"]);
             change["after"] = change["before"].clone();
@@ -363,8 +360,8 @@ fn a_cluster_is_never_replaced_silently() {
     let gone = made_up(
         "google_container_cluster",
         &["delete", "create"],
-        json!({"name": "moq", "deletion_protection": false}),
-        json!({"name": "moq"}),
+        json!({"name": "shop", "deletion_protection": false}),
+        json!({"name": "shop"}),
     );
     assert_only(
         &review(&gone),
@@ -373,7 +370,7 @@ fn a_cluster_is_never_replaced_silently() {
         "GKE クラスタがなくなります",
     );
     let upgrade = |location: &str| {
-        let side = |version: &str| json!({"name": "moq", "location": location, "min_master_version": version});
+        let side = |version: &str| json!({"name": "shop", "location": location, "min_master_version": version});
         let review = review(&made_up(
             "google_container_cluster",
             &["update"],
@@ -412,11 +409,11 @@ fn a_vm_that_may_stop_is_a_caution() {
     );
 }
 
-/// Nothing moves when it is applied, and the relays move some night later.
+/// Nothing moves when it is applied, and the web Pods move some night later.
 #[test]
 fn what_starts_automatic_upgrades_is_a_note() {
-    let upgrades = |on: bool| json!({"name": "relay-pool", "management": [{"auto_upgrade": on}]});
-    let window = |start: &str| json!({"name": "moq", "maintenance_policy": [{"daily_maintenance_window": [{"start_time": start}]}]});
+    let upgrades = |on: bool| json!({"name": "web-pool", "management": [{"auto_upgrade": on}]});
+    let window = |start: &str| json!({"name": "shop", "maintenance_policy": [{"daily_maintenance_window": [{"start_time": start}]}]});
     for (kind, before, after) in [
         (
             "google_container_node_pool",
@@ -560,7 +557,7 @@ fn access_and_exposure() {
             .iter()
             .any(|finding| finding.rule == "exposure")
     );
-    let closing = only("google_compute_firewall.relay", |change| {
+    let closing = only("google_compute_firewall.web", |change| {
         change["after"]["source_ranges"] = json!(["10.1.0.0/16"])
     });
     assert_only(
@@ -609,7 +606,7 @@ fn what_nobody_knows_is_unknown_and_never_fine() {
     );
 
     // One unknown field next to a known one.
-    let field = only("google_container_node_pool.relay", |change| {
+    let field = only("google_container_node_pool.web", |change| {
         change["after"]["brand_new"] = "x".into()
     });
     let review_field = review(&field);
@@ -703,8 +700,8 @@ fn the_plan_itself() {
     let helm = made_up(
         "helm_release",
         &["update"],
-        json!({"name": "moqt", "values": ["a: 1"]}),
-        json!({"name": "moqt", "values": ["a: 2"]}),
+        json!({"name": "shop", "values": ["a: 1"]}),
+        json!({"name": "shop", "values": ["a: 2"]}),
     );
     let helm = review(&helm);
     assert_only(&helm, "helm-release", Level::Unknown, "Helm リリース");
@@ -761,12 +758,12 @@ fn the_state_knows_what_sits_in_what() {
         tf::parent(resource, &resources).map(|parent| parent.address.as_str())
     };
     assert_eq!(
-        parent("google_container_node_pool.relay"),
-        Some("google_container_cluster.moq")
+        parent("google_container_node_pool.web"),
+        Some("google_container_cluster.shop")
     );
     assert_eq!(
-        parent("google_container_cluster.moq"),
-        Some("google_compute_subnetwork.relay")
+        parent("google_container_cluster.shop"),
+        Some("google_compute_subnetwork.web")
     );
     assert_eq!(
         parent("google_bigquery_table.sessions"),
@@ -774,7 +771,7 @@ fn the_state_knows_what_sits_in_what() {
     );
     assert_eq!(
         parent("google_compute_instance.bastion"),
-        Some("google_compute_subnetwork.relay")
+        Some("google_compute_subnetwork.web")
     );
     assert_eq!(parent("google_storage_bucket.recordings"), None);
 }
@@ -810,7 +807,7 @@ fn the_estate_has_every_resource_once() {
     let pool = vpc
         .all()
         .into_iter()
-        .find(|site| site.resource.address == "google_container_node_pool.relay")
+        .find(|site| site.resource.address == "google_container_node_pool.web")
         .expect("the node pool is in the cluster, in the subnet, in the network");
     let nodes = |each| Some(Nodes { each, zones: None });
     assert_eq!(pool.nodes(), [nodes(4), nodes(4)]);
@@ -826,7 +823,7 @@ fn the_estate_has_every_resource_once() {
 /// A pool that grows is drawn with the nodes it will have, too.
 #[test]
 fn the_estate_knows_the_nodes_after_the_plan() {
-    let address = "google_container_node_pool.relay";
+    let address = "google_container_node_pool.web";
     let pool = |edit: fn(&mut Value)| {
         let plan = Plan::parse(&only(address, edit).to_string()).unwrap();
         tf::estate::estate(&plan.resources, &plan.changes)
@@ -921,15 +918,15 @@ fn a_taint_that_evicts_is_not_one_that_only_blocks() {
             change["after_unknown"] = json!({});
         })
     };
-    let relays = tainted("relay", "NO_EXECUTE");
+    let evicted = tainted("web", "NO_EXECUTE");
     assert_only(
-        &review(&relays),
+        &review(&evicted),
         "node-pool",
         Level::Stop,
         "一斉に追い出されます",
     );
     assert_only(
-        &review_with(&relays, Fetched::Unavailable("つながりません".into())),
+        &review_with(&evicted, Fetched::Unavailable("つながりません".into())),
         "node-pool",
         Level::Stop,
         "一斉に追い出されます",
@@ -941,7 +938,7 @@ fn a_taint_that_evicts_is_not_one_that_only_blocks() {
         "Pod が追い出されます",
     );
     assert_only(
-        &review(&tainted("relay", "NO_SCHEDULE")),
+        &review(&tainted("web", "NO_SCHEDULE")),
         "node-pool",
         Level::Caution,
         "taint が変わります",
@@ -950,15 +947,13 @@ fn a_taint_that_evicts_is_not_one_that_only_blocks() {
     // Relays that tolerate the taint stay.
     let mut state = live();
     let mut objects = json!(state.objects);
-    let mut relay = objects.as_array_mut().unwrap().iter_mut();
-    let relay = relay
-        .find(|object| object["kind"] == "StatefulSet")
-        .unwrap();
-    relay["spec"]["template"]["spec"]["tolerations"] =
+    let mut web = objects.as_array_mut().unwrap().iter_mut();
+    let web = web.find(|object| object["kind"] == "StatefulSet").unwrap();
+    web["spec"]["template"]["spec"]["tolerations"] =
         json!([{"key": "maintenance", "operator": "Exists"}]);
     state.objects = serde_json::from_value(objects).unwrap();
     assert_only(
-        &review_with(&relays, Fetched::Known(state)),
+        &review_with(&evicted, Fetched::Known(state)),
         "node-pool",
         Level::Caution,
         "Pod が追い出されます",
@@ -1044,8 +1039,8 @@ fn quiet_updates_that_matter_later_are_mentioned() {
     assert_only(
         &update(
             "google_container_node_pool",
-            json!({"name": "relay-pool", "node_config": [{"tags": ["relay"]}]}),
-            json!({"name": "relay-pool", "node_config": [{"tags": []}]}),
+            json!({"name": "web-pool", "node_config": [{"tags": ["web"]}]}),
+            json!({"name": "web-pool", "node_config": [{"tags": []}]}),
         ),
         "node-pool",
         Level::Caution,

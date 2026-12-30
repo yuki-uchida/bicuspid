@@ -38,7 +38,7 @@ paths = {
     "google_compute_subnetwork": "projects/example/regions/asia-northeast1/subnetworks/{name}",
     "google_compute_firewall": "projects/example/global/firewalls/{name}",
     "google_container_cluster": "projects/example/locations/asia-northeast1/clusters/{name}",
-    "google_container_node_pool": "projects/example/locations/asia-northeast1/clusters/moq/nodePools/{name}",
+    "google_container_node_pool": "projects/example/locations/asia-northeast1/clusters/shop/nodePools/{name}",
 }
 ids = {r["address"]: paths.get(r["type"], "{type}/{name}").format(type=r["type"], name=r["values"].get("name") or r["name"])
        for r in plan["planned_values"]["root_module"]["resources"]}
@@ -66,7 +66,7 @@ for r in plan["planned_values"]["root_module"]["resources"]:
     if r["type"] == "google_container_cluster":
         values["node_locations"] = ["asia-northeast1-a", "asia-northeast1-b", "asia-northeast1-c"]
     if r["type"] == "google_compute_instance":
-        values["network_interface"][0] |= {"subnetwork": ids["google_compute_subnetwork.relay"], "subnetwork_project": "example"}
+        values["network_interface"][0] |= {"subnetwork": ids["google_compute_subnetwork.web"], "subnetwork_project": "example"}
     resources.append({"mode": "managed", "type": r["type"], "name": r["name"],
         "provider": 'provider["registry.terraform.io/hashicorp/google"]',
         "instances": [{"schema_version": schema["version"], "attributes": values,

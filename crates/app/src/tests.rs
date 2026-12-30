@@ -841,13 +841,13 @@ async fn a_plan_is_a_picture_with_every_resource(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     for address in [
-        "google_container_cluster.moq",
-        "google_container_node_pool.relay",
+        "google_container_cluster.shop",
+        "google_container_node_pool.web",
         "google_sql_database_instance.app",
     ] {
         appears(window, ElementId::Name(address.into()), cx).await;
     }
-    let pool = ElementId::Name("google_container_node_pool.relay".into());
+    let pool = ElementId::Name("google_container_node_pool.web".into());
     assert!(!shows(window, "site-panel", cx));
     click(window, pool.clone(), cx);
     assert!(shows(window, "site-panel", cx));
