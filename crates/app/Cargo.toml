@@ -1,5 +1,5 @@
 [package]
-name = "shiome-app"
+name = "bicuspid-app"
 description = "デプロイの現状・変更・ライブを、同じ図で見せるデスクトップアプリ"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "shiome-app"
+name = "bicuspid-app"
 path = "src/main.rs"
 
 [features]
@@ -18,7 +18,7 @@ path = "src/main.rs"
 driver = ["gpui-kit/driver"]
 
 [dependencies]
-shiome-core.workspace = true
+bicuspid-core.workspace = true
 anyhow.workspace = true
 gpui-kit = "1.2"
 jiff.workspace = true

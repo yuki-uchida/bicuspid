@@ -141,7 +141,7 @@ fn live_is_readable(context: &Context, report: &mut Report) {
                     Level::Unknown,
                     "クラスタの現状を読めていません",
                     "Pod が動いているか、ノードに空きがあるかを確かめていません。",
-                    "クラスタに接続して確認し直します。つながらない場合は shiome doctor で原因を調べます。",
+                    "クラスタに接続して確認し直します。つながらない場合は bicuspid doctor で原因を調べます。",
                 )
                 .because([reason.clone()]);
         }
@@ -1896,7 +1896,7 @@ fn unexplained(context: &Context, report: &mut Report) {
     report
         .add(
             Level::Unknown,
-            "Shiome が影響を知らない変更があります",
+            "Bicuspid が影響を知らない変更があります",
             "止まるもの、つながらなくなるものがあるかどうかを判断できません。",
             "それぞれの公式ドキュメントで、動いているものへの影響を確かめます。",
         )

@@ -5,16 +5,16 @@
 
 use std::{collections::BTreeSet, f32::consts::PI};
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
-use shiome_core::{
+use bicuspid_core::{
     assess::Fate,
     map::{Entry, Group, Replica, Role, State},
     object::ObjectId,
     scene::{Key, Mark, Scene},
 };
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 
 use super::{
     Amount, Frame, Shot, at, badge, called,

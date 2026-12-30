@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, StyledExt as _, h_flex};
-use gpui_kit::*;
-use shiome_core::{
+use bicuspid_core::{
     map::{Place, Replica},
     scene::{Key, Scene},
 };
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, StyledExt as _, h_flex};
+use gpui_kit::*;
 
 use super::{
     Shot, at,

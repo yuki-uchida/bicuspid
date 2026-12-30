@@ -4,13 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::*, h_flex, v_flex,
-};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
-use shiome_core::{
+use bicuspid_core::{
     assess::Finding,
     diff::Action,
     tf::PlannedAction,
@@ -19,6 +13,12 @@ use shiome_core::{
     topology::short,
     watch::StepState,
 };
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::*, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 
 use crate::{
     app::Workspace,

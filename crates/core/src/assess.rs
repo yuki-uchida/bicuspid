@@ -41,7 +41,7 @@ pub struct Input<'a> {
 pub enum Level {
     /// Applying this breaks something. Fix it first.
     Stop,
-    /// Shiome could not check this, so a person has to.
+    /// Bicuspid could not check this, so a person has to.
     Unknown,
     /// Works as asked, with an effect the operator has to accept.
     Caution,

@@ -3,14 +3,14 @@
 
 use std::borrow::Cow;
 
-use gpui_kit::assets::{Assets, IconName, icon_assets};
-use gpui_kit::*;
-use shiome_core::{
+use bicuspid_core::{
     assess::Fate,
     map::State,
     scene::{Key, Mark},
     watch::StepKind,
 };
+use gpui_kit::assets::{Assets, IconName, icon_assets};
+use gpui_kit::*;
 
 icon_assets!(
     More,

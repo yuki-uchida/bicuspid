@@ -255,7 +255,7 @@ spec:
       serviceAccountName: moqt-vts
       containers:
         - name: vts
-          image: shiome-e2e/vts:1111111
+          image: bicuspid-e2e/vts:1111111
           imagePullPolicy: IfNotPresent
           env:
             - name: VTS_PORT
@@ -328,7 +328,7 @@ spec:
                   app.kubernetes.io/name: relay
       containers:
         - name: relay
-          image: shiome-e2e/relay:1111111
+          image: bicuspid-e2e/relay:1111111
           imagePullPolicy: IfNotPresent
           env:
             - name: POD_NAME
@@ -451,7 +451,7 @@ spec:
                   app.kubernetes.io/name: relay
       containers:
         - name: relay
-          image: shiome-e2e/relay:2222222
+          image: bicuspid-e2e/relay:2222222
           imagePullPolicy: IfNotPresent
           env:
             - name: POD_NAME

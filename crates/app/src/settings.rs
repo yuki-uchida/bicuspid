@@ -1,5 +1,5 @@
-//! What Shiome remembers on this machine. Everything a team shares is in
-//! `shiome.toml` instead.
+//! What Bicuspid remembers on this machine. Everything a team shares is in
+//! `bicuspid.toml` instead.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ pub struct Settings {
     pub still: bool,
 }
 
-/// Where Shiome keeps its own files.
+/// Where Bicuspid keeps its own files.
 #[derive(Debug, Clone)]
 pub struct Home(PathBuf);
 
@@ -28,11 +28,11 @@ impl Home {
             .map(PathBuf::from)
             .unwrap_or_default();
         Self(if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/Shiome")
+            home.join("Library/Application Support/Bicuspid")
         } else {
             std::env::var_os("XDG_DATA_HOME")
                 .map_or_else(|| home.join(".local/share"), PathBuf::from)
-                .join("shiome")
+                .join("bicuspid")
         })
     }
 

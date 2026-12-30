@@ -50,7 +50,7 @@ pub enum Effect {
     Scaled,
     /// New Pods start.
     Started,
-    /// Shiome does not know what this does.
+    /// Bicuspid does not know what this does.
     Unexplained,
     /// Nothing that runs is touched.
     Settings,
@@ -244,7 +244,7 @@ fn is_known(kind: &str) -> bool {
     )
 }
 
-/// Whether Shiome knows what a change of this field does: nothing to what
+/// Whether Bicuspid knows what a change of this field does: nothing to what
 /// runs, or something a rule looks at.
 pub(crate) fn is_explained(kind: &str, path: &str) -> bool {
     let known: &[&str] = match kind {

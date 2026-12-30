@@ -1,11 +1,10 @@
 //! `examples/shop` on a real cluster: an Ingress, Deployments, a database and
-//! requests counted by Prometheus. Recorded with `shiome watch --save` while
+//! requests counted by Prometheus. Recorded with `bicuspid watch --save` while
 //! Helm applied `values/2-api.yaml`, `3-green.yaml` and `4-switch.yaml`.
 
 #![allow(clippy::unwrap_used, reason = "test helpers")]
 
-use serde_json::{Value, json};
-use shiome_core::{
+use bicuspid_core::{
     assess::{Assessment, Level, Verdict},
     collect::Snapshot,
     map::{Map, Role},
@@ -15,6 +14,7 @@ use shiome_core::{
     scene::story,
     watch::{StepState, Watch},
 };
+use serde_json::{Value, json};
 
 fn open(text: &str) -> (Recording, Assessment, Watch) {
     let recording = Recording::parse(text).unwrap();

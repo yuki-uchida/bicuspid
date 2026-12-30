@@ -14,16 +14,16 @@ mod tests;
 
 use std::path::PathBuf;
 
+use bicuspid_core::exec::Tools;
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::*;
-use shiome_core::exec::Tools;
 
 use app::{
     NewConfig, OpenConfig, OpenFile, Quit, Refresh, ShowChange, ShowDocs, ShowLive, ShowNow,
     ShowRecords, Start, ToggleMotion, Workspace,
 };
 
-const USAGE: &str = "使い方: shiome-app [--config shiome.toml] [記録または確認ファイル ...]";
+const USAGE: &str = "使い方: bicuspid-app [--config bicuspid.toml] [記録または確認ファイル ...]";
 
 fn arguments(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Start, String> {
     let mut start = Start::default();
@@ -44,11 +44,11 @@ fn arguments(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<
 
 fn menus() -> Vec<Menu> {
     vec![
-        Menu::new("Shiome").items([
+        Menu::new("Bicuspid").items([
             MenuItem::action(concat!("バージョン ", env!("CARGO_PKG_VERSION")), NoAction)
                 .disabled(true),
             MenuItem::separator(),
-            MenuItem::action("Shiome を終了", Quit),
+            MenuItem::action("Bicuspid を終了", Quit),
         ]),
         Menu::new("ファイル").items([
             MenuItem::action("設定を開く…", OpenConfig),

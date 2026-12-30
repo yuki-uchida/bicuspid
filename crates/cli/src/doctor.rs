@@ -1,7 +1,7 @@
 use std::{io::Write, process::ExitCode};
 
 use anyhow::Result;
-use shiome_core::{collect::Reader, config::Environment, exec::Tools};
+use bicuspid_core::{collect::Reader, config::Environment, exec::Tools};
 
 pub fn run(out: &mut impl Write, tools: &Tools, environment: &Environment) -> Result<ExitCode> {
     writeln!(

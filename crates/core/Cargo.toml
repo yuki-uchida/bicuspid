@@ -1,5 +1,5 @@
 [package]
-name = "shiome-core"
+name = "bicuspid-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

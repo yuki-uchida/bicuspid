@@ -15,12 +15,12 @@ check() { # <file> <name> <sed expression>
   cp "$file" "$file.orig"
   sed -i.bak -E "$3" "$file"
   if cmp -s "$file" "$file.orig"; then echo "NOT PLANTED $2"; unnoticed=1
-  elif ! (cd "$copy" && cargo build -q -p shiome-core 2>/dev/null); then echo "DOES NOT BUILD $2"; unnoticed=1
-  elif (cd "$copy" && cargo test -q -p shiome-core >/dev/null 2>&1); then echo "UNNOTICED   $2"; unnoticed=1
+  elif ! (cd "$copy" && cargo build -q -p bicuspid-core 2>/dev/null); then echo "DOES NOT BUILD $2"; unnoticed=1
+  elif (cd "$copy" && cargo test -q -p bicuspid-core >/dev/null 2>&1); then echo "UNNOTICED   $2"; unnoticed=1
   else echo "caught      $2"; fi
   mv "$file.orig" "$file"
 }
-(cd "$copy" && cargo test -q -p shiome-core >/dev/null 2>&1) || { echo "the tests fail before planting anything"; exit 1; }
+(cd "$copy" && cargo test -q -p bicuspid-core >/dev/null 2>&1) || { echo "the tests fail before planting anything"; exit 1; }
 for rules in crates/core/src/assess/{rules,moq_wasm}.rs crates/core/src/tf/judge.rs; do
   for rule in $(sed -nE 's/^    \("([a-z-]+)", [a-z_]+\),$/\1/p' "$root/$rules"); do
     check "$rules" "$rule" "/^    \\(\"$rule\", [a-z_]+\\),\$/d"

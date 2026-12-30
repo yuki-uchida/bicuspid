@@ -2,18 +2,18 @@
 
 use std::time::Duration;
 
+use bicuspid_core::{
+    live::Fetched,
+    map::{Group, Place},
+    scene::Scene,
+    tf::{self, Area, Resource},
+};
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt as _, alert::Alert, button::*, h_flex,
     spinner::Spinner, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use shiome_core::{
-    live::Fetched,
-    map::{Group, Place},
-    scene::Scene,
-    tf::{self, Area, Resource},
-};
 
 use crate::{
     app::Workspace,

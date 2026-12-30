@@ -6,9 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::Subcommand;
-use jiff::Timestamp;
-use shiome_core::{
+use bicuspid_core::{
     collect::Reader,
     config::Config,
     exec::Tools,
@@ -17,6 +15,8 @@ use shiome_core::{
         progress::{Outcome, Progress},
     },
 };
+use clap::Subcommand;
+use jiff::Timestamp;
 
 use crate::{Format, Place, save, show, status};
 
@@ -24,7 +24,7 @@ use crate::{Format, Place, save, show, status};
 pub enum Command {
     /// Terraform が最後に確認したインフラを表示する
     Status(Place),
-    /// plan で何が起きるかを確かめる（終了コードは shiome check と同じ）
+    /// plan で何が起きるかを確かめる（終了コードは bicuspid check と同じ）
     Check {
         #[command(flatten)]
         place: Place,

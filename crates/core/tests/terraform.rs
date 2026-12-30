@@ -3,8 +3,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test helpers")]
 
-use serde_json::{Value, json};
-use shiome_core::{
+use bicuspid_core::{
     assess::{Level, Verdict},
     collect::InputDigest,
     config::Terraform,
@@ -14,6 +13,7 @@ use shiome_core::{
     review::Review,
     tf::{self, Plan, Snapshot, estate::Nodes},
 };
+use serde_json::{Value, json};
 
 const PLAN: &str = include_str!("terraform/plan.json");
 const STATE: &str = include_str!("terraform/state.json");

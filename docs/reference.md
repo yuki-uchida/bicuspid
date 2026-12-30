@@ -1,6 +1,6 @@
 # リファレンス
 
-## shiome.toml
+## bicuspid.toml
 
 パスは、このファイルからの相対パスで書きます。知らない項目があると、開くときにエラーになります。
 
@@ -12,7 +12,7 @@
 | `label` | | 画面に出す名前 |
 | `production` | | `true` にすると赤い **本番** の印を付ける |
 | `context` | はい | `kubectl` の context |
-| `server` | | API サーバーの URL。違うクラスタへの接続を拒否する。本番で省くと `shiome doctor` が `✗` にする |
+| `server` | | API サーバーの URL。違うクラスタへの接続を拒否する。本番で省くと `bicuspid doctor` が `✗` にする |
 | `namespace` | はい | リリースの namespace |
 | `release` | はい | Helm のリリース名 |
 | `chart` | はい | チャートのフォルダ |
@@ -46,24 +46,24 @@
 | 重さ | 意味 | 適用のコマンド |
 | --- | --- | --- |
 | 停止 | 適用すると壊れる。先に直す | 出ない |
-| 未確認 | Shiome が確かめられない。人が確かめる | **理解しました** の後に出る |
+| 未確認 | Bicuspid が確かめられない。人が確かめる | **理解しました** の後に出る |
 | 注意 | 頼んだとおりに動くが、影響がある | **理解しました** の後に出る |
 | 参考 | 知っておくとよい | 影響しない |
 
 ## コマンド
 
-`--config` を省くと、今のフォルダから上へ `shiome.toml` を探します。環境が 1 つなら `--env` も省けます。
+`--config` を省くと、今のフォルダから上へ `bicuspid.toml` を探します。環境が 1 つなら `--env` も省けます。
 
 | コマンド | すること |
 | --- | --- |
-| `shiome status` | 今の状態を表示する |
-| `shiome check` | Helm の変更を確かめる。`--plan` で plan の中の `helm_release` を確かめる |
-| `shiome watch` | 適用中の動きを追う |
-| `shiome tf status` | Terraform の state を種類ごとに表示する |
-| `shiome tf check` | plan 全体を確かめる |
-| `shiome tf watch` | `terraform apply -json` のログを追う |
-| `shiome doctor` | 必要なコマンド、接続、権限を調べる |
-| `shiome init` | 設定のひな形を作る |
+| `bicuspid status` | 今の状態を表示する |
+| `bicuspid check` | Helm の変更を確かめる。`--plan` で plan の中の `helm_release` を確かめる |
+| `bicuspid watch` | 適用中の動きを追う |
+| `bicuspid tf status` | Terraform の state を種類ごとに表示する |
+| `bicuspid tf check` | plan 全体を確かめる |
+| `bicuspid tf watch` | `terraform apply -json` のログを追う |
+| `bicuspid doctor` | 必要なコマンド、接続、権限を調べる |
+| `bicuspid init` | 設定のひな形を作る |
 
 | 終了コード | `check`、`tf check` | `watch` |
 | --- | --- | --- |
@@ -72,7 +72,7 @@
 | 2 | 停止 | |
 | 3 | 人の確認が必要 | 終わったが、確かめることがある |
 
-コマンドの `shiome` は、適用のコマンドを出しません。確認した人の記録が残るアプリだけが出します。
+コマンドの `bicuspid` は、適用のコマンドを出しません。確認した人の記録が残るアプリだけが出します。
 
 ## キーボード
 
@@ -95,8 +95,8 @@
 
 | 場所 | 中身 |
 | --- | --- |
-| `~/Library/Application Support/Shiome/settings.json` | 最後に開いた設定、確認した人の名前、図と一覧のどちらで見るか、図の動きを止めているか |
-| `~/Library/Application Support/Shiome/records/<日時>-<環境>/確認の記録.md` | だれが何を理解して適用したか |
+| `~/Library/Application Support/Bicuspid/settings.json` | 最後に開いた設定、確認した人の名前、図と一覧のどちらで見るか、図の動きを止めているか |
+| `~/Library/Application Support/Bicuspid/records/<日時>-<環境>/確認の記録.md` | だれが何を理解して適用したか |
 | 同じフォルダの `確認.json` | 確認の元になった情報。アプリで開ける |
 | 同じフォルダの `確認した入力.sha256` | 確認したチャート、values、plan の指紋。適用のコマンドが、変わっていないことを確かめるのに使う |
 | 同じフォルダの `適用中の動き.jsonl` | 適用中の様子。アプリで再生できる |

@@ -8,6 +8,14 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+use bicuspid_core::{
+    collect::{Reader, changed_input},
+    config::{self, Config, Environment},
+    exec::Tools,
+    recording::Recorder,
+    report,
+    tf::progress::{Outcome, Progress},
+};
 use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, StyledExt as _, Theme,
     TitleBar, WindowExt as _,
@@ -26,14 +34,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
-use shiome_core::{
-    collect::{Reader, changed_input},
-    config::{self, Config, Environment},
-    exec::Tools,
-    recording::Recorder,
-    report,
-    tf::progress::{Outcome, Progress},
-};
 
 use crate::{
     draw::{clock, muted, show_path, stamp},
@@ -45,7 +45,7 @@ use crate::{
 };
 
 actions!(
-    shiome,
+    bicuspid,
     [
         OpenConfig,
         OpenFile,
@@ -667,7 +667,8 @@ impl Workspace {
 
     pub fn close_unfinished(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(folder) = self.space(id).and_then(|space| space.unfinished.take())
-            && let Err(error) = Recorder::close(&folder, "Shiome を終了した後は、見守っていません")
+            && let Err(error) =
+                Recorder::close(&folder, "Bicuspid を終了した後は、見守っていません")
         {
             self.messages.push(format!("{error:#}"));
         }
@@ -1154,7 +1155,7 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, _, cx| this.open_exercise(cx))),
                         ),
                 )
-                .child(muted("Shiome はクラスタにも Google Cloud にも書き込みません。適用は、いつもの端末で行います。", cx)),
+                .child(muted("Bicuspid はクラスタにも Google Cloud にも書き込みません。適用は、いつもの端末で行います。", cx)),
         )
     }
 }
@@ -1238,7 +1239,7 @@ impl Render for Workspace {
                         .text_sm()
                         .child(Icon::new(IconName::Network).small())
                         .min_w_0()
-                        .child(div().font_semibold().child("Shiome"))
+                        .child(div().font_semibold().child("Bicuspid"))
                         // The name of the file is at its end.
                         .child(
                             muted(place, cx)

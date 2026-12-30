@@ -1,5 +1,5 @@
 [package]
-name = "shiome-cli"
+name = "bicuspid-cli"
 description = "デプロイの変更を適用前に確かめ、適用中を見守る"
 version.workspace = true
 edition.workspace = true
@@ -9,11 +9,11 @@ publish.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "shiome"
+name = "bicuspid"
 path = "src/main.rs"
 
 [dependencies]
-shiome-core.workspace = true
+bicuspid-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 jiff.workspace = true

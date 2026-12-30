@@ -1,10 +1,10 @@
-# Shiome を使う人に渡す、読み取りだけの権限。
+# Bicuspid を使う人に渡す、読み取りだけの権限。
 # namespace と subjects を自分たちのものに書き換えて、クラスタの管理者が適用します。
 # 適用（helm upgrade）に必要な権限は含みません。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: shiome-viewer
+  name: bicuspid-viewer
   namespace: shop
 rules:
   - apiGroups: [""]
@@ -25,9 +25,9 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: shiome-viewer
+  name: bicuspid-viewer
   namespace: shop
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: shiome-viewer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: bicuspid-viewer}
 subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}
 ---
@@ -35,7 +35,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: shiome-nodes
+  name: bicuspid-nodes
 rules:
   - apiGroups: [""]
     resources: [nodes]
@@ -44,8 +44,8 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: shiome-nodes
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: shiome-nodes}
+  name: bicuspid-nodes
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: bicuspid-nodes}
 subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}
 ---
@@ -55,7 +55,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: shiome-prometheus
+  name: bicuspid-prometheus
   namespace: monitoring
 rules:
   - apiGroups: [""]
@@ -66,8 +66,8 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: shiome-prometheus
+  name: bicuspid-prometheus
   namespace: monitoring
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: shiome-prometheus}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: bicuspid-prometheus}
 subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: operators@example.com}

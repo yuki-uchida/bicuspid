@@ -1,11 +1,11 @@
-//! `shiome.toml`: the environments a team works on, shared through its repository.
+//! `bicuspid.toml`: the environments a team works on, shared through its repository.
 
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const FILE_NAME: &str = "shiome.toml";
+pub const FILE_NAME: &str = "bicuspid.toml";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,7 +185,7 @@ impl Config {
         Ok(config)
     }
 
-    /// The nearest `shiome.toml`, from `start` up to the root.
+    /// The nearest `bicuspid.toml`, from `start` up to the root.
     pub fn find(start: &Path) -> Option<PathBuf> {
         start
             .ancestors()
@@ -213,7 +213,7 @@ impl Config {
     }
 }
 
-pub const TEMPLATE: &str = r#"# Shiome の設定。チームのリポジトリに置いて共有します。
+pub const TEMPLATE: &str = r#"# Bicuspid の設定。チームのリポジトリに置いて共有します。
 # パスはこのファイルからの相対パスです。
 schema = 1
 

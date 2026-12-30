@@ -1,4 +1,4 @@
-//! Kubernetes objects as Shiome sees them. Everything enters through `parse_*`,
+//! Kubernetes objects as Bicuspid sees them. Everything enters through `parse_*`,
 //! which also hides secrets, so no later code can show one.
 
 use std::{

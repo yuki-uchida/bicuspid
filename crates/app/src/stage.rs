@@ -12,6 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bicuspid_core::{
+    assess::{Fate, Level},
+    map::{Entry, Group, Map, Replica, Role, State},
+    object::ObjectId,
+    review::Review,
+    scene::{Key, Mark, Scene},
+    watch::{Event, EventKind},
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _, button::*, h_flex,
@@ -20,14 +28,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
-use shiome_core::{
-    assess::{Fate, Level},
-    map::{Entry, Group, Map, Replica, Role, State},
-    object::ObjectId,
-    review::Review,
-    scene::{Key, Mark, Scene},
-    watch::{Event, EventKind},
-};
 
 use crate::{
     draw::{Tints, chip, event_color, field_rows, level_color, mono, muted, pin, told},
@@ -84,7 +84,7 @@ pub struct Picture {
     pub tints: Tints,
     /// Greys out what a change leaves alone.
     pub is_overlay: bool,
-    /// Shiome expects this, and nobody has seen it.
+    /// Bicuspid expects this, and nobody has seen it.
     pub is_expected: bool,
     pub review: Option<Arc<Review>>,
     pub events: Vec<Event>,
@@ -499,7 +499,7 @@ impl Stage {
             },
             front: BTreeSet::new(),
             links: BTreeSet::new(),
-            nodes: shiome_core::live::Fetched::Known(Vec::new()),
+            nodes: bicuspid_core::live::Fetched::Known(Vec::new()),
             marks: BTreeMap::new(),
             elsewhere: Vec::new(),
             turns: BTreeSet::new(),
@@ -1695,7 +1695,7 @@ pub fn thumb(scene: &Scene, tints: &Tints, cx: &App) -> impl IntoElement + use<>
 mod tests {
     use core::prelude::v1::test;
 
-    use shiome_core::{live::Fetched, map::Place, recording::Recording};
+    use bicuspid_core::{live::Fetched, map::Place, recording::Recording};
 
     use super::*;
 

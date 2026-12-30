@@ -146,7 +146,7 @@ impl Snapshot {
         let snapshot: Self =
             serde_json::from_str(text).context("スナップショットとして読めません")?;
         if snapshot.schema != SNAPSHOT_SCHEMA {
-            bail!("このスナップショットは別のバージョンの Shiome で作られています");
+            bail!("このスナップショットは別のバージョンの Bicuspid で作られています");
         }
         Ok(snapshot)
     }

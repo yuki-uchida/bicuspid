@@ -12,7 +12,7 @@ use crate::{
     topology::Workload,
 };
 
-/// Something Shiome asked for. What it could not read stays visible as such:
+/// Something Bicuspid asked for. What it could not read stays visible as such:
 /// a rule must handle `Unavailable`, and may never read it as "fine".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

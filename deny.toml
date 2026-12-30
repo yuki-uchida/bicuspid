@@ -13,7 +13,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [licenses]
-# MPL-2.0 covers single files; Shiome uses those crates unchanged.
+# MPL-2.0 covers single files; Bicuspid uses those crates unchanged.
 allow = [
     "0BSD",
     "Apache-2.0",

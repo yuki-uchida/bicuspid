@@ -1,5 +1,12 @@
 //! 変更: what Helm or Terraform is about to do, and whether it may.
 
+use bicuspid_core::{
+    assess::{Finding, Level},
+    diff::Effect,
+    record::open_point,
+    review::{Review, Row},
+    scene::{Beat, When},
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     alert::Alert,
@@ -14,13 +21,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use shiome_core::{
-    assess::{Finding, Level},
-    diff::Effect,
-    record::open_point,
-    review::{Review, Row},
-    scene::{Beat, When},
-};
 
 use crate::{
     app::{Page, Workspace},
@@ -734,7 +734,7 @@ impl Workspace {
                     .gap_4()
                     .child(muted(
                         format!(
-                            "Shiome は適用しません。{} が {} に確認し、{} 件を理解したと記録しました。",
+                            "Bicuspid は適用しません。{} が {} に確認し、{} 件を理解したと記録しました。",
                             record.reviewer,
                             clock(record.reviewed_at),
                             record.acknowledged.len()

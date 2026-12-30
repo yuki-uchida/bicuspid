@@ -5,8 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::json;
-use shiome_core::{
+use bicuspid_core::{
     assess::{Assessment, Fate, Input, Level, Verdict, assess},
     live::{Count, Endpoint, Fetched, LiveState, Load, Node, Pod, Release, Resources},
     map::{Role, State},
@@ -16,6 +15,7 @@ use shiome_core::{
     scene::{Beat, Key, Mark, Scene, When, story},
     topology::Topology,
 };
+use serde_json::json;
 
 fn manifests(name: &str) -> ManifestSet {
     let path = format!("{}/tests/rendered/{name}.yaml", env!("CARGO_MANIFEST_DIR"));

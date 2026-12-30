@@ -1,4 +1,4 @@
-//! Runs kubectl, helm and terraform. `Query` lists every command Shiome can
+//! Runs kubectl, helm and terraform. `Query` lists every command Bicuspid can
 //! run, and none of them changes a cluster: there is no way to spell one that does.
 
 use std::{

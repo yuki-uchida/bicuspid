@@ -1,4 +1,4 @@
-//! Shiome's logic without any window: read, compare, judge, report.
+//! Bicuspid's logic without any window: read, compare, judge, report.
 
 pub mod assess;
 pub mod collect;
