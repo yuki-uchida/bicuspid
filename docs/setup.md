@@ -37,8 +37,9 @@ service = "monitoring/prometheus-server:80"
 query = 'sum by (pod) (http_open_connections{namespace="shop"})'
 ```
 
-- `query` の結果は、`pod` のラベルごとに 1 つの数にします。値が返らない Pod は、0 ではなく **?** になります。まだ 1 件も受けていない Pod を 0 と数えたいときは、式の終わりに `or sum by (pod) (up{namespace="shop"} * 0)` を足します。
+- `query` の結果は、`pod` のラベルごとに 1 つの数にします。値が返らない Pod は、0 ではなく **?** になります。ただし、起動中でまだ Ready になっていない Pod は 0 と数え、1 台も値が返らないプログラムには数を出しません。まだ 1 件も受けていない Pod を 0 と数えたいときは、式の終わりに `or sum by (pod) (up{namespace="shop"} * 0)` を足します。
 - リクエスト/秒のように、Pod が抱えずに流れていく数には `rate = true` を付けます。付けないと、Pod が止まるときに「残っていた」と数えてしまいます。
+- 小数は四捨五入します。0 より大きい値は、小さくても 1 と数えます。
 
 Cutover は、API サーバーを通して Prometheus に GET で問い合わせます。Prometheus を外へ公開する必要はありません。
 

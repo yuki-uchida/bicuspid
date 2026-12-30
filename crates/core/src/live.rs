@@ -467,7 +467,11 @@ pub fn parse_prometheus(text: &str) -> Result<BTreeMap<String, Count>> {
                 written_at: None,
             });
             // Only nothing at all is 0.
-            count.value += number.ceil().max(0.0) as u64;
+            count.value += if number > 0.0 {
+                (number.round() as u64).max(1)
+            } else {
+                0
+            };
         }
     }
     Ok(counts)
@@ -633,11 +637,13 @@ mod tests {
             &answer(json!([
                 {"metric": {"pod": "web-a"}, "value": [1.0, "12.4"]},
                 {"metric": {"pod": "web-b"}, "value": [1.0, "NaN"]},
+                {"metric": {"pod": "web-c"}, "value": [1.0, "0.01"]},
             ]))
             .to_string(),
         )
         .unwrap();
-        assert_eq!(counts["web-a"].value, 13);
+        assert_eq!(counts["web-a"].value, 12);
+        assert_eq!(counts["web-c"].value, 1);
         assert!(!counts.contains_key("web-b"));
         let without = answer(json!([{"metric": {}, "value": [1.0, "3"]}])).to_string();
         assert!(parse_prometheus(&without).is_err());

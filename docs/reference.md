@@ -106,7 +106,7 @@
 ## 対応するもの
 
 - Helm 3 と 4 で入れたリリース。`helm_release` を使った Terraform の plan も同じように見る。
-- Deployment、StatefulSet、DaemonSet、Service、Ingress。Pod の置き場所を決める設定、ボリューム、PodDisruptionBudget、HorizontalPodAutoscaler、Helm の hook も判定に使う。
+- Deployment、StatefulSet、DaemonSet、Service、Ingress。Pod の置き場所を決める設定、ボリューム、HorizontalPodAutoscaler、Helm の hook も判定に使う。PodDisruptionBudget の変更は図に出すだけで、判定には使わない。
 - Terraform は `google` provider の GKE、Compute Engine、Cloud SQL、BigQuery、Cloud Run、Cloud Storage、VPC、IAM の主な変更を説明できます。それ以外は **未確認** になります。
 
 次のものは、まだ読みません。
