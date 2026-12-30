@@ -7,6 +7,8 @@ copy=$(mktemp -d)
 trap 'rm -rf "$copy"' EXIT
 cp -R "$root/crates" "$root/Cargo.toml" "$root/Cargo.lock" "$root/rust-toolchain.toml" "$copy/"
 export CARGO_TARGET_DIR=$root/target/planted
+# The tests run once for every rule, which is worth a slower first build.
+export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=0
 unnoticed=0
 check() { # <file> <name> <sed expression>
   local file=$copy/$1
