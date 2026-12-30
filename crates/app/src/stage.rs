@@ -3,6 +3,8 @@
 
 mod floor;
 mod flow;
+#[cfg(test)]
+mod golden;
 pub mod ink;
 
 use std::{

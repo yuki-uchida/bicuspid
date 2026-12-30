@@ -1,0 +1,2294 @@
+look 0
+summary 外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 54 リクエスト/秒です。
+measure リクエスト/秒 true
+total 54
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-blue
+group Deployment/shop-web-blue Serving tag=7.0.0 measured=true load=54
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Ready old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Ready old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-web-green Standby tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=55
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=9 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=28 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 1
+summary 外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 54 リクエスト/秒です。
+measure リクエスト/秒 true
+total 54
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-blue
+group Deployment/shop-web-blue Serving tag=7.0.0 measured=true load=54
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Ready old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Ready old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-web-green Standby tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=55
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=9 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=28 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 2
+summary 外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 54 リクエスト/秒です。
+measure リクエスト/秒 true
+total 54
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-blue
+group Deployment/shop-web-blue Serving tag=7.0.0 measured=true load=54
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Ready old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Ready old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-web-green Standby tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=54
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=9 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=28 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 3
+summary 外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 54 リクエスト/秒です。
+measure リクエスト/秒 true
+total 54
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-blue
+group Deployment/shop-web-blue Serving tag=7.0.0 measured=true load=54
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Ready old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Ready old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-web-green Standby tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=53
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=10 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=26 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 4
+summary 外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 54 リクエスト/秒です。
+measure リクエスト/秒 true
+total 54
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-blue
+group Deployment/shop-web-blue Serving tag=7.0.0 measured=true load=54
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Ready old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Ready old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-web-green Standby tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=54
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=12 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=26 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=16 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 5
+summary 外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 55 リクエスト/秒です。
+measure リクエスト/秒 true
+total 55
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-blue
+group Deployment/shop-web-blue Serving tag=7.0.0 measured=true load=55
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Ready old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=18 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Ready old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-web-green Standby tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=54
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=13 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=25 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=16 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 6
+summary 外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 55 リクエスト/秒です。
+measure リクエスト/秒 true
+total 55
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-blue
+group Deployment/shop-web-blue Serving tag=7.0.0 measured=true load=55
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Ready old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=18 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Ready old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=18 restarts=0 problem=-
+group Deployment/shop-web-green Standby tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=56
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=15 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=25 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=16 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 7
+summary 外からの接続は shop-web-green（3 台）が受けています。3 台が停止処理中です。いまは合わせて 53 リクエスト/秒です。
+measure リクエスト/秒 true
+total 53
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=true load=53
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Draining old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=18 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Draining old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=18 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Draining old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=17 restarts=0 problem=-
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=0
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=0 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=54
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=16 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=22 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=16 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 8
+summary 外からの接続は shop-web-green（3 台）が受けています。3 台が停止処理中です。いまは合わせて 54 リクエスト/秒です。
+measure リクエスト/秒 true
+total 54
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=true load=44
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Draining old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=15 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Draining old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=13 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Draining old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=16 restarts=0 problem=-
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=10
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=3 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=4 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=3 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=54
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=18 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=17 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=19 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 9
+summary 外からの接続は shop-web-green（3 台）が受けています。3 台が停止処理中です。いまは合わせて 51 リクエスト/秒です。
+measure リクエスト/秒 true
+total 51
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=true load=33
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Draining old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=11 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Draining old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=11 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Draining old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=11 restarts=0 problem=-
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=18
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=5 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=7 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=6 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=56
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=13 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=24 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 10
+summary 外からの接続は shop-web-green（3 台）が受けています。3 台が停止処理中です。いまは合わせて 53 リクエスト/秒です。
+measure リクエスト/秒 true
+total 53
+front Deployment/shop-web-blue
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=true load=29
+  shop-web-blue-6f65df6fbc-cbzl2 [cbzl2] Draining old=false tag=7.0.0 node=bicuspid-shop-worker2 addresses=- load=10 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-pxtff [pxtff] Draining old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=9 restarts=0 problem=-
+  shop-web-blue-6f65df6fbc-vrh9c [vrh9c] Draining old=false tag=7.0.0 node=bicuspid-shop-worker addresses=- load=10 restarts=0 problem=-
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=24
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=7 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=8 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=9 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=55
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=19 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=10 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=26 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-blue-6f65df6fbc-vrh9c@Deployment/shop-web-blue,shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-blue-6f65df6fbc-cbzl2@Deployment/shop-web-blue,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-blue-6f65df6fbc-pxtff@Deployment/shop-web-blue,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Ingress/shop 1460,2700,1580,620
+  group Deployment/shop-api 7213,1720,2653,1160
+  group Deployment/shop-cache 10327,1720,2653,1160
+  group Deployment/shop-web-blue 4100,1400,2653,1480
+  group Deployment/shop-web-green 4100,3140,2653,1480
+  group Deployment/shop-worker 7213,3140,2653,1160
+  group StatefulSet/shop-db 10327,3140,2653,1160
+  pod shop-api-84795db65-6p676 8989,2180,778,600
+  pod shop-api-84795db65-8b4lh 7313,2180,778,600
+  pod shop-api-84795db65-mczkc 8151,2180,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,2180,1700,600
+  pod shop-db-0 10427,3600,1700,600
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,1860,778,920
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,1860,778,920
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,1860,778,920
+  pod shop-web-green-6b657774c-cwjrm 4200,3600,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,3600,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,3600,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3600,1700,600
+  node bicuspid-shop-worker 160,6400,4073,480
+  node bicuspid-shop-worker2 4493,6400,4073,720
+  node bicuspid-shop-worker3 8827,6400,4073,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=2 height=5600 tiles=
+  clients 80,1540,1060,1060
+  entry Ingress/shop 1440,1760,1537,620
+  group Deployment/shop-api 6304,660,1896,1540
+  group Deployment/shop-cache 8624,920,1896,1020
+  group Deployment/shop-web-blue 3984,400,1896,1540
+  group Deployment/shop-web-green 3984,2200,1896,1540
+  group Deployment/shop-worker 6304,2460,1896,1020
+  group StatefulSet/shop-db 8624,2200,1896,1020
+  pod shop-api-84795db65-6p676 6404,1640,818,460
+  pod shop-api-84795db65-8b4lh 6404,1120,818,460
+  pod shop-api-84795db65-mczkc 7282,1120,818,460
+  pod shop-cache-5b4f95d595-pkvd9 8724,1380,1696,460
+  pod shop-db-0 8724,2660,1696,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4084,860,818,460
+  pod shop-web-blue-6f65df6fbc-pxtff 4962,860,818,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4084,1380,818,460
+  pod shop-web-green-6b657774c-cwjrm 4084,2660,818,460
+  pod shop-web-green-6b657774c-lzbz5 4962,2660,818,460
+  pod shop-web-green-6b657774c-wdmcg 4084,3180,818,460
+  pod shop-worker-7ccdb6c647-dxg94 6404,2920,1696,460
+  node bicuspid-shop-worker 160,4520,3253,480
+  node bicuspid-shop-worker2 3673,4520,3253,960
+  node bicuspid-shop-worker3 7187,4520,3253,960
+  zone asia-northeast1-a 80,4300,3413,1260
+  zone asia-northeast1-b 3593,4300,3413,1260
+  zone asia-northeast1-c 7107,4300,3413,1260
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Ingress/shop 1460,1180,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,340,2653,1020
+  group Deployment/shop-web-green 4100,1620,2653,1020
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-blue-6f65df6fbc-cbzl2 4200,800,778,460
+  pod shop-web-blue-6f65df6fbc-pxtff 5038,800,778,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 5876,800,778,460
+  pod shop-web-green-6b657774c-cwjrm 4200,2080,778,460
+  pod shop-web-green-6b657774c-lzbz5 5038,2080,778,460
+  pod shop-web-green-6b657774c-wdmcg 5876,2080,778,460
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1390,760,760
+  entry Ingress/shop 1140,1460,1120,620
+  group Deployment/shop-api 5403,420,2117,480
+  group Deployment/shop-cache 5403,1160,2117,480
+  group Deployment/shop-web-blue 2982,620,2117,1020
+  group Deployment/shop-web-green 2982,1900,2117,1020
+  group Deployment/shop-worker 5403,1900,2117,480
+  group StatefulSet/shop-db 5403,2640,2117,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 3082,1080,599,460
+  pod shop-web-blue-6f65df6fbc-pxtff 3741,1080,599,460
+  pod shop-web-blue-6f65df6fbc-vrh9c 4400,1080,599,460
+  pod shop-web-green-6b657774c-cwjrm 3082,2360,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2360,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2360,599,460
+  node bicuspid-shop-worker 160,3920,2253,480
+  node bicuspid-shop-worker2 2673,3920,2253,960
+  node bicuspid-shop-worker3 5187,3920,2253,960
+  zone asia-northeast1-a 80,3700,2413,1260
+  zone asia-northeast1-b 2593,3700,2413,1260
+  zone asia-northeast1-c 5107,3700,2413,1260
+layout 420x200 fit=5 height=6880 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,830,720,720
+  entry Ingress/shop 1100,880,1120,620
+  group Deployment/shop-api 2700,2340,1420,480
+  group Deployment/shop-cache 2700,3080,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,760
+  group Deployment/shop-web-green 2700,1320,1420,760
+  group Deployment/shop-worker 2700,3820,1420,480
+  group StatefulSet/shop-db 2700,4560,1420,480
+  pod shop-web-blue-6f65df6fbc-cbzl2 2800,760,280,200
+  pod shop-web-blue-6f65df6fbc-pxtff 3140,760,280,200
+  pod shop-web-blue-6f65df6fbc-vrh9c 3480,760,280,200
+  pod shop-web-green-6b657774c-cwjrm 2800,1780,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1780,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1780,280,200
+  node bicuspid-shop-worker 160,5720,1810,320
+  node bicuspid-shop-worker2 2230,5720,1810,320
+  node bicuspid-shop-worker3 160,6440,1810,320
+  zone asia-northeast1-a 80,5500,1970,620
+  zone asia-northeast1-b 2150,5500,1970,620
+  zone asia-northeast1-c 80,6220,1970,620
+look 11
+summary 外からの接続は shop-web-green（3 台）が受けています。いまは合わせて 31 リクエスト/秒です。
+measure リクエスト/秒 true
+total 31
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=false load=0
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=31
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=9 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=11 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=11 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=54
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=16 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=8 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=30 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=6600 tiles=
+  clients 80,1770,1080,1080
+  entry Ingress/shop 1460,2000,1580,620
+  group Deployment/shop-api 7213,1400,2653,1160
+  group Deployment/shop-cache 10327,1400,2653,1160
+  group Deployment/shop-web-blue 4100,1460,2653,720
+  group Deployment/shop-web-green 4100,2440,2653,1480
+  group Deployment/shop-worker 7213,2820,2653,1160
+  group StatefulSet/shop-db 10327,2820,2653,1160
+  pod shop-api-84795db65-6p676 8989,1860,778,600
+  pod shop-api-84795db65-8b4lh 7313,1860,778,600
+  pod shop-api-84795db65-mczkc 8151,1860,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,1860,1700,600
+  pod shop-db-0 10427,3280,1700,600
+  pod shop-web-green-6b657774c-cwjrm 4200,2900,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,2900,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,2900,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3280,1700,600
+  node bicuspid-shop-worker 160,5760,4073,480
+  node bicuspid-shop-worker2 4493,5760,4073,720
+  node bicuspid-shop-worker3 8827,5760,4073,720
+  zone asia-northeast1-a 80,5540,4233,1020
+  zone asia-northeast1-b 4413,5540,4233,1020
+  zone asia-northeast1-c 8747,5540,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,790,1060,1060
+  entry Ingress/shop 1440,1010,1537,620
+  group Deployment/shop-api 6304,570,1896,1820
+  group Deployment/shop-cache 8624,900,1896,1160
+  group Deployment/shop-web-blue 3984,470,1896,720
+  group Deployment/shop-web-green 3984,1450,1896,2460
+  group Deployment/shop-worker 6304,2650,1896,1160
+  group StatefulSet/shop-db 8624,2320,1896,1160
+  pod shop-api-84795db65-6p676 6404,1690,818,600
+  pod shop-api-84795db65-8b4lh 6404,1030,818,600
+  pod shop-api-84795db65-mczkc 7282,1030,818,600
+  pod shop-cache-5b4f95d595-pkvd9 8724,1360,1696,600
+  pod shop-db-0 8724,2780,1696,600
+  pod shop-web-green-6b657774c-cwjrm 4084,1910,818,920
+  pod shop-web-green-6b657774c-lzbz5 4962,1910,818,920
+  pod shop-web-green-6b657774c-wdmcg 4084,2890,818,920
+  pod shop-worker-7ccdb6c647-dxg94 6404,3110,1696,600
+  node bicuspid-shop-worker 160,4760,3253,480
+  node bicuspid-shop-worker2 3673,4760,3253,720
+  node bicuspid-shop-worker3 7187,4760,3253,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=1 height=4200 tiles=
+  clients 80,700,1080,1080
+  entry Ingress/shop 1460,930,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,390,2653,720
+  group Deployment/shop-web-green 4100,1370,2653,1220
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-green-6b657774c-cwjrm 4200,1830,778,660
+  pod shop-web-green-6b657774c-lzbz5 5038,1830,778,660
+  pod shop-web-green-6b657774c-wdmcg 5876,1830,778,660
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1240,760,760
+  entry Ingress/shop 1140,1310,1120,620
+  group Deployment/shop-api 5403,540,2117,480
+  group Deployment/shop-cache 5403,1280,2117,480
+  group Deployment/shop-web-blue 2982,1010,2117,480
+  group Deployment/shop-web-green 2982,1750,2117,1020
+  group Deployment/shop-worker 5403,2020,2117,480
+  group StatefulSet/shop-db 5403,2760,2117,480
+  pod shop-web-green-6b657774c-cwjrm 3082,2210,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2210,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2210,599,460
+  node bicuspid-shop-worker 160,4160,2253,480
+  node bicuspid-shop-worker2 2673,4160,2253,720
+  node bicuspid-shop-worker3 5187,4160,2253,720
+  zone asia-northeast1-a 80,3940,2413,1020
+  zone asia-northeast1-b 2593,3940,2413,1020
+  zone asia-northeast1-c 5107,3940,2413,1020
+layout 420x200 fit=5 height=6600 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,550,720,720
+  entry Ingress/shop 1100,600,1120,620
+  group Deployment/shop-api 2700,2060,1420,480
+  group Deployment/shop-cache 2700,2800,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,480
+  group Deployment/shop-web-green 2700,1040,1420,760
+  group Deployment/shop-worker 2700,3540,1420,480
+  group StatefulSet/shop-db 2700,4280,1420,480
+  pod shop-web-green-6b657774c-cwjrm 2800,1500,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1500,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1500,280,200
+  node bicuspid-shop-worker 160,5440,1810,320
+  node bicuspid-shop-worker2 2230,5440,1810,320
+  node bicuspid-shop-worker3 160,6160,1810,320
+  zone asia-northeast1-a 80,5220,1970,620
+  zone asia-northeast1-b 2150,5220,1970,620
+  zone asia-northeast1-c 80,5940,1970,620
+look 12
+summary 外からの接続は shop-web-green（3 台）が受けています。いまは合わせて 37 リクエスト/秒です。
+measure リクエスト/秒 true
+total 37
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=false load=0
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=37
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=11 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=13 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=13 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=54
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=14 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=7 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=33 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=6600 tiles=
+  clients 80,1770,1080,1080
+  entry Ingress/shop 1460,2000,1580,620
+  group Deployment/shop-api 7213,1400,2653,1160
+  group Deployment/shop-cache 10327,1400,2653,1160
+  group Deployment/shop-web-blue 4100,1460,2653,720
+  group Deployment/shop-web-green 4100,2440,2653,1480
+  group Deployment/shop-worker 7213,2820,2653,1160
+  group StatefulSet/shop-db 10327,2820,2653,1160
+  pod shop-api-84795db65-6p676 8989,1860,778,600
+  pod shop-api-84795db65-8b4lh 7313,1860,778,600
+  pod shop-api-84795db65-mczkc 8151,1860,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,1860,1700,600
+  pod shop-db-0 10427,3280,1700,600
+  pod shop-web-green-6b657774c-cwjrm 4200,2900,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,2900,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,2900,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3280,1700,600
+  node bicuspid-shop-worker 160,5760,4073,480
+  node bicuspid-shop-worker2 4493,5760,4073,720
+  node bicuspid-shop-worker3 8827,5760,4073,720
+  zone asia-northeast1-a 80,5540,4233,1020
+  zone asia-northeast1-b 4413,5540,4233,1020
+  zone asia-northeast1-c 8747,5540,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,790,1060,1060
+  entry Ingress/shop 1440,1010,1537,620
+  group Deployment/shop-api 6304,570,1896,1820
+  group Deployment/shop-cache 8624,900,1896,1160
+  group Deployment/shop-web-blue 3984,470,1896,720
+  group Deployment/shop-web-green 3984,1450,1896,2460
+  group Deployment/shop-worker 6304,2650,1896,1160
+  group StatefulSet/shop-db 8624,2320,1896,1160
+  pod shop-api-84795db65-6p676 6404,1690,818,600
+  pod shop-api-84795db65-8b4lh 6404,1030,818,600
+  pod shop-api-84795db65-mczkc 7282,1030,818,600
+  pod shop-cache-5b4f95d595-pkvd9 8724,1360,1696,600
+  pod shop-db-0 8724,2780,1696,600
+  pod shop-web-green-6b657774c-cwjrm 4084,1910,818,920
+  pod shop-web-green-6b657774c-lzbz5 4962,1910,818,920
+  pod shop-web-green-6b657774c-wdmcg 4084,2890,818,920
+  pod shop-worker-7ccdb6c647-dxg94 6404,3110,1696,600
+  node bicuspid-shop-worker 160,4760,3253,480
+  node bicuspid-shop-worker2 3673,4760,3253,720
+  node bicuspid-shop-worker3 7187,4760,3253,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=1 height=4200 tiles=
+  clients 80,700,1080,1080
+  entry Ingress/shop 1460,930,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,390,2653,720
+  group Deployment/shop-web-green 4100,1370,2653,1220
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-green-6b657774c-cwjrm 4200,1830,778,660
+  pod shop-web-green-6b657774c-lzbz5 5038,1830,778,660
+  pod shop-web-green-6b657774c-wdmcg 5876,1830,778,660
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1240,760,760
+  entry Ingress/shop 1140,1310,1120,620
+  group Deployment/shop-api 5403,540,2117,480
+  group Deployment/shop-cache 5403,1280,2117,480
+  group Deployment/shop-web-blue 2982,1010,2117,480
+  group Deployment/shop-web-green 2982,1750,2117,1020
+  group Deployment/shop-worker 5403,2020,2117,480
+  group StatefulSet/shop-db 5403,2760,2117,480
+  pod shop-web-green-6b657774c-cwjrm 3082,2210,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2210,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2210,599,460
+  node bicuspid-shop-worker 160,4160,2253,480
+  node bicuspid-shop-worker2 2673,4160,2253,720
+  node bicuspid-shop-worker3 5187,4160,2253,720
+  zone asia-northeast1-a 80,3940,2413,1020
+  zone asia-northeast1-b 2593,3940,2413,1020
+  zone asia-northeast1-c 5107,3940,2413,1020
+layout 420x200 fit=5 height=6600 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,550,720,720
+  entry Ingress/shop 1100,600,1120,620
+  group Deployment/shop-api 2700,2060,1420,480
+  group Deployment/shop-cache 2700,2800,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,480
+  group Deployment/shop-web-green 2700,1040,1420,760
+  group Deployment/shop-worker 2700,3540,1420,480
+  group StatefulSet/shop-db 2700,4280,1420,480
+  pod shop-web-green-6b657774c-cwjrm 2800,1500,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1500,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1500,280,200
+  node bicuspid-shop-worker 160,5440,1810,320
+  node bicuspid-shop-worker2 2230,5440,1810,320
+  node bicuspid-shop-worker3 160,6160,1810,320
+  zone asia-northeast1-a 80,5220,1970,620
+  zone asia-northeast1-b 2150,5220,1970,620
+  zone asia-northeast1-c 80,5940,1970,620
+look 13
+summary 外からの接続は shop-web-green（3 台）が受けています。いまは合わせて 43 リクエスト/秒です。
+measure リクエスト/秒 true
+total 43
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=false load=0
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=43
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=13 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=15 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=15 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=56
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=15 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=7 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=34 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=6600 tiles=
+  clients 80,1770,1080,1080
+  entry Ingress/shop 1460,2000,1580,620
+  group Deployment/shop-api 7213,1400,2653,1160
+  group Deployment/shop-cache 10327,1400,2653,1160
+  group Deployment/shop-web-blue 4100,1460,2653,720
+  group Deployment/shop-web-green 4100,2440,2653,1480
+  group Deployment/shop-worker 7213,2820,2653,1160
+  group StatefulSet/shop-db 10327,2820,2653,1160
+  pod shop-api-84795db65-6p676 8989,1860,778,600
+  pod shop-api-84795db65-8b4lh 7313,1860,778,600
+  pod shop-api-84795db65-mczkc 8151,1860,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,1860,1700,600
+  pod shop-db-0 10427,3280,1700,600
+  pod shop-web-green-6b657774c-cwjrm 4200,2900,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,2900,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,2900,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3280,1700,600
+  node bicuspid-shop-worker 160,5760,4073,480
+  node bicuspid-shop-worker2 4493,5760,4073,720
+  node bicuspid-shop-worker3 8827,5760,4073,720
+  zone asia-northeast1-a 80,5540,4233,1020
+  zone asia-northeast1-b 4413,5540,4233,1020
+  zone asia-northeast1-c 8747,5540,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,790,1060,1060
+  entry Ingress/shop 1440,1010,1537,620
+  group Deployment/shop-api 6304,570,1896,1820
+  group Deployment/shop-cache 8624,900,1896,1160
+  group Deployment/shop-web-blue 3984,470,1896,720
+  group Deployment/shop-web-green 3984,1450,1896,2460
+  group Deployment/shop-worker 6304,2650,1896,1160
+  group StatefulSet/shop-db 8624,2320,1896,1160
+  pod shop-api-84795db65-6p676 6404,1690,818,600
+  pod shop-api-84795db65-8b4lh 6404,1030,818,600
+  pod shop-api-84795db65-mczkc 7282,1030,818,600
+  pod shop-cache-5b4f95d595-pkvd9 8724,1360,1696,600
+  pod shop-db-0 8724,2780,1696,600
+  pod shop-web-green-6b657774c-cwjrm 4084,1910,818,920
+  pod shop-web-green-6b657774c-lzbz5 4962,1910,818,920
+  pod shop-web-green-6b657774c-wdmcg 4084,2890,818,920
+  pod shop-worker-7ccdb6c647-dxg94 6404,3110,1696,600
+  node bicuspid-shop-worker 160,4760,3253,480
+  node bicuspid-shop-worker2 3673,4760,3253,720
+  node bicuspid-shop-worker3 7187,4760,3253,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=1 height=4200 tiles=
+  clients 80,700,1080,1080
+  entry Ingress/shop 1460,930,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,390,2653,720
+  group Deployment/shop-web-green 4100,1370,2653,1220
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-green-6b657774c-cwjrm 4200,1830,778,660
+  pod shop-web-green-6b657774c-lzbz5 5038,1830,778,660
+  pod shop-web-green-6b657774c-wdmcg 5876,1830,778,660
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1240,760,760
+  entry Ingress/shop 1140,1310,1120,620
+  group Deployment/shop-api 5403,540,2117,480
+  group Deployment/shop-cache 5403,1280,2117,480
+  group Deployment/shop-web-blue 2982,1010,2117,480
+  group Deployment/shop-web-green 2982,1750,2117,1020
+  group Deployment/shop-worker 5403,2020,2117,480
+  group StatefulSet/shop-db 5403,2760,2117,480
+  pod shop-web-green-6b657774c-cwjrm 3082,2210,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2210,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2210,599,460
+  node bicuspid-shop-worker 160,4160,2253,480
+  node bicuspid-shop-worker2 2673,4160,2253,720
+  node bicuspid-shop-worker3 5187,4160,2253,720
+  zone asia-northeast1-a 80,3940,2413,1020
+  zone asia-northeast1-b 2593,3940,2413,1020
+  zone asia-northeast1-c 5107,3940,2413,1020
+layout 420x200 fit=5 height=6600 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,550,720,720
+  entry Ingress/shop 1100,600,1120,620
+  group Deployment/shop-api 2700,2060,1420,480
+  group Deployment/shop-cache 2700,2800,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,480
+  group Deployment/shop-web-green 2700,1040,1420,760
+  group Deployment/shop-worker 2700,3540,1420,480
+  group StatefulSet/shop-db 2700,4280,1420,480
+  pod shop-web-green-6b657774c-cwjrm 2800,1500,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1500,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1500,280,200
+  node bicuspid-shop-worker 160,5440,1810,320
+  node bicuspid-shop-worker2 2230,5440,1810,320
+  node bicuspid-shop-worker3 160,6160,1810,320
+  zone asia-northeast1-a 80,5220,1970,620
+  zone asia-northeast1-b 2150,5220,1970,620
+  zone asia-northeast1-c 80,5940,1970,620
+look 14
+summary 外からの接続は shop-web-green（3 台）が受けています。いまは合わせて 50 リクエスト/秒です。
+measure リクエスト/秒 true
+total 50
+front Deployment/shop-web-green
+entry Ingress/shop outside=true ports=80 hosts=shop.example.com addresses= targets=Deployment/shop-web-green
+group Deployment/shop-web-blue Stopped tag=7.0.0 measured=false load=0
+group Deployment/shop-web-green Serving tag=7.1.0 measured=true load=50
+  shop-web-green-6b657774c-cwjrm [cwjrm] Ready old=false tag=7.1.0 node=bicuspid-shop-worker addresses=- load=16 restarts=0 problem=-
+  shop-web-green-6b657774c-lzbz5 [lzbz5] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=17 restarts=0 problem=-
+  shop-web-green-6b657774c-wdmcg [wdmcg] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=17 restarts=0 problem=-
+group Deployment/shop-api Internal tag=7.1.0 measured=true load=55
+  shop-api-84795db65-8b4lh [8b4lh] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=15 restarts=0 problem=-
+  shop-api-84795db65-mczkc [mczkc] Ready old=false tag=7.1.0 node=bicuspid-shop-worker2 addresses=- load=6 restarts=0 problem=-
+  shop-api-84795db65-6p676 [6p676] Ready old=false tag=7.1.0 node=bicuspid-shop-worker3 addresses=- load=34 restarts=0 problem=-
+group Deployment/shop-cache Internal tag=8.8.6 measured=false load=-
+  shop-cache-5b4f95d595-pkvd9 [pkvd9] Ready old=false tag=8.8.6 node=bicuspid-shop-worker2 addresses=- load=- restarts=0 problem=-
+group Deployment/shop-worker Internal tag=7.0.0 measured=true load=0
+  shop-worker-7ccdb6c647-dxg94 [dxg94] Ready old=false tag=7.0.0 node=bicuspid-shop-worker3 addresses=- load=0 restarts=0 problem=-
+group StatefulSet/shop-db Internal tag=17.12-alpine measured=false load=-
+  shop-db-0 [0] Ready old=false tag=17.12-alpine node=bicuspid-shop-worker3 addresses=- load=- restarts=0 problem=-
+link group Deployment/shop-api -> group Deployment/shop-cache
+link group Deployment/shop-api -> group StatefulSet/shop-db
+link group Deployment/shop-web-blue -> group Deployment/shop-api
+link group Deployment/shop-web-green -> group Deployment/shop-api
+link group Deployment/shop-worker -> group Deployment/shop-cache
+link group Deployment/shop-worker -> group StatefulSet/shop-db
+node bicuspid-shop-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-shop-worker pool=web zone=asia-northeast1-a ready=true schedulable=true free=false pods=shop-web-green-6b657774c-cwjrm@Deployment/shop-web-green
+node bicuspid-shop-worker2 pool=web zone=asia-northeast1-b ready=true schedulable=true free=false pods=shop-api-84795db65-8b4lh@Deployment/shop-api,shop-api-84795db65-mczkc@Deployment/shop-api,shop-cache-5b4f95d595-pkvd9@Deployment/shop-cache,shop-web-green-6b657774c-lzbz5@Deployment/shop-web-green
+node bicuspid-shop-worker3 pool=web zone=asia-northeast1-c ready=true schedulable=true free=false pods=shop-api-84795db65-6p676@Deployment/shop-api,shop-web-green-6b657774c-wdmcg@Deployment/shop-web-green,shop-worker-7ccdb6c647-dxg94@Deployment/shop-worker,shop-db-0@StatefulSet/shop-db
+layout 1306x860 fit=0 height=6600 tiles=
+  clients 80,1770,1080,1080
+  entry Ingress/shop 1460,2000,1580,620
+  group Deployment/shop-api 7213,1400,2653,1160
+  group Deployment/shop-cache 10327,1400,2653,1160
+  group Deployment/shop-web-blue 4100,1460,2653,720
+  group Deployment/shop-web-green 4100,2440,2653,1480
+  group Deployment/shop-worker 7213,2820,2653,1160
+  group StatefulSet/shop-db 10327,2820,2653,1160
+  pod shop-api-84795db65-6p676 8989,1860,778,600
+  pod shop-api-84795db65-8b4lh 7313,1860,778,600
+  pod shop-api-84795db65-mczkc 8151,1860,778,600
+  pod shop-cache-5b4f95d595-pkvd9 10427,1860,1700,600
+  pod shop-db-0 10427,3280,1700,600
+  pod shop-web-green-6b657774c-cwjrm 4200,2900,778,920
+  pod shop-web-green-6b657774c-lzbz5 5038,2900,778,920
+  pod shop-web-green-6b657774c-wdmcg 5876,2900,778,920
+  pod shop-worker-7ccdb6c647-dxg94 7313,3280,1700,600
+  node bicuspid-shop-worker 160,5760,4073,480
+  node bicuspid-shop-worker2 4493,5760,4073,720
+  node bicuspid-shop-worker3 8827,5760,4073,720
+  zone asia-northeast1-a 80,5540,4233,1020
+  zone asia-northeast1-b 4413,5540,4233,1020
+  zone asia-northeast1-c 8747,5540,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,790,1060,1060
+  entry Ingress/shop 1440,1010,1537,620
+  group Deployment/shop-api 6304,570,1896,1820
+  group Deployment/shop-cache 8624,900,1896,1160
+  group Deployment/shop-web-blue 3984,470,1896,720
+  group Deployment/shop-web-green 3984,1450,1896,2460
+  group Deployment/shop-worker 6304,2650,1896,1160
+  group StatefulSet/shop-db 8624,2320,1896,1160
+  pod shop-api-84795db65-6p676 6404,1690,818,600
+  pod shop-api-84795db65-8b4lh 6404,1030,818,600
+  pod shop-api-84795db65-mczkc 7282,1030,818,600
+  pod shop-cache-5b4f95d595-pkvd9 8724,1360,1696,600
+  pod shop-db-0 8724,2780,1696,600
+  pod shop-web-green-6b657774c-cwjrm 4084,1910,818,920
+  pod shop-web-green-6b657774c-lzbz5 4962,1910,818,920
+  pod shop-web-green-6b657774c-wdmcg 4084,2890,818,920
+  pod shop-worker-7ccdb6c647-dxg94 6404,3110,1696,600
+  node bicuspid-shop-worker 160,4760,3253,480
+  node bicuspid-shop-worker2 3673,4760,3253,720
+  node bicuspid-shop-worker3 7187,4760,3253,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=1 height=4200 tiles=
+  clients 80,700,1080,1080
+  entry Ingress/shop 1460,930,1580,620
+  group Deployment/shop-api 7213,340,2653,1020
+  group Deployment/shop-cache 10327,340,2653,1020
+  group Deployment/shop-web-blue 4100,390,2653,720
+  group Deployment/shop-web-green 4100,1370,2653,1220
+  group Deployment/shop-worker 7213,1620,2653,1020
+  group StatefulSet/shop-db 10327,1620,2653,1020
+  pod shop-api-84795db65-6p676 8989,800,778,460
+  pod shop-api-84795db65-8b4lh 7313,800,778,460
+  pod shop-api-84795db65-mczkc 8151,800,778,460
+  pod shop-cache-5b4f95d595-pkvd9 10427,800,1700,460
+  pod shop-db-0 10427,2080,1700,460
+  pod shop-web-green-6b657774c-cwjrm 4200,1830,778,660
+  pod shop-web-green-6b657774c-lzbz5 5038,1830,778,660
+  pod shop-web-green-6b657774c-wdmcg 5876,1830,778,660
+  pod shop-worker-7ccdb6c647-dxg94 7313,2080,1700,460
+  node bicuspid-shop-worker 160,3360,4073,480
+  node bicuspid-shop-worker2 4493,3360,4073,720
+  node bicuspid-shop-worker3 8827,3360,4073,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=3 height=5000 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,1240,760,760
+  entry Ingress/shop 1140,1310,1120,620
+  group Deployment/shop-api 5403,540,2117,480
+  group Deployment/shop-cache 5403,1280,2117,480
+  group Deployment/shop-web-blue 2982,1010,2117,480
+  group Deployment/shop-web-green 2982,1750,2117,1020
+  group Deployment/shop-worker 5403,2020,2117,480
+  group StatefulSet/shop-db 5403,2760,2117,480
+  pod shop-web-green-6b657774c-cwjrm 3082,2210,599,460
+  pod shop-web-green-6b657774c-lzbz5 3741,2210,599,460
+  pod shop-web-green-6b657774c-wdmcg 4400,2210,599,460
+  node bicuspid-shop-worker 160,4160,2253,480
+  node bicuspid-shop-worker2 2673,4160,2253,720
+  node bicuspid-shop-worker3 5187,4160,2253,720
+  zone asia-northeast1-a 80,3940,2413,1020
+  zone asia-northeast1-b 2593,3940,2413,1020
+  zone asia-northeast1-c 5107,3940,2413,1020
+layout 420x200 fit=5 height=6600 tiles=Deployment/shop-api,Deployment/shop-cache,Deployment/shop-web-blue,Deployment/shop-worker,StatefulSet/shop-db
+  clients 80,550,720,720
+  entry Ingress/shop 1100,600,1120,620
+  group Deployment/shop-api 2700,2060,1420,480
+  group Deployment/shop-cache 2700,2800,1420,480
+  group Deployment/shop-web-blue 2700,300,1420,480
+  group Deployment/shop-web-green 2700,1040,1420,760
+  group Deployment/shop-worker 2700,3540,1420,480
+  group StatefulSet/shop-db 2700,4280,1420,480
+  pod shop-web-green-6b657774c-cwjrm 2800,1500,280,200
+  pod shop-web-green-6b657774c-lzbz5 3140,1500,280,200
+  pod shop-web-green-6b657774c-wdmcg 3480,1500,280,200
+  node bicuspid-shop-worker 160,5440,1810,320
+  node bicuspid-shop-worker2 2230,5440,1810,320
+  node bicuspid-shop-worker3 160,6160,1810,320
+  zone asia-northeast1-a 80,5220,1970,620
+  zone asia-northeast1-b 2150,5220,1970,620
+  zone asia-northeast1-c 80,5940,1970,620

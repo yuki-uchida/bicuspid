@@ -1,0 +1,333 @@
+/// What runs in the cluster at one moment, as a recording has it.
+namespace bicuspid.live
+
+/// The kind and the name of an object.
+@derive(Eq, Ord, Hash)
+pub struct Id { pub kind: str, pub name: str }
+
+impl std.Show for Id {
+    fn show(x: Self, mut s: str) {
+        s.push(x.kind)
+        s.push("/")
+        s.push(x.name)
+    }
+}
+
+pub struct Object { pub id: Id, pub value: std.json.Value }
+
+/// Something Bicuspid asked for. What it could not read stays visible as such,
+/// and never counts as "fine".
+pub enum Fetched<T> {
+    Known { value: T },
+    /// Why it is missing, for the operator.
+    Unavailable { reason: str },
+}
+
+@derive(Eq, Ord)
+pub struct Label { pub key: str, pub value: str }
+
+@derive(Copy)
+pub struct Resources { pub cpu_millis: u64 = 0, pub memory: u64 = 0 }
+
+pub struct Pod {
+    pub name: str
+    /// What made it. `.None` for the Pod of a Job, and for one on its own.
+    pub workload: Option<Id>
+    /// Made from the template the workload has now. `.None` when nothing tells.
+    pub is_current: Option<bool>
+    pub node: Option<str>
+    pub ready: bool
+    pub terminating: bool
+    pub image: str
+    pub restarts: u64
+    pub problem: Option<str>
+    pub finished: bool
+    pub created_at: Option<std.time.Timestamp>
+}
+
+pub struct Node {
+    pub name: str
+    pub pool: Option<str>
+    pub zone: Option<str>
+    pub ready: bool
+    pub schedulable: bool
+    pub labels: Vec<Label>
+    pub allocatable: Option<Resources>
+}
+
+pub struct Count {
+    pub pod: str
+    pub value: u64
+    /// When the Pod itself wrote this down. `.None` when somebody measured it.
+    pub written_at: Option<std.time.Timestamp>
+}
+
+/// How much each Pod carries.
+pub struct Load {
+    pub name: str
+    /// It passes, so a Pod that stops leaves none of it behind.
+    pub is_rate: bool
+    pub counts: Fetched<Vec<Count>>
+}
+
+pub struct Live {
+    pub taken_at: str
+    pub revision: u64
+    pub status: str
+    /// By kind and name.
+    pub objects: Vec<Object>
+    pub pods: Vec<Pod>
+    pub nodes: Fetched<Vec<Node>>
+    /// `.None` when the team has not said what to count.
+    pub load: Option<Load>
+}
+
+/// The line is no state of a cluster.
+@derive(Show)
+pub struct NoState { pub why: str }
+
+fn id_in(v: Option<view std.json.Value>) -> Option<Id> {
+    let .Some(v) = v else { return .None }
+    let .Some(kind) = bicuspid.json.text(v, "kind") else { return .None }
+    let .Some(name) = bicuspid.json.text(v, "name") else { return .None }
+    .Some(Id { kind: kind.to_owned(), name: name.to_owned() })
+}
+
+fn time(v: std.json.Value, path: str) -> Option<std.time.Timestamp> {
+    let .Some(text) = bicuspid.json.text(v, path) else { return .None }
+    try { .Some(std.time.parse_rfc3339(text)?) } catch { std.Malformed { .. } => .None }
+}
+
+fn yes_or_no(v: std.json.Value, path: str) -> Option<bool> {
+    let .Some(found) = bicuspid.json.at(v, path) else { return .None }
+    found.as_bool()
+}
+
+/// Its pairs of text, by key.
+pub fn labels(v: Option<view std.json.Value>) -> Vec<Label> {
+    let found: Vec<Label> = []
+    let .Some(v) = v else { return found }
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values.get(i).as_str_view() is .Some(value) {
+                found.push(Label { key: keys.get(i).clone(), value: value.to_owned() })
+            }
+        }
+    }
+    found.sort()
+    found
+}
+
+pub fn label(labels: Vec<Label>, key: str) -> Option<view str> {
+    for one in labels {
+        if one.key == key { return .Some(one.value) }
+    }
+    .None
+}
+
+/// Whether the reason stands in the place of the value.
+fn reason(v: Option<view std.json.Value>) -> Option<str> {
+    let .Some(v) = v else { return .Some("記録にありません") }
+    bicuspid.json.owned(v, "unavailable")
+}
+
+fn pod(v: std.json.Value) -> Pod {
+    Pod {
+        name: bicuspid.json.text_of(v, "name"),
+        workload: id_in(v.get_view("workload")),
+        is_current: yes_or_no(v, "is_current"),
+        node: bicuspid.json.owned(v, "node"),
+        ready: bicuspid.json.is_true(v, "ready"),
+        terminating: bicuspid.json.is_true(v, "terminating"),
+        image: bicuspid.json.text_of(v, "image"),
+        restarts: bicuspid.json.number(v, "restarts") ?? 0,
+        problem: bicuspid.json.owned(v, "problem"),
+        finished: bicuspid.json.is_true(v, "finished"),
+        created_at: time(v, "created_at"),
+    }
+}
+
+fn node(v: std.json.Value) -> Node {
+    Node {
+        name: bicuspid.json.text_of(v, "name"),
+        pool: bicuspid.json.owned(v, "pool"),
+        zone: bicuspid.json.owned(v, "zone"),
+        ready: bicuspid.json.is_true(v, "ready"),
+        schedulable: bicuspid.json.is_true(v, "schedulable"),
+        labels: labels(v.get_view("labels")),
+        allocatable: match v.get_view("allocatable") {
+            .Some(found) if found.is_object() => .Some(Resources {
+                cpu_millis: bicuspid.json.number(found, "cpu_millis") ?? 0,
+                memory: bicuspid.json.number(found, "memory") ?? 0,
+            }),
+            _ => .None,
+        },
+    }
+}
+
+fn counts(v: Option<view std.json.Value>) -> Vec<Count> {
+    let found: Vec<Count> = []
+    let .Some(v) = v else { return found }
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let one = values.get(i)
+            found.push(Count {
+                pod: keys.get(i).clone(),
+                value: bicuspid.json.number(one, "value") ?? 0,
+                written_at: time(one, "written_at"),
+            })
+        }
+    }
+    found
+}
+
+/// Kubernetes lists objects as people do, with the kind and the name inside.
+pub fn objects(v: Vec<view std.json.Value>) -> Vec<Object> {
+    let found: Vec<Object> = []
+    for one in v {
+        let .Some(kind) = bicuspid.json.text(one, "kind") else { continue }
+        let .Some(name) = bicuspid.json.text(one, "metadata/name") else { continue }
+        found.push(Object { id: Id { kind: kind.to_owned(), name: name.to_owned() }, value: one.to_owned() })
+    }
+    found.sort_by { a, b => a.id.cmp(b.id) }
+    found
+}
+
+/// Reads a state of the cluster. Without its Pods it is none, and nobody may
+/// take it for an empty cluster.
+pub fn Live.of(v: std.json.Value) -> Live fails { NoState } {
+    if !(v.get_view("pods") is .Some(found) && found.is_array()) { fail NoState { why: "Pod の一覧がありません" } }
+    if !(v.get_view("objects") is .Some(found) && found.is_array()) { fail NoState { why: "オブジェクトの一覧がありません" } }
+    let nodes: Fetched<Vec<Node>> = match reason(v.get_view("nodes")) {
+        .Some(why) => .Unavailable(why),
+        .None => .Known([node(one) for one in bicuspid.json.list(v, "nodes/known")]),
+    }
+    let load: Option<Load> = match v.get_view("load") {
+        .Some(found) if found.is_object() => .Some(Load {
+            name: bicuspid.json.text_of(found, "name"),
+            is_rate: bicuspid.json.is_true(found, "is_rate"),
+            counts: match reason(found.get_view("counts")) {
+                .Some(why) => .Unavailable(why),
+                .None => .Known(counts(bicuspid.json.at(found, "counts/known"))),
+            },
+        }),
+        _ => .None,
+    }
+    Live {
+        taken_at: bicuspid.json.text_of(v, "taken_at"),
+        revision: bicuspid.json.number(v, "release/revision") ?? 0,
+        status: bicuspid.json.text_of(v, "release/status"),
+        objects: objects(bicuspid.json.list(v, "objects")),
+        pods: [pod(one) for one in bicuspid.json.list(v, "pods")],
+        nodes: move nodes,
+        load: move load,
+    }
+}
+
+/// `cpu` and `memory` as Kubernetes writes them, such as `500m` and `2Gi`.
+pub fn quantity(text: str) -> Option<f64> {
+    let digits = text.find_byte_from(0) { c => !std.text.is_ascii_digit(c) && c != '.' } ?? text.len()
+    let factor: f64 = match text[digits..] {
+        "" => 1.0,
+        "m" => 0.001,
+        "k" => 1.0e3,
+        "M" => 1.0e6,
+        "G" => 1.0e9,
+        "T" => 1.0e12,
+        "Ki" => 1024.0,
+        "Mi" => 1048576.0,
+        "Gi" => 1073741824.0,
+        "Ti" => 1099511627776.0,
+        _ => return .None,
+    }
+    let number = std.num.parse_f64(text[..digits]) catch { std.Malformed { .. } => return .None }
+    .Some(number * factor)
+}
+
+pub fn Resources.holds(r: Resources, other: Resources) -> bool {
+    r.cpu_millis >= other.cpu_millis && r.memory >= other.memory
+}
+
+/// Whether a Pod that asks for this can run here once the node is free.
+pub fn Node.takes(node: Node, wanted: Vec<Label>, requests: Resources) -> bool {
+    if !node.ready || !node.schedulable { return false }
+    if node.allocatable is .Some(all) && !all.holds(requests) { return false }
+    has_all(wanted, node.labels)
+}
+
+pub fn has_all(wanted: Vec<Label>, labels: Vec<Label>) -> bool {
+    for one in wanted {
+        if !(label(labels, one.key) is .Some(value) && value == one.value) { return false }
+    }
+    true
+}
+
+pub fn Live.object(live: Live, kind: str, name: str) -> Option<view std.json.Value> {
+    for one in live.objects {
+        if one.id.kind == kind && one.id.name == name { return .Some(one.value) }
+    }
+    .None
+}
+
+/// Whether this Pod exists now and belongs to the workload.
+pub fn Pod.is_of(pod: Pod, id: Id) -> bool {
+    !pod.finished && pod.workload is .Some(own) && own == id
+}
+
+fn count(live: Live, pod: str) -> Option<view Count> {
+    let .Some(load) = live.load else { return .None }
+    let .Known(counts) = load.counts else { return .None }
+    for one in counts {
+        if one.pod == pod { return .Some(one) }
+    }
+    .None
+}
+
+pub fn Live.is_counted(live: Live) -> bool {
+    live.load is .Some(load) && load.counts is .Known(_)
+}
+
+/// What a Pod carries, or `.None` when nobody can tell.
+pub fn Live.load_of(live: Live, pod: Pod) -> Option<u64> {
+    if !live.is_counted() { return .None }
+    if count(live, pod.name) is .Some(count) {
+        // What an earlier Pod with its name wrote stays there for a while.
+        let is_own = match (count.written_at, pod.created_at) {
+            (.Some(written), .Some(created)) => written >= created,
+            _ => true,
+        }
+        if is_own { return .Some(count.value) }
+    }
+    // Nobody is sent to a Pod before it is Ready.
+    if !pod.ready && !pod.terminating && pod.restarts == 0 { .Some(0) } else { .None }
+}
+
+/// Whether the counts say anything about the Pods of a workload.
+pub fn Live.is_measured(live: Live, id: Id) -> bool {
+    for pod in live.pods {
+        if pod.is_of(id) && count(live, pod.name) is .Some(_) { return true }
+    }
+    false
+}
+
+/// What a workload carries, or `.None` when any of its Pods is unknown.
+pub fn Live.total_load(live: Live, id: Id) -> Option<u64> {
+    if !live.is_counted() { return .None }
+    let sum: u64 = 0
+    for pod in live.pods {
+        if !pod.is_of(id) { continue }
+        let .Some(load) = live.load_of(pod) else { return .None }
+        sum += load
+    }
+    .Some(sum)
+}
+
+/// The external addresses of a Service or an Ingress.
+pub fn Live.addresses(live: Live, id: Id) -> Vec<str> {
+    let found: Vec<str> = []
+    let .Some(object) = live.object(id.kind, id.name) else { return found }
+    for ingress in bicuspid.json.list(object, "status/loadBalancer/ingress") {
+        if bicuspid.json.text(ingress, "ip") is .Some(ip) { found.push(ip.to_owned()) }
+    }
+    found
+}

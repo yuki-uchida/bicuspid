@@ -1,0 +1,416 @@
+/// The one picture of a release that every view draws: what runs, who talks to
+/// whom, and where it stands.
+namespace bicuspid.scene
+
+/// One thing in the picture.
+@derive(Eq, Ord, Hash)
+pub enum Key {
+    Clients,
+    Entry { id: bicuspid.live.Id },
+    /// The Pods of one workload.
+    Group { id: bicuspid.live.Id },
+    /// By its name, or what stands for one.
+    Pod { name: str },
+    Node { name: str },
+    Zone { name: str },
+}
+
+impl std.Show for Key {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Clients => s.push("clients"),
+            .Entry { id } => s.push("entry $id"),
+            .Group { id } => s.push("group $id"),
+            .Pod { name } => s.push("pod $name"),
+            .Node { name } => s.push("node $name"),
+            .Zone { name } => s.push("zone $name"),
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Role {
+    /// New connections from outside arrive here.
+    Serving,
+    /// The other half of a blue/green pair.
+    Standby,
+    /// Would be on standby, but no Pod of it is Ready.
+    Down,
+    /// Only the others in the release use it, or nobody does.
+    Internal,
+    Stopped,
+}
+
+pub fn Role.label(r: Role) -> str {
+    match r {
+        .Serving => "接続を受ける",
+        .Standby => "待機",
+        .Down => "起動前",
+        .Internal => "内側",
+        .Stopped => "停止",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum State {
+    Ready,
+    Starting,
+    /// Stopping, while its connections end.
+    Draining,
+    Problem,
+    /// Asked for, but there is no Pod yet.
+    Missing,
+}
+
+pub fn State.label(s: State) -> str {
+    match s {
+        .Ready => "Ready",
+        .Starting => "起動中",
+        .Draining => "停止処理中",
+        .Problem => "異常",
+        .Missing => "未作成",
+    }
+}
+
+/// Not there yet.
+pub fn State.is_coming(s: State) -> bool { s is .Starting | .Missing }
+
+/// Will not be there any more.
+pub fn State.is_leaving(s: State) -> bool { s is .Draining }
+
+/// Where connections come in.
+pub struct Entry {
+    pub id: bicuspid.live.Id
+    pub is_outside: bool
+    pub ports: Vec<u64>
+    pub hosts: Vec<str>
+    pub addresses: Vec<str>
+    pub targets: Vec<bicuspid.live.Id>
+}
+
+pub struct Replica {
+    /// Its name, or what to call one that has none yet.
+    pub name: str
+    /// What tells it from the others of its group.
+    pub short: str
+    pub state: State
+    /// Of an earlier template than the one its workload has now.
+    pub is_old: bool = false
+    pub tag: str
+    pub node: Option<str> = .None
+    /// Of its own load balancer: empty while it has none yet, and `.None`
+    /// without a load balancer.
+    pub addresses: Option<Vec<str>> = .None
+    pub load: Option<u64> = .None
+    pub restarts: u64 = 0
+    /// Why it does not run, in the cluster's own words.
+    pub problem: Option<str> = .None
+}
+
+/// The Pods of one workload.
+pub struct Group {
+    pub id: bicuspid.live.Id
+    pub role: Role
+    pub tag: str
+    pub pods: Vec<Replica>
+    /// Whether the counts have anything to say about these Pods.
+    pub is_measured: bool
+    /// `.None` when any Pod's count is unknown.
+    pub load: Option<u64>
+}
+
+pub struct Place {
+    pub node: str
+    pub pool: Option<str>
+    pub zone: Option<str>
+    pub ready: bool
+    pub schedulable: bool
+    /// The Pods of the release on it.
+    pub pods: Vec<Key>
+    /// It holds none of them, and could.
+    pub free: bool
+}
+
+/// From the one that calls to the one that is called.
+@derive(Eq, Ord)
+pub struct Link { pub from: Key, pub to: Key }
+
+pub struct Scene {
+    /// What is counted for each Pod. `.None` when the team has not said so.
+    pub measure: Option<str>
+    /// It passes, as requests do, and nobody holds it.
+    pub is_rate: bool
+    pub entries: Vec<Entry>
+    pub groups: Vec<Group>
+    /// The groups to look at. The others are there for the connections between
+    /// them.
+    pub front: Vec<bicuspid.live.Id>
+    pub links: Vec<Link>
+    pub nodes: bicuspid.live.Fetched<Vec<Place>>
+}
+
+fn state(pod: bicuspid.live.Pod) -> State {
+    if pod.terminating { .Draining } else if pod.ready { .Ready } else if pod.problem is .Some(_) { .Problem } else { .Starting }
+}
+
+/// `x2x9q` of `web-7d9f8b6c5d-x2x9q`, `0` of `db-0`, and `1` of `web の Pod 1`.
+pub fn short(name: str, group: str) -> str {
+    let rest = name.strip_prefix(group) ?? name.clone()
+    if (try rest.rsplit_once(" Pod ")) is .Ok(parts) { return parts.after.clone() }
+    if (try rest.rsplit_once("-")) is .Ok(parts) { return parts.after.clone() }
+    rest
+}
+
+fn unseen(name: str, group: str, state: State, tag: str) -> Replica {
+    Replica { name: name.clone(), short: short(name, group), state, tag: tag.clone() }
+}
+
+fn seen(live: bicuspid.live.Live, topology: bicuspid.topology.Topology, workload: bicuspid.topology.Workload, pod: bicuspid.live.Pod) -> Replica {
+    Replica {
+        is_old: !(pod.is_current ?? (pod.image == workload.image)),
+        node: pod.node.clone(),
+        addresses: own_addresses(live, topology, pod.name),
+        load: live.load_of(pod),
+        restarts: pod.restarts,
+        problem: pod.problem.clone(),
+        ..unseen(pod.name, workload.id.name, state(pod), bicuspid.topology.version(pod.image))
+    }
+}
+
+/// The addresses of the Service a Pod has for itself. `.None` when that is no
+/// load balancer.
+fn own_addresses(live: bicuspid.live.Live, topology: bicuspid.topology.Topology, pod: str) -> Option<Vec<str>> {
+    let .Some(service) = topology.own_service(pod) else { return .None }
+    if service.kind != "LoadBalancer" { return .None }
+    .Some(live.addresses(bicuspid.live.Id { kind: "Service", name: service.name.clone() }))
+}
+
+/// The Pods there should be.
+pub fn Group.wanted(g: Group) -> u64 {
+    g.pods.fold(0) { n, pod => if pod.state.is_leaving() { n } else { n + 1 } }
+}
+
+pub fn Group.ready(g: Group) -> u64 {
+    g.pods.fold(0) { n, pod => if pod.state is .Ready { n + 1 } else { n } }
+}
+
+/// `web（3 台）`, and how many of them are Ready when not all are.
+fn Group.told(g: Group) -> str {
+    let all = g.wanted()
+    let up = g.ready()
+    if up >= all { "${g.id.name}（$all 台）" } else { "${g.id.name}（$all 台のうち $up 台が Ready）" }
+}
+
+/// The counts cover this workload, or could not be read and might.
+fn is_measured(live: bicuspid.live.Live, id: bicuspid.live.Id, role: Role) -> bool {
+    let .Some(load) = live.load else { return false }
+    match load.counts {
+        .Known(_) => live.is_measured(id),
+        .Unavailable(_) => role != Role.Internal,
+    }
+}
+
+fn role(topology: bicuspid.topology.Topology, workload: bicuspid.topology.Workload, pods: Vec<Replica>) -> Role {
+    if workload.replicas == 0 { return .Stopped }
+    if topology.serves(workload.id) { return .Serving }
+    if !topology.is_standby(workload.id) { return .Internal }
+    if pods.find_index({ pod => pod.state is .Ready }) is .Some(_) { .Standby } else { .Down }
+}
+
+/// When a Pod was made, as far as that says where it stands.
+fn since(live: bicuspid.live.Live, name: str) -> i64 {
+    for pod in live.pods {
+        if pod.name == name && pod.created_at is .Some(time) { return time.ns }
+    }
+    std.i64.MAX
+}
+
+/// Those that were made first come first. Not by name alone: db-10 comes after
+/// db-9.
+fn sort(mut pods: Vec<Replica>, live: bicuspid.live.Live, is_stateful: bool) {
+    pods.sort_by { a, b =>
+        let by_time = if is_stateful { Ordering.Equal } else { since(live, a.name).cmp(since(live, b.name)) }
+        by_time.then(a.name.len().cmp(b.name.len())).then(a.name.cmp(b.name))
+    }
+}
+
+fn group(live: bicuspid.live.Live, topology: bicuspid.topology.Topology, workload: bicuspid.topology.Workload) -> Group {
+    let id = workload.id.clone()
+    let pods = [seen(live, topology, workload, pod) for pod in live.pods if pod.is_of(id)]
+    let missing: Vec<str> = []
+    if workload.is_stateful() {
+        for ordinal in 0..workload.replicas {
+            let name = "${id.name}-$ordinal"
+            if pods.find_index({ pod => pod.name == name }) is .None { missing.push(move name) }
+        }
+    } else {
+        let there: u64 = pods.fold(0) { n, pod => if pod.state is .Draining { n } else { n + 1 } }
+        for number in there + 1..=workload.replicas { missing.push("${id.name} の Pod $number") }
+    }
+    for name in missing {
+        pods.push(Replica {
+            addresses: own_addresses(live, topology, name),
+            ..unseen(name, id.name, .Missing, workload.version())
+        })
+    }
+    sort(mut pods, live, workload.is_stateful())
+    let role = role(topology, workload, pods)
+    Group {
+        is_measured: is_measured(live, id, role),
+        load: live.total_load(id),
+        id: move id,
+        role,
+        tag: workload.version(),
+        pods: move pods,
+    }
+}
+
+/// What takes connections, or could. In a release that nobody connects to,
+/// everything. What is switched off only takes the room of the others.
+fn front(groups: Vec<Group>) -> Vec<bicuspid.live.Id> {
+    let found: Vec<bicuspid.live.Id> = []
+    for group in groups {
+        let is_front = match group.role {
+            .Internal => false,
+            .Stopped => group.pods.len() > 0,
+            .Serving | .Standby | .Down => true,
+        }
+        if is_front { found.push(group.id.clone()) }
+    }
+    if found.is_empty() { found = [group.id.clone() for group in groups] }
+    bicuspid.topology.distinct(move found)
+}
+
+fn links(topology: bicuspid.topology.Topology) -> Vec<Link> {
+    let links: Vec<Link> = []
+    for call in topology.calls {
+        let .Some(service) = topology.service(call.service) else { continue }
+        let from = Key.Group(call.from.clone())
+        // A Service of one Pod stands for that Pod.
+        if service.pod is .Some(pod) {
+            links.push(Link { from: move from, to: .Pod(pod.clone()) })
+            continue
+        }
+        for id in service.targets {
+            if id != call.from { links.push(Link { from: from.clone(), to: .Group(id.clone()) }) }
+        }
+    }
+    bicuspid.topology.distinct(move links)
+}
+
+fn places(live: bicuspid.live.Live, topology: bicuspid.topology.Topology) -> bicuspid.live.Fetched<Vec<Place>> {
+    let nodes = match live.nodes {
+        .Known(nodes) => nodes,
+        .Unavailable(reason) => return .Unavailable(reason.clone()),
+    }
+    let places: Vec<Place> = []
+    for node in nodes {
+        let pods: Vec<Key> = []
+        for workload in topology.workloads {
+            for pod in live.pods {
+                if pod.is_of(workload.id) && pod.node is .Some(own) && own == node.name { pods.push(.Pod(pod.name.clone())) }
+            }
+        }
+        let could = topology.workloads.find_index({ one => node.takes(one.node_selector, one.requests) }) is .Some(_)
+        places.push(Place {
+            node: node.name.clone(),
+            pool: node.pool.clone(),
+            zone: node.zone.clone(),
+            ready: node.ready,
+            schedulable: node.schedulable,
+            free: pods.is_empty() && could,
+            pods: move pods,
+        })
+    }
+    .Known(move places)
+}
+
+pub fn Scene.now(live: bicuspid.live.Live) -> Scene {
+    let topology = bicuspid.topology.Topology.now(live)
+    let all = [group(live, topology, one) for one in topology.workloads]
+    // What connections reach comes first.
+    let groups: Vec<Group> = []
+    for is_inner in [false, true] {
+        for one in all {
+            if (one.role is .Internal) == is_inner { groups.push(one.clone()) }
+        }
+    }
+    Scene {
+        measure: match live.load { .Some(load) => .Some(load.name.clone()), .None => .None },
+        is_rate: live.load is .Some(load) && load.is_rate,
+        entries: [Entry {
+            id: one.id.clone(),
+            is_outside: one.is_outside,
+            ports: one.ports.clone(),
+            hosts: one.hosts.clone(),
+            addresses: live.addresses(one.id),
+            targets: topology.behind(one),
+        } for one in topology.entries],
+        front: front(groups),
+        groups: move groups,
+        links: links(topology),
+        nodes: places(live, topology),
+    }
+}
+
+pub fn Scene.group(s: Scene, id: bicuspid.live.Id) -> Option<view Group> {
+    for group in s.groups {
+        if group.id == id { return .Some(group) }
+    }
+    .None
+}
+
+/// What was counted where connections arrive, or everywhere when they arrive
+/// nowhere. `.None` when a part of it is unknown.
+pub fn Scene.total_load(s: Scene) -> Option<u64> {
+    let is_outer = s.groups.find_index({ group => group.is_measured && group.role != Role.Internal }) is .Some(_)
+    let is_any = false
+    let sum: u64 = 0
+    for group in s.groups {
+        // Whoever serves them passes them on, and they must not count twice.
+        if !group.is_measured || is_outer && group.role is .Internal { continue }
+        is_any = true
+        let .Some(load) = group.load else { return .None }
+        sum += load
+    }
+    if is_any { .Some(sum) } else { .None }
+}
+
+fn Scene.told(s: Scene, role: Role) -> str {
+    std.text.join([group.told() for group in s.groups if group.role == role], "・")
+}
+
+/// The picture in one or two sentences.
+pub fn Scene.summary(s: Scene) -> str {
+    let text = s.serves()
+    let standby = s.told(.Standby)
+    if standby != "" { text.push("${standby}は待機中です。") }
+    let down = s.told(.Down)
+    if down != "" { text.push("${down}は、まだ起動していません。") }
+    let broken = [group.told() for group in s.groups if group.role is .Internal && group.ready() < group.wanted()]
+    if broken.len() > 0 && s.told(.Serving) != "" { text.push("内側の ${std.text.join(broken, "・")}がそろっていません。") }
+    let leaving: u64 = 0
+    for group in s.groups { leaving += group.pods.len() - group.wanted() }
+    if leaving > 0 { text.push("$leaving 台が停止処理中です。") }
+    if s.measure is .Some(measure) {
+        match s.total_load() {
+            .Some(total) => text.push("いまは合わせて $total ${measure}です。"),
+            .None => text.push("${measure}は分かりません。"),
+        }
+    }
+    text
+}
+
+fn Scene.serves(s: Scene) -> str {
+    let serving = s.told(.Serving)
+    if serving == "" {
+        let inside = s.told(.Internal)
+        if inside == "" { return "動いているものはありません。" }
+        if s.entries.is_empty() { return "外からの入口はなく、${inside}が動いています。" }
+        return "新しい接続を受ける Pod がありません。"
+    }
+    let is_outside = s.entries.is_empty() || s.entries.find_index({ entry => entry.is_outside }) is .Some(_)
+    let from = if is_outside { "外からの接続" } else { "接続" }
+    let is_up = s.groups.find_index({ group => group.role is .Serving && group.ready() > 0 }) is .Some(_)
+    if is_up { "${from}は ${serving}が受けています。" } else { "${from}は ${serving}に向かいますが、受けられる Pod がありません。" }
+}

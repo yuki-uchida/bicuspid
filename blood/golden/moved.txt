@@ -1,0 +1,2277 @@
+look 0
+summary 外からの接続は moqt-relay-next（2 台）が受けています。moqt-relay（2 台）は待機中です。いまは合わせて 21 セッションです。
+measure セッション false
+total 21
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay-next
+group StatefulSet/moqt-relay Standby tag=1111111 measured=true load=0
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=0 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=0 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Serving tag=2222222 measured=true load=21
+  moqt-relay-next-0 [0] Ready old=false tag=2222222 node=bicuspid-e2e-worker2 addresses= load=9 restarts=0 problem=-
+  moqt-relay-next-1 [1] Ready old=false tag=2222222 node=bicuspid-e2e-worker3 addresses= load=12 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis,moqt-relay-next-1@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-relay-next-1 5960,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1398,920
+  pod moqt-relay-next-1 5542,2780,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-relay-next-1 5960,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,929,660
+  pod moqt-relay-next-1 4071,2320,929,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  pod moqt-relay-next-1 3140,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 1
+summary 外からの接続は moqt-relay-next（2 台）が受けています。moqt-relay（2 台）は待機中です。いまは合わせて 21 セッションです。
+measure セッション false
+total 21
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay-next
+group StatefulSet/moqt-relay Standby tag=1111111 measured=true load=0
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=0 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=0 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Serving tag=2222222 measured=true load=21
+  moqt-relay-next-0 [0] Ready old=false tag=2222222 node=bicuspid-e2e-worker2 addresses= load=9 restarts=0 problem=-
+  moqt-relay-next-1 [1] Ready old=false tag=2222222 node=bicuspid-e2e-worker3 addresses= load=12 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis,moqt-relay-next-1@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-relay-next-1 5960,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1398,920
+  pod moqt-relay-next-1 5542,2780,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-relay-next-1 5960,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,929,660
+  pod moqt-relay-next-1 4071,2320,929,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  pod moqt-relay-next-1 3140,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 2
+summary 外からの接続は moqt-relay-next（2 台）が受けています。moqt-relay（2 台）は待機中です。いまは合わせて 21 セッションです。
+measure セッション false
+total 21
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay-next
+group StatefulSet/moqt-relay Standby tag=1111111 measured=true load=0
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=0 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=0 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Serving tag=2222222 measured=true load=21
+  moqt-relay-next-0 [0] Ready old=false tag=2222222 node=bicuspid-e2e-worker2 addresses= load=9 restarts=0 problem=-
+  moqt-relay-next-1 [1] Ready old=false tag=2222222 node=bicuspid-e2e-worker3 addresses= load=12 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis,moqt-relay-next-1@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-relay-next-1 5960,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1398,920
+  pod moqt-relay-next-1 5542,2780,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-relay-next-1 5960,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,929,660
+  pod moqt-relay-next-1 4071,2320,929,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  pod moqt-relay-next-1 3140,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 3
+summary 外からの接続は moqt-relay-next（2 台）が受けています。moqt-relay（2 台）は待機中です。いまは合わせて 21 セッションです。
+measure セッション false
+total 21
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay-next
+group StatefulSet/moqt-relay Standby tag=1111111 measured=true load=0
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=0 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=0 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Serving tag=2222222 measured=true load=21
+  moqt-relay-next-0 [0] Ready old=false tag=2222222 node=bicuspid-e2e-worker2 addresses= load=9 restarts=0 problem=-
+  moqt-relay-next-1 [1] Ready old=false tag=2222222 node=bicuspid-e2e-worker3 addresses= load=12 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis,moqt-relay-next-1@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-relay-next-1 5960,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1398,920
+  pod moqt-relay-next-1 5542,2780,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-relay-next-1 5960,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,929,660
+  pod moqt-relay-next-1 4071,2320,929,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  pod moqt-relay-next-1 3140,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 4
+summary 外からの接続は moqt-relay-next（2 台）が受けています。moqt-relay（2 台）は待機中です。いまは合わせて 21 セッションです。
+measure セッション false
+total 21
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay-next
+group StatefulSet/moqt-relay Standby tag=1111111 measured=true load=0
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=0 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=0 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Serving tag=2222222 measured=true load=21
+  moqt-relay-next-0 [0] Ready old=false tag=2222222 node=bicuspid-e2e-worker2 addresses= load=9 restarts=0 problem=-
+  moqt-relay-next-1 [1] Ready old=false tag=2222222 node=bicuspid-e2e-worker3 addresses= load=12 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis,moqt-relay-next-1@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-relay-next-1 5960,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1398,920
+  pod moqt-relay-next-1 5542,2780,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-relay-next-1 5960,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,929,660
+  pod moqt-relay-next-1 4071,2320,929,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  pod moqt-relay-next-1 3140,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 5
+summary 外からの接続は moqt-relay（2 台）が受けています。2 台が停止処理中です。いまは合わせて 21 セッションです。
+measure セッション false
+total 21
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=0
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=0 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=0 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=21
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=9 restarts=0 problem=-
+  moqt-relay-next-1 [1] Draining old=false tag=2222222 node=bicuspid-e2e-worker3 addresses=- load=12 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis,moqt-relay-next-1@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-relay-next-1 5960,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1398,920
+  pod moqt-relay-next-1 5542,2780,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-relay-next-1 5960,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,929,660
+  pod moqt-relay-next-1 4071,2320,929,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  pod moqt-relay-next-1 3140,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 6
+summary 外からの接続は moqt-relay（2 台）が受けています。2 台が停止処理中です。いまは合わせて 31 セッションです。
+measure セッション false
+total 31
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=10
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=5 restarts=0 problem=-
+  moqt-relay-next-1 [1] Draining old=false tag=2222222 node=bicuspid-e2e-worker3 addresses=- load=5 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis,moqt-relay-next-1@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-relay-next-1 5960,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1398,920
+  pod moqt-relay-next-1 5542,2780,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-relay-next-1 5960,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,929,660
+  pod moqt-relay-next-1 4071,2320,929,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  pod moqt-relay-next-1 3140,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 7
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 26 セッションです。
+measure セッション false
+total 26
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=5
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=5 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 8
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 9
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 10
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 11
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 12
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 13
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 14
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 15
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 16
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 17
+summary 外からの接続は moqt-relay（2 台）が受けています。1 台が停止処理中です。いまは合わせて 22 セッションです。
+measure セッション false
+total 22
+front StatefulSet/moqt-relay
+front StatefulSet/moqt-relay-next
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=true load=1
+  moqt-relay-next-0 [0] Draining old=false tag=2222222 node=bicuspid-e2e-worker2 addresses=- load=1 restarts=0 problem=-
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=false pods=moqt-relay-next-0@StatefulSet/moqt-relay-next
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=7240 tiles=
+  clients 80,2470,1080,1080
+  entry Service/moqt-relay 1460,2700,1580,620
+  group Deployment/moqt-redis 9100,1720,3800,1160
+  group Deployment/moqt-vts 9100,3140,3800,1160
+  group StatefulSet/moqt-relay 4100,1400,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3140,3800,1480
+  pod moqt-redis-788f74f5f7-85nxl 9200,2180,1700,600
+  pod moqt-relay-0 4200,1860,1700,920
+  pod moqt-relay-1 5960,1860,1700,920
+  pod moqt-relay-next-0 4200,3600,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3600,1700,600
+  node bicuspid-e2e-worker 160,6400,1997,720
+  node bicuspid-e2e-worker2 4493,6400,4073,480
+  node bicuspid-e2e-worker3 8827,6400,4073,480
+  node bicuspid-e2e-worker4 2237,6400,1997,720
+  zone asia-northeast1-a 80,6180,4233,1020
+  zone asia-northeast1-b 4413,6180,4233,1020
+  zone asia-northeast1-c 8747,6180,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,1660,1060,1060
+  entry Service/moqt-relay 1440,1880,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,580,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2320,3056,1480
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1040,1398,920
+  pod moqt-relay-1 5542,1040,1398,920
+  pod moqt-relay-next-0 4084,2780,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=2 height=4200 tiles=
+  clients 80,950,1080,1080
+  entry Service/moqt-relay 1460,1180,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,340,3800,1020
+  group StatefulSet/moqt-relay-next 4100,1620,3800,1020
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,800,1700,460
+  pod moqt-relay-1 5960,800,1700,460
+  pod moqt-relay-next-0 4200,2080,1700,460
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=1 height=5000 tiles=
+  clients 80,1350,760,760
+  entry Service/moqt-relay 1140,1420,1120,620
+  group Deployment/moqt-redis 5403,580,2117,1020
+  group Deployment/moqt-vts 5403,1860,2117,1020
+  group StatefulSet/moqt-relay 2982,380,2117,1220
+  group StatefulSet/moqt-relay-next 2982,1860,2117,1220
+  pod moqt-redis-788f74f5f7-85nxl 5503,1040,1700,460
+  pod moqt-relay-0 3082,840,929,660
+  pod moqt-relay-1 4071,840,929,660
+  pod moqt-relay-next-0 3082,2320,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,460
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5400 tiles=Deployment/moqt-redis,Deployment/moqt-vts
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2340,1420,480
+  group Deployment/moqt-vts 2700,3080,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,760
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  pod moqt-relay-next-0 2800,1780,280,200
+  node bicuspid-e2e-worker 160,4240,865,320
+  node bicuspid-e2e-worker2 2230,4240,1810,320
+  node bicuspid-e2e-worker3 160,4960,1810,320
+  node bicuspid-e2e-worker4 1105,4240,865,320
+  zone asia-northeast1-a 80,4020,1970,620
+  zone asia-northeast1-b 2150,4020,1970,620
+  zone asia-northeast1-c 80,4740,1970,620
+look 18
+summary 外からの接続は moqt-relay（2 台）が受けています。いまは合わせて 21 セッションです。
+measure セッション false
+total 21
+front StatefulSet/moqt-relay
+entry Service/moqt-relay outside=true ports=443 hosts= addresses= targets=StatefulSet/moqt-relay
+group StatefulSet/moqt-relay Serving tag=1111111 measured=true load=21
+  moqt-relay-0 [0] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses= load=11 restarts=0 problem=-
+  moqt-relay-1 [1] Ready old=false tag=1111111 node=bicuspid-e2e-worker addresses= load=10 restarts=0 problem=-
+group StatefulSet/moqt-relay-next Stopped tag=2222222 measured=false load=0
+group Deployment/moqt-redis Internal tag=8.8.0 measured=false load=-
+  moqt-redis-788f74f5f7-85nxl [85nxl] Ready old=false tag=8.8.0 node=bicuspid-e2e-worker3 addresses=- load=- restarts=0 problem=-
+group Deployment/moqt-vts Internal tag=1111111 measured=false load=-
+  moqt-vts-7779f7c499-9r7kl [9r7kl] Ready old=false tag=1111111 node=bicuspid-e2e-worker4 addresses=- load=- restarts=0 problem=-
+link group StatefulSet/moqt-relay -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay -> group Deployment/moqt-vts
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-redis
+link group StatefulSet/moqt-relay-next -> group Deployment/moqt-vts
+node bicuspid-e2e-control-plane pool=- zone=- ready=true schedulable=false free=false pods=
+node bicuspid-e2e-worker pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-relay-1@StatefulSet/moqt-relay
+node bicuspid-e2e-worker2 pool=relay-pool zone=asia-northeast1-b ready=true schedulable=true free=true pods=
+node bicuspid-e2e-worker3 pool=relay-pool zone=asia-northeast1-c ready=true schedulable=true free=false pods=moqt-redis-788f74f5f7-85nxl@Deployment/moqt-redis
+node bicuspid-e2e-worker4 pool=relay-pool zone=asia-northeast1-a ready=true schedulable=true free=false pods=moqt-vts-7779f7c499-9r7kl@Deployment/moqt-vts,moqt-relay-0@StatefulSet/moqt-relay
+layout 1306x860 fit=0 height=6600 tiles=
+  clients 80,2530,1080,1080
+  entry Service/moqt-relay 1460,2760,1580,620
+  group Deployment/moqt-redis 9100,1400,3800,1160
+  group Deployment/moqt-vts 9100,2820,3800,1160
+  group StatefulSet/moqt-relay 4100,1460,3800,1480
+  group StatefulSet/moqt-relay-next 4100,3200,3800,720
+  pod moqt-redis-788f74f5f7-85nxl 9200,1860,1700,600
+  pod moqt-relay-0 4200,1920,1700,920
+  pod moqt-relay-1 5960,1920,1700,920
+  pod moqt-vts-7779f7c499-9r7kl 9200,3280,1700,600
+  node bicuspid-e2e-worker 160,5760,1997,720
+  node bicuspid-e2e-worker2 4493,5760,4073,480
+  node bicuspid-e2e-worker3 8827,5760,4073,480
+  node bicuspid-e2e-worker4 2237,5760,1997,720
+  zone asia-northeast1-a 80,5540,4233,1020
+  zone asia-northeast1-b 4413,5540,4233,1020
+  zone asia-northeast1-c 8747,5540,4233,1020
+layout 1060x560 fit=0 height=5600 tiles=
+  clients 80,2040,1060,1060
+  entry Service/moqt-relay 1440,2260,1537,620
+  group Deployment/moqt-redis 7464,900,3056,1160
+  group Deployment/moqt-vts 7464,2320,3056,1160
+  group StatefulSet/moqt-relay 3984,960,3056,1480
+  group StatefulSet/moqt-relay-next 3984,2700,3056,720
+  pod moqt-redis-788f74f5f7-85nxl 7564,1360,1700,600
+  pod moqt-relay-0 4084,1420,1398,920
+  pod moqt-relay-1 5542,1420,1398,920
+  pod moqt-vts-7779f7c499-9r7kl 7564,2780,1700,600
+  node bicuspid-e2e-worker 160,4760,1587,720
+  node bicuspid-e2e-worker2 3673,4760,3253,480
+  node bicuspid-e2e-worker3 7187,4760,3253,480
+  node bicuspid-e2e-worker4 1827,4760,1587,720
+  zone asia-northeast1-a 80,4540,3413,1020
+  zone asia-northeast1-b 3593,4540,3413,1020
+  zone asia-northeast1-c 7107,4540,3413,1020
+layout 1306x420 fit=1 height=4200 tiles=
+  clients 80,1100,1080,1080
+  entry Service/moqt-relay 1460,1430,1580,620
+  group Deployment/moqt-redis 9100,340,3800,1020
+  group Deployment/moqt-vts 9100,1620,3800,1020
+  group StatefulSet/moqt-relay 4100,390,3800,1220
+  group StatefulSet/moqt-relay-next 4100,1870,3800,720
+  pod moqt-redis-788f74f5f7-85nxl 9200,800,1700,460
+  pod moqt-relay-0 4200,850,1700,660
+  pod moqt-relay-1 5960,850,1700,660
+  pod moqt-vts-7779f7c499-9r7kl 9200,2080,1700,460
+  node bicuspid-e2e-worker 160,3360,1997,720
+  node bicuspid-e2e-worker2 4493,3360,4073,480
+  node bicuspid-e2e-worker3 8827,3360,4073,480
+  node bicuspid-e2e-worker4 2237,3360,1997,720
+  zone asia-northeast1-a 80,3140,4233,1020
+  zone asia-northeast1-b 4413,3140,4233,1020
+  zone asia-northeast1-c 8747,3140,4233,1020
+layout 760x500 fit=0 height=5000 tiles=
+  clients 80,1730,760,760
+  entry Service/moqt-relay 1140,1800,1120,620
+  group Deployment/moqt-redis 5403,440,2117,1160
+  group Deployment/moqt-vts 5403,1860,2117,1160
+  group StatefulSet/moqt-relay 2982,500,2117,1480
+  group StatefulSet/moqt-relay-next 2982,2240,2117,720
+  pod moqt-redis-788f74f5f7-85nxl 5503,900,1700,600
+  pod moqt-relay-0 3082,960,929,920
+  pod moqt-relay-1 4071,960,929,920
+  pod moqt-vts-7779f7c499-9r7kl 5503,2320,1700,600
+  node bicuspid-e2e-worker 160,3840,2253,480
+  node bicuspid-e2e-worker2 2673,3840,2253,480
+  node bicuspid-e2e-worker3 5187,3840,2253,480
+  node bicuspid-e2e-worker4 160,4400,2253,480
+  zone asia-northeast1-a 80,3620,2413,1340
+  zone asia-northeast1-b 2593,3620,2413,1340
+  zone asia-northeast1-c 5107,3620,2413,1340
+layout 420x200 fit=5 height=5120 tiles=Deployment/moqt-redis,Deployment/moqt-vts,StatefulSet/moqt-relay-next
+  clients 80,830,720,720
+  entry Service/moqt-relay 1100,880,1120,620
+  group Deployment/moqt-redis 2700,2060,1420,480
+  group Deployment/moqt-vts 2700,2800,1420,480
+  group StatefulSet/moqt-relay 2700,300,1420,760
+  group StatefulSet/moqt-relay-next 2700,1320,1420,480
+  pod moqt-relay-0 2800,760,280,200
+  pod moqt-relay-1 3140,760,280,200
+  node bicuspid-e2e-worker 160,3960,865,320
+  node bicuspid-e2e-worker2 2230,3960,1810,320
+  node bicuspid-e2e-worker3 160,4680,1810,320
+  node bicuspid-e2e-worker4 1105,3960,865,320
+  zone asia-northeast1-a 80,3740,1970,620
+  zone asia-northeast1-b 2150,3740,1970,620
+  zone asia-northeast1-c 80,4460,1970,620
