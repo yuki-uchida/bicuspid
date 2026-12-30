@@ -1,10 +1,10 @@
 # Bicuspid
 
+日本語 | [English](README.en.md)
+
 Bicuspid（二尖弁）は、デプロイを理解しながら進めるためのデスクトップアプリです。「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の図で見せます。Kubernetes に Helm で入れたリリースと、Terraform で作った Google Cloud の構成を扱います。
 
 ![変更の確認](docs/images/change.png)
-
-_Bicuspid is a desktop app that shows what a Helm or Terraform deploy will change, and follows it while you apply it. It never writes to your cluster. The app and the documents are in Japanese._
 
 Bicuspid はクラスタにも Google Cloud にも書き込みません。変更は、Bicuspid が最後に渡すコマンドを、あなたが自分の端末で実行して適用します。
 
