@@ -432,7 +432,10 @@ impl Workspace {
                     }
                     this.show_beat(Some(first));
                     this.set_stage(window, cx);
-                    this.stage.update(cx, |stage, cx| stage.point_at(index, cx));
+                    let is_there = this.stage.update(cx, |stage, cx| stage.point_at(index, cx));
+                    if !is_there {
+                        this.scroll_below(cx);
+                    }
                     cx.notify();
                 }))
                 .test_support()

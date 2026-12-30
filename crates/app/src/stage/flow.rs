@@ -38,6 +38,8 @@ const WORDS: f32 = 30.;
 const BAND: f32 = 36.;
 /// The narrowest column.
 const COLUMN: f32 = 140.;
+/// So many groups stand below each other while there is room beside them.
+const STACK: usize = 6;
 
 /// How high a Pod is, in the groups at issue and in the others. Without a
 /// height, a group is a tile with a light for every Pod. The first one that
@@ -143,10 +145,14 @@ fn columns(scene: &Scene, most: usize) -> Vec<Vec<&Group>> {
             height[*group] = (index as f32 + 0.5) / count;
         }
     }
-    let group = |index: usize| &groups[index];
+    // As low as the free columns allow.
+    let parts = |size: usize| columns.iter().map(move |all| all.len().div_ceil(size));
+    let size = (STACK..count).find(|size| parts(*size).sum::<usize>() <= most);
+    let size = size.unwrap_or(count.max(STACK));
+    let columns = columns.iter().flat_map(|column| column.chunks(size));
+    let group = |index: &usize| &groups[*index];
     columns
-        .into_iter()
-        .map(|column| column.into_iter().map(group).collect())
+        .map(|column| column.iter().map(group).collect())
         .collect()
 }
 
@@ -786,7 +792,7 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                         at(*rect)
                             .opacity(shot.alpha(key))
                             .child(tile(group, shot, cx))
-                            .children(corner(shot, key))
+                            .children(corner(shot, shot.tile_mark(group)))
                             .into_any_element(),
                     );
                 } else {
@@ -862,8 +868,8 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
 }
 
 /// The sign of a change, at the top right.
-fn corner(shot: &Shot, key: &Key) -> Option<Div> {
-    let mark = shot.scene.mark(key)?;
+fn corner(shot: &Shot, mark: Option<Mark>) -> Option<Div> {
+    let mark = mark?;
     Some(
         div()
             .absolute()
@@ -996,7 +1002,7 @@ fn entry(shot: &Shot, id: &ObjectId, rect: Rect, cx: &App) -> Option<AnyElement>
                             .text_color(ink.faint)
                     })),
             )
-            .children(corner(shot, &key))
+            .children(corner(shot, shot.scene.mark(&key)))
             .into_any_element(),
     )
 }
@@ -1065,7 +1071,7 @@ fn lane_head(shot: &Shot, group: &Group, rect: Rect, cx: &App) -> AnyElement {
                     .child("Pod はありません"),
             )
         })
-        .children(corner(shot, &key))
+        .children(corner(shot, shot.scene.mark(&key)))
         .into_any_element()
 }
 

@@ -223,12 +223,22 @@ impl Shot {
         self.lit.contains(pod)
     }
 
-    /// Where a thing is, or the group that stands for it.
-    fn place_of(&self, key: &Key) -> Option<Rect> {
-        self.rect(key).or_else(|| match key {
-            Key::Pod(name) => self.rect(&Key::Group(self.pod(name)?.0.id.clone())),
+    /// Where a thing is and how visible, or the group that stands for it.
+    fn place_of(&self, key: &Key) -> Option<(Rect, f32)> {
+        self.boxes.get(key).copied().or_else(|| match key {
+            Key::Pod(name) => {
+                let group = self.pod(name)?.0.id.clone();
+                self.boxes.get(&Key::Group(group)).copied()
+            }
             _ => None,
         })
+    }
+
+    /// What a change does to a group whose Pods have no place of their own.
+    fn tile_mark(&self, group: &Group) -> Option<Mark> {
+        let pods = group.pods.iter().map(|pod| Key::Pod(pod.name.clone()));
+        let keys = pods.chain([Key::Group(group.id.clone())]);
+        keys.filter_map(|key| self.scene.mark(&key)).min()
     }
 
     pub fn entry(&self, id: &ObjectId) -> Option<&Entry> {
@@ -344,7 +354,7 @@ impl Shot {
 
     /// How visible a thing is: less when it comes or goes, or is not at issue.
     pub fn alpha(&self, key: &Key) -> f32 {
-        let shown = self.boxes.get(key).map_or(0., |(_, alpha)| *alpha);
+        let shown = self.place_of(key).map_or(0., |(_, alpha)| alpha);
         shown * if self.is_aside(key) { 0.45 } else { 1. }
     }
 
@@ -581,9 +591,9 @@ impl Stage {
         }
         self.since = if is_next { now } else { now - TRAVEL };
         self.arrange();
-        if self.selected.as_ref().is_some_and(|key| !self.knows(key)) {
-            self.selected = None;
-        }
+        // Nothing tells that the mouse left what is no longer there.
+        self.selected = self.selected.take().filter(|key| self.knows(key));
+        self.hovered = self.hovered.take().filter(|key| self.knows(key));
     }
 
     /// Whether a thing is in the picture, on its own or in its group.
@@ -605,8 +615,11 @@ impl Stage {
         if is_same || width < 200. {
             return false;
         }
+        // A line of text more above the picture does not end what moves in it.
+        if (self.width - width).abs() >= 1. {
+            self.since = Instant::now() - TRAVEL;
+        }
         (self.width, self.room) = (width, room);
-        self.since = Instant::now() - TRAVEL;
         self.to.fit = 0;
         self.arrange();
         true
@@ -617,20 +630,22 @@ impl Stage {
         self.resize(self.width, room.max(200.))
     }
 
-    /// The Pods that belong to a thing.
+    /// The Pods that belong to what the mouse is on, or to what is selected.
     fn lit(&self) -> BTreeSet<String> {
-        let Some(key) = self.hovered.as_ref().or(self.selected.as_ref()) else {
-            return BTreeSet::new();
+        let of = |key: &Key| -> BTreeSet<String> {
+            pods(&self.scene)
+                .filter(|(group, pod)| match key {
+                    Key::Pod(name) => pod.name == *name,
+                    Key::Node(node) => pod.node.as_ref() == Some(node),
+                    Key::Group(id) => group.id == *id,
+                    _ => false,
+                })
+                .map(|(_, pod)| pod.name.clone())
+                .collect()
         };
-        pods(&self.scene)
-            .filter(|(group, pod)| match key {
-                Key::Pod(name) => pod.name == *name,
-                Key::Node(node) => pod.node.as_ref() == Some(node),
-                Key::Group(id) => group.id == *id,
-                _ => false,
-            })
-            .map(|(_, pod)| pod.name.clone())
-            .collect()
+        let keys = self.hovered.iter().chain(&self.selected);
+        let mut lit = keys.map(of).filter(|pods| !pods.is_empty());
+        lit.next().unwrap_or_default()
     }
 
     /// What is on the screen right now.
@@ -744,12 +759,19 @@ impl Stage {
         cx.notify();
     }
 
-    /// Opens what a finding is about, the first of them.
-    pub fn point_at(&mut self, finding: usize, cx: &mut Context<Self>) {
+    /// The picture is taken away from under the mouse.
+    pub fn leave(&mut self) {
+        self.hovered = None;
+    }
+
+    /// Opens what a finding is about, the first of them, if it is anywhere in
+    /// the picture.
+    pub fn point_at(&mut self, finding: usize, cx: &mut Context<Self>) -> bool {
         let mut pins = self.pins.iter();
         let found = pins.find(|(_, pins)| pins.iter().any(|(number, _)| *number == finding + 1));
         self.selected = found.map(|(key, _)| key.clone());
         cx.notify();
+        self.selected.is_some()
     }
 }
 
@@ -919,7 +941,7 @@ pub fn sign(state: State, shot: &Shot) -> Icon {
 /// A workload in small, with a light for every Pod.
 pub fn tile(group: &Group, shot: &Shot, cx: &App) -> Div {
     let ink = &shot.ink;
-    let mark = shot.scene.mark(&Key::Group(group.id.clone()));
+    let mark = shot.tile_mark(group);
     let edge = match (group.problem(), mark) {
         (Some(_), _) => ink.bad,
         (None, Some(mark)) => mark_color(mark, ink),
@@ -1028,7 +1050,7 @@ impl Render for Stage {
         // Several can be about one group, whose Pods have no place of their own.
         let mut spots = BTreeMap::<(i32, i32), (Rect, Vec<_>)>::new();
         for (key, pins) in &self.pins {
-            if let Some(rect) = shot.place_of(key) {
+            if let Some((rect, _)) = shot.place_of(key) {
                 let spot = spots.entry((rect.x as i32, rect.y as i32));
                 spot.or_insert((rect, Vec::new())).1.extend(pins);
             }
@@ -1819,6 +1841,30 @@ mod tests {
         );
     }
 
+    /// Many groups that nothing connects take the free columns as well.
+    #[test]
+    fn many_groups_stand_side_by_side() {
+        let mut scene = scene(1);
+        let front = scene.front.first().unwrap();
+        let first = scene.map.group(front).unwrap().clone();
+        for index in 0..28 {
+            let mut group = first.clone();
+            group.id.name = format!("web-{index:02}");
+            group.pods[0].name = format!("web-{index:02}-0");
+            scene.map.groups.push(group);
+        }
+        let frame = flow::arrange(&scene, 1100., 560., 0);
+        let mut columns = BTreeMap::<i32, usize>::new();
+        for (key, rect) in &frame.boxes {
+            if matches!(key, Key::Group(_)) {
+                *columns.entry(rect.x as i32).or_default() += 1;
+            }
+        }
+        assert_eq!(columns.values().sum::<usize>(), scene.map.groups.len());
+        // What nothing outside calls keeps the last column.
+        assert!(columns.values().all(|count| *count <= 15), "{columns:?}");
+    }
+
     /// One reads the picture from the left to the right.
     #[test]
     fn who_calls_stands_before_what_is_called() {
@@ -1857,6 +1903,87 @@ mod tests {
         assert_eq!(fewer(&scene, keys[..2].to_vec()), keys[..2]);
     }
 
+    fn picture(moment: i128, scene: Scene) -> Picture {
+        Picture {
+            about: (1, 0),
+            moment,
+            scene,
+            tints: Tints::default(),
+            is_overlay: false,
+            is_expected: false,
+            review: None,
+            events: Vec::new(),
+        }
+    }
+
+    /// A tile has a light for each Pod, which is too small to tell of a change.
+    #[gpui_kit::test]
+    fn a_change_to_a_pod_shows_on_its_tile(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let mut scene = scene(1);
+        let front = scene.front.clone();
+        let groups = &scene.map.groups;
+        let group = groups.iter().find(|group| !front.contains(&group.id));
+        let group = group.unwrap().clone();
+        let key = Key::Pod(group.pods[0].name.clone());
+        scene.marks = [(key.clone(), vec![(Mark::Changes, String::new())])].into();
+        let mut stage = Stage::new();
+        stage.room = 200.;
+        stage.show(Picture {
+            is_overlay: true,
+            ..picture(0, scene)
+        });
+        assert!(stage.to.tiles.contains(&group.id));
+        let shot = cx.update(|cx| stage.shot(cx));
+        assert_eq!(shot.tile_mark(&group), Some(Mark::Changes));
+        assert!(shot.alpha(&key) > 0.99, "{}", shot.alpha(&key));
+    }
+
+    /// Only another width moves everything at once.
+    #[test]
+    fn what_moves_goes_on_when_the_text_above_grows() {
+        let recording = Recording::parse(MOVED).unwrap();
+        let mut stage = Stage::new();
+        for moment in [3, 6] {
+            stage.show(picture(
+                moment as i128,
+                Scene::now(&recording.states[moment]),
+            ));
+        }
+        assert!(stage.set_room(stage.room - 30.));
+        assert_ne!(stage.shown().counts, stage.settled().counts);
+        assert!(stage.resize(stage.width - 30., stage.room));
+        assert_eq!(stage.shown().counts, stage.settled().counts);
+    }
+
+    #[test]
+    fn a_pod_that_goes_away_under_the_mouse_hides_no_selection() {
+        let mut stage = Stage::new();
+        stage.show(picture(0, scene(5)));
+        let id = stage.scene.front.first().unwrap().clone();
+        let last = |stage: &Stage| stage.scene.map.group(&id).unwrap().pods[4].name.clone();
+        stage.selected = Some(Key::Group(id.clone()));
+        stage.hovered = Some(Key::Pod(last(&stage)));
+        assert_eq!(stage.lit().len(), 1);
+        stage.show(picture(1, scene(4)));
+        assert_eq!(stage.lit().len(), 4);
+        // An entry has no Pods to light up.
+        stage.hovered = Some(Key::Clients);
+        assert_eq!(stage.lit().len(), 4);
+    }
+
+    #[gpui_kit::test]
+    fn a_finding_without_a_place_says_so(cx: &mut TestAppContext) {
+        let stage = cx.new(|_| Stage::new());
+        stage.update(cx, |stage, cx| {
+            stage.pins = [(Key::Clients, vec![(1, Level::Caution)])].into();
+            assert!(stage.point_at(0, cx));
+            assert_eq!(stage.selected, Some(Key::Clients));
+            assert!(!stage.point_at(1, cx));
+            assert_eq!(stage.selected, None);
+        });
+    }
+
     /// Nobody vanishes at once with the last Pod of a lane.
     #[gpui_kit::test]
     fn clients_leave_a_lane_one_after_the_other(cx: &mut TestAppContext) {
@@ -1870,16 +1997,7 @@ mod tests {
         let mut stage = Stage::new();
         for (moment, scene) in scenes.into_iter().enumerate().take(gone + 1) {
             stage.since -= TRAVEL;
-            stage.show(Picture {
-                about: (1, 0),
-                moment: moment as i128,
-                scene,
-                tints: Tints::default(),
-                is_overlay: false,
-                is_expected: false,
-                review: None,
-                events: Vec::new(),
-            });
+            stage.show(picture(moment as i128, scene));
         }
         let total = |stage: &Stage| cx.update(|cx| stage.shot(cx).total());
         let Amount::Known(before) = total(&stage) else {
@@ -1896,16 +2014,8 @@ mod tests {
     #[test]
     fn what_moves_ends_at_what_was_counted() {
         let recording = Recording::parse(MOVED).unwrap();
-        let picture = |moment: usize| Picture {
-            about: (1, 0),
-            moment: moment as i128,
-            scene: Scene::now(&recording.states[moment]),
-            tints: Tints::default(),
-            is_overlay: false,
-            is_expected: false,
-            review: None,
-            events: Vec::new(),
-        };
+        let picture =
+            |moment: usize| picture(moment as i128, Scene::now(&recording.states[moment]));
         let mut stage = Stage::new();
         stage.show(picture(3));
         stage.show(picture(6));

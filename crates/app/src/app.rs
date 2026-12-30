@@ -690,6 +690,7 @@ impl Workspace {
 
     pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.settings.look = look;
+        self.stage.update(cx, |stage, _| stage.leave());
         self.remember();
         cx.notify();
     }
