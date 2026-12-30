@@ -381,29 +381,40 @@ fn entry(context: &Context, report: &mut Report) {
         none if none.is_empty() => "なし".to_owned(),
         names => names,
     };
-    let entries: BTreeSet<&ObjectId> = context
-        .before
-        .entries
-        .iter()
-        .flat_map(|entry| std::iter::once(&entry.id).chain(context.before.behind(entry)))
-        .collect();
-    let (mut cut, mut lost, mut moved) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut cut_ids, mut lost_ids) = (BTreeSet::new(), BTreeSet::new());
+    let mut moved = Vec::new();
+    let mut broken = singles(context);
     for (door, old, new) in leads(context.before, context.after) {
         let line = format!("{door}: {} → {}", show(&old), show(&new));
         if old.is_empty() || old == new {
             continue;
         }
-        if !new.is_empty() {
-            moved.push(line);
-        } else if entries.contains(&door.id) || old.iter().any(|id| entries.contains(id)) {
-            cut.push(line);
-            cut_ids.insert(door.id);
+        if new.is_empty() {
+            // One behind an Ingress may have an address of its own as well.
+            let service = context.before.services.get(&door.id.name);
+            let is_entry = context.before.entry(&door.id).is_some()
+                || door.id.kind == "Service"
+                    && service.is_some_and(|service| service.kind == "LoadBalancer");
+            broken.push((is_entry, door.id, line));
         } else {
-            lost.push(line);
-            lost_ids.insert(door.id);
+            moved.push(line);
         }
     }
+    // What an entry leads through breaks with it, and is no second problem.
+    let through: BTreeSet<ObjectId> = broken
+        .iter()
+        .filter(|(is_entry, ..)| *is_entry)
+        .filter_map(|(_, id, _)| context.before.entry(id))
+        .flat_map(|entry| &entry.services)
+        .map(|name| ObjectId::new("Service", name.as_str()))
+        .collect();
+    let (cut, lost): (Vec<_>, Vec<_>) = broken
+        .into_iter()
+        .map(|(is_entry, id, line)| (is_entry || through.contains(&id), id, line))
+        .partition(|(is_cut, ..)| *is_cut);
+    let split = |broken: Vec<(bool, ObjectId, String)>| -> (BTreeSet<ObjectId>, Vec<String>) {
+        broken.into_iter().map(|(_, id, line)| (id, line)).unzip()
+    };
+    let ((cut_ids, cut), (lost_ids, lost)) = (split(cut), split(lost));
     if !cut.is_empty() || matches!(context.phase, Phase::Outage { .. }) {
         report
             .add(
@@ -430,14 +441,11 @@ fn entry(context: &Context, report: &mut Report) {
             .because(unnamed(context, &lost_ids))
             .documented_in(KUBERNETES);
     }
-    let known: BTreeSet<ObjectId> = context
-        .before
-        .doors()
-        .into_keys()
-        .map(|door| door.id)
-        .collect();
+    let known = context.before.doors();
     let mut dead = context.after.dead_ends();
-    dead.retain(|door| !known.contains(&door.id));
+    dead.retain(|door| {
+        !known.contains_key(door) && !cut_ids.contains(&door.id) && !lost_ids.contains(&door.id)
+    });
     if !dead.is_empty() {
         report
             .add(
@@ -480,6 +488,29 @@ fn entry(context: &Context, report: &mut Report) {
     }
 }
 
+/// The Services that are no way to several Pods at once, and lead nowhere
+/// afterwards although their Pods run: whether that cuts off clients outside,
+/// and what to say about it.
+fn singles(context: &Context) -> Vec<(bool, ObjectId, String)> {
+    let services = context.after.services.values();
+    let singles = services.filter(|service| service.pod.is_some() || service.is_headless);
+    singles
+        .filter_map(|new| {
+            let old = context.before.services.get(&new.name)?;
+            let led = context.kept().any(|(before, _)| old.selects(before));
+            let leads = context.kept().any(|(_, after)| new.selects(after));
+            // The names of a headless Service need no port.
+            let was_dead = !old.is_headless && old.has_dead_port();
+            let is_dead = !leads || !new.is_headless && new.has_dead_port();
+            (led && !was_dead && is_dead).then(|| {
+                let id = ObjectId::new("Service", new.name.as_str());
+                let line = format!("{id}: 合う Pod がなくなります");
+                (new.is_outside(), id, line)
+            })
+        })
+        .collect()
+}
+
 /// The ports of the Services among `ids`, or behind them, that ask for a name
 /// their Pods do not have.
 fn unnamed(context: &Context, ids: &BTreeSet<ObjectId>) -> Vec<String> {
@@ -489,13 +520,19 @@ fn unnamed(context: &Context, ids: &BTreeSet<ObjectId>) -> Vec<String> {
             None => id.name == *name,
         })
     };
+    let missing = ids
+        .iter()
+        .filter_map(|id| context.after.entry(id))
+        .flat_map(|entry| &entry.services)
+        .filter(|name| !context.after.services.contains_key(*name))
+        .map(|name| format!("Service/{name} は、この変更の中にありません"));
     let services = context.after.services.values();
     let services = services.filter(|service| is_meant(&service.name));
     let asked = services.flat_map(|service| {
         let ports = service.ports.iter();
         ports.map(move |port| (service, port))
     });
-    asked
+    let unnamed = asked
         .filter(|(_, port)| port.to.parse::<u64>().is_err())
         .filter_map(|(service, port)| {
             let behind = context.after.running();
@@ -511,8 +548,8 @@ fn unnamed(context: &Context, ids: &BTreeSet<ObjectId>) -> Vec<String> {
                     join(lacking)
                 )
             })
-        })
-        .collect()
+        });
+    missing.chain(unnamed).collect()
 }
 
 /// A Service turns at once, and the Pods that fit it only come one by one.
@@ -528,7 +565,17 @@ fn entry_gap(context: &Context, report: &mut Report) {
         let Some(old) = context.before.services.get(name) else {
             continue;
         };
-        for port in new.ports.iter().filter(|_| !new.is_headless) {
+        // Nobody uses a port that is new.
+        let is_used = |port: &&Port| {
+            old.ports.iter().any(|before| before.is_same(port))
+                || old.ports.len() == 1 && new.ports.len() == 1
+        };
+        for port in new
+            .ports
+            .iter()
+            .filter(is_used)
+            .filter(|_| !new.is_headless)
+        {
             let kept: Vec<(&Workload, &Workload)> = context
                 .kept()
                 .filter(|(before, _)| old.leads_to(&before.id) && port.leads_to(&before.id))

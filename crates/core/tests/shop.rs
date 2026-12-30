@@ -322,6 +322,116 @@ fn a_port_that_leads_nowhere() {
     finds(&found, "entry-gap", Level::Caution, "9899 がありません");
 }
 
+/// A Service with one more port, on both sides, and its Pods with it.
+fn two_ports(review: &mut Value, port: &Value) {
+    for side in ["before", "after"] {
+        let mut asked = port.clone();
+        asked["targetPort"] = port["name"].clone();
+        let service = &mut service(review, side, "shop-web")["spec"];
+        service["type"] = "LoadBalancer".into();
+        service["ports"].as_array_mut().unwrap().push(asked);
+        let mut open = port.clone();
+        open.as_object_mut().unwrap().remove("port");
+        open["containerPort"] = port["port"].clone();
+        let web = container(review, side, "shop-web-blue");
+        web["ports"].as_array_mut().unwrap().push(open);
+    }
+}
+
+#[test]
+fn each_port_can_break_alone() {
+    let quic = json!({"name": "quic", "port": 80, "protocol": "UDP"});
+    let metrics = json!({"name": "metrics", "port": 9797});
+    // TCP on the same number still works.
+    let found = judged(|review| {
+        two_ports(review, &quic);
+        container(review, "after", "shop-web-blue")["ports"][1]["name"] = "h3".into();
+    });
+    finds(
+        &found,
+        "entry",
+        Level::Stop,
+        "Service/shop-web:80/UDP: shop-web-blue →",
+    );
+
+    // The number changes as well, so that nothing has the old name.
+    let found = judged(|review| {
+        two_ports(review, &metrics);
+        let main = &mut service(review, "after", "shop-web")["spec"]["ports"][0];
+        main["port"] = 8080.into();
+        main["targetPort"] = "web".into();
+    });
+    finds(
+        &found,
+        "entry",
+        Level::Stop,
+        "Service/shop-web:80: shop-web-blue →",
+    );
+
+    // Behind an Ingress, only those who read the metrics notice.
+    let found = judged(|review| {
+        two_ports(review, &metrics);
+        for side in ["before", "after"] {
+            service(review, side, "shop-web")["spec"]["type"] = "ClusterIP".into();
+        }
+        container(review, "after", "shop-web-blue")["ports"][1]["name"] = "stats".into();
+    });
+    finds(
+        &found,
+        "entry",
+        Level::Caution,
+        "Service/shop-web:9797: shop-web-blue →",
+    );
+    assert!(!found.iter().any(|it| it.1 == Level::Stop), "{found:#?}");
+
+    // Nobody has used a port that is new on both sides.
+    let found = judged(|review| {
+        two_ports(review, &metrics);
+        let ports = service(review, "before", "shop-web")["spec"]["ports"].as_array_mut();
+        ports.unwrap().pop();
+        let ports = container(review, "before", "shop-web-blue")["ports"].as_array_mut();
+        ports.unwrap().pop();
+    });
+    assert!(
+        !found.iter().any(|it| it.0.starts_with("entry")),
+        "{found:#?}"
+    );
+}
+
+/// A load balancer for one Pod, and the names of a headless Service.
+#[test]
+fn services_for_single_pods() {
+    let with = |spec: Value, edit: &dyn Fn(&mut Value)| {
+        judged(|review| {
+            for side in ["before", "after"] {
+                add(
+                    review,
+                    side,
+                    json!({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "db-0"}, "spec": spec}),
+                );
+            }
+            edit(service(review, "after", "db-0"));
+        })
+    };
+    let own = json!({"type": "LoadBalancer", "selector": {"statefulset.kubernetes.io/pod-name": "shop-db-0"},
+        "ports": [{"port": 5432, "targetPort": 5432}]});
+    let found = with(own, &|own| {
+        own["spec"]["ports"][0]["targetPort"] = "pg".into();
+    });
+    finds(&found, "entry", Level::Stop, "targetPort pg: shop-db");
+
+    let names = json!({"clusterIP": "None", "selector": {"app.kubernetes.io/name": "db"}, "ports": [{"port": 5432}]});
+    let found = with(names, &|names| {
+        names["spec"]["selector"]["app.kubernetes.io/name"] = "bd".into();
+    });
+    finds(
+        &found,
+        "entry",
+        Level::Caution,
+        "Service/db-0: 合う Pod がなくなります",
+    );
+}
+
 /// Both sides fit in the end, but the Service turns first.
 #[test]
 fn a_service_that_turns_before_its_pods() {

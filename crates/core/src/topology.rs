@@ -82,6 +82,11 @@ pub struct Port {
 }
 
 impl Port {
+    /// What clients know it by.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (self.number, &self.protocol) == (other.number, &other.protocol)
+    }
+
     pub fn leads_to(&self, id: &ObjectId) -> bool {
         self.targets.contains(id)
     }
@@ -476,14 +481,21 @@ impl Service {
         ports.flat_map(|port| port.targets.clone()).collect()
     }
 
-    /// Where each port leads. QUIC and TCP on 443 are one door.
+    /// Where each port leads. QUIC on 443 may break while TCP on it works.
     fn ways(&self) -> BTreeMap<String, BTreeSet<ObjectId>> {
-        let mut ways: BTreeMap<String, BTreeSet<ObjectId>> = BTreeMap::new();
-        for port in &self.ports {
-            let way = ways.entry(port.number.to_string()).or_default();
-            way.extend(port.targets.iter().cloned());
-        }
-        ways
+        let way = |port: &Port| match port.protocol.as_str() {
+            "TCP" => port.number.to_string(),
+            other => format!("{}/{other}", port.number),
+        };
+        self.ports
+            .iter()
+            .map(|port| (way(port), port.targets.clone()))
+            .collect()
+    }
+
+    /// Whether one of its ports is in no Pod it asks for.
+    pub fn has_dead_port(&self) -> bool {
+        self.ports.iter().any(|port| port.targets.is_empty())
     }
 
     pub fn is_outside(&self) -> bool {
@@ -675,18 +687,23 @@ pub fn leads<'a>(
     after: &'a Topology,
 ) -> Vec<(Door, BTreeSet<&'a ObjectId>, BTreeSet<&'a ObjectId>)> {
     let (old, new) = (before.doors(), after.doors());
-    let ways = |doors: &BTreeMap<Door, BTreeSet<&'a ObjectId>>, id: &ObjectId| {
-        let same = doors.iter().filter(|(door, _)| door.id == *id);
-        same.map(|(_, targets)| targets.clone()).collect::<Vec<_>>()
-    };
     old.iter()
         .filter_map(|(door, led)| {
             let now = new.get(door).cloned().or_else(|| {
-                let now = ways(&new, &door.id);
-                // The only one may be called something else now.
-                let is_only = now.len() == 1 && ways(&old, &door.id).len() == 1;
-                let is_dead = !now.is_empty() && now.iter().all(BTreeSet::is_empty);
-                (is_only || is_dead).then(|| now[0].clone())
+                let is_alone = |doors: &BTreeMap<Door, BTreeSet<&ObjectId>>| {
+                    doors.keys().filter(|one| one.id == door.id).count() == 1
+                };
+                let fresh: Vec<&BTreeSet<&ObjectId>> = new
+                    .iter()
+                    .filter(|(one, _)| one.id == door.id && !old.contains_key(one))
+                    .map(|(_, led)| led)
+                    .collect();
+                match fresh.as_slice() {
+                    [] => None,
+                    // The only one may be called something else now.
+                    [one] if is_alone(&old) && is_alone(&new) => Some((*one).clone()),
+                    all => all.iter().all(|led| led.is_empty()).then(BTreeSet::new),
+                }
             })?;
             Some((door.clone(), led.clone(), now))
         })
