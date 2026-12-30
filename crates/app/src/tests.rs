@@ -265,6 +265,8 @@ fn refusal(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> String {
 async fn a_cutover_from_review_to_its_end(cx: &mut TestAppContext) {
     let desk = Desk::new();
     let (window, workspace) = desk.open(cx);
+    // News is there at once, so that it would cover what is clicked next.
+    cx.update(|cx| cx.set_reduce_motion(true));
     review(window, &workspace, cx).await;
     click(window, "approve", cx);
     appears(window, "go-live", cx).await;
@@ -817,7 +819,8 @@ async fn the_slider_goes_to_any_moment(cx: &mut TestAppContext) {
 async fn the_pictures_stand_still_when_asked(cx: &mut TestAppContext) {
     let desk = Desk::new();
     let (window, _) = desk.open(cx);
-    assert!(!cx.update(|cx| cx.reduce_motion()));
+    // Whatever this machine is set to.
+    cx.update(|cx| cx.set_reduce_motion(false));
     cx.update_window(window.into(), |_, window, cx| {
         window.dispatch_action(Box::new(app::ToggleMotion), cx);
     })

@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gpui_kit::component::{
-    ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar,
-    WindowExt as _,
+    ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, StyledExt as _, Theme,
+    TitleBar, WindowExt as _,
     alert::Alert,
     button::*,
     h_flex,
@@ -146,6 +146,7 @@ pub struct Workspace {
 /// A real switch from blue to green, to learn the screens without a cluster.
 const EXERCISE: &str = include_str!("../../core/tests/recordings/switch.jsonl");
 const TICK: Duration = Duration::from_millis(500);
+const SIDEBAR: f32 = 230.;
 
 impl Workspace {
     pub fn new(
@@ -162,6 +163,12 @@ impl Workspace {
             input
         });
         cx.observe(&reviewer, |_, _, cx| cx.notify()).detach();
+        // The one place where news covers neither the picture nor a button.
+        let news = &mut Theme::global_mut(cx).notification;
+        news.placement = Anchor::BottomLeft;
+        news.width = px(SIDEBAR - 16.);
+        news.margins.left = px(8.);
+        news.margins.bottom = px(128.);
         cx.set_reduce_motion(settings.still);
         let system = cx.background_spawn(async { settings::system_is_still() });
         cx.spawn(async move |_, cx| {
@@ -856,36 +863,39 @@ impl Workspace {
                     .child(SidebarMenu::new().children(files.into_iter().map(&mut item))),
             );
         }
-        Sidebar::new("spaces").w(px(230.)).children(groups).footer(
-            v_flex()
-                .w_full()
-                .items_start()
-                .gap_1()
-                .child(
-                    Button::new("open-file")
-                        .small()
-                        .ghost()
-                        .icon(IconName::FolderOpen)
-                        .label("記録・確認ファイルを開く")
-                        .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
-                )
-                .child(
-                    Button::new("open-config")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Settings)
-                        .label("設定を開く")
-                        .on_click(cx.listener(|this, _, _, cx| this.choose_config(cx))),
-                )
-                .child(
-                    Button::new("exercise")
-                        .small()
-                        .ghost()
-                        .icon(IconName::BookOpen)
-                        .label("記録で練習する")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_exercise(cx))),
-                ),
-        )
+        Sidebar::new("spaces")
+            .w(px(SIDEBAR))
+            .children(groups)
+            .footer(
+                v_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        Button::new("open-file")
+                            .small()
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .label("記録・確認ファイルを開く")
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
+                    )
+                    .child(
+                        Button::new("open-config")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Settings)
+                            .label("設定を開く")
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_config(cx))),
+                    )
+                    .child(
+                        Button::new("exercise")
+                            .small()
+                            .ghost()
+                            .icon(IconName::BookOpen)
+                            .label("記録で練習する")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_exercise(cx))),
+                    ),
+            )
     }
 
     fn choose_file(&mut self, cx: &mut Context<Self>) {
