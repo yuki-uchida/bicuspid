@@ -646,7 +646,7 @@ pub fn part(shot: &Shot, id: &ObjectId, rect: Rect, cx: &App) -> Option<AnyEleme
     let place = if rect.h > SIGN {
         place
             .child(tile(group, shot, cx))
-            .children(corner(shot, &key, rect))
+            .children(corner(shot, &key))
     } else {
         let mark = shot.scene.mark(&key)?;
         place.child(div().absolute().right_0().child(badge(mark, &shot.ink)))
@@ -750,7 +750,7 @@ pub fn heads(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                                 )),
                         ),
                 )
-                .children(corner(shot, key, *rect))
+                .children(corner(shot, key))
                 .into_any_element(),
         );
     }
@@ -872,7 +872,7 @@ fn pod(shot: &Shot, name: &str, rect: Rect, cx: &App) -> Option<AnyElement> {
                         )
                     }),
             )
-            .children(corner(shot, &key, rect))
+            .children(corner(shot, &key))
             .into_any_element(),
     )
 }

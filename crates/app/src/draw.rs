@@ -393,11 +393,12 @@ fn group(group: &Group, hue: Hsla, scale: Option<Scale>, cx: &App) -> Div {
             .when(!serving, |column| column.border_dashed())
             .child(
                 h_flex()
+                    .flex_wrap()
                     .justify_between()
                     .gap_2()
                     .child(
                         h_flex()
-                            .min_w_0()
+                            .max_w_full()
                             .gap_2()
                             .child(div().flex_shrink_0().size_2p5().rounded_sm().bg(hue))
                             .child(
@@ -408,7 +409,7 @@ fn group(group: &Group, hue: Hsla, scale: Option<Scale>, cx: &App) -> Div {
                             )
                             .child(
                                 mono(group.tag.clone(), cx)
-                                    .truncate()
+                                    .flex_shrink_0()
                                     .text_color(theme.muted_foreground),
                             ),
                     )

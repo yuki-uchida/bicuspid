@@ -392,35 +392,39 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                 let is_small = shot.is_crowded() || rect.w < 60.;
                 let wide = if is_small { 72. } else { 150. };
                 let box_ = Rect::new(rect.middle().0 - wide / 2., rect.y - 34., wide, 22.);
+                let chip = h_flex()
+                    .pl_2()
+                    .pr_3()
+                    .gap_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ink.line)
+                    .bg(cx.theme().popover)
+                    .child(sign(pod.state, shot).size_3().flex_shrink_0())
+                    .when(!is_small, |chip| {
+                        chip.child(
+                            mono(called(pod, 100.), cx)
+                                .text_size(px(10.))
+                                .min_w_0()
+                                .truncate(),
+                        )
+                    })
+                    .children(
+                        number(group, pod).map(|count| div().text_xs().font_bold().child(count)),
+                    );
                 all.push(
                     at(box_)
                         .flex()
                         .justify_center()
                         .opacity(shot.alpha(key))
                         .child(
-                            h_flex()
+                            // A border is drawn over what is in it.
+                            div()
+                                .relative()
                                 .max_w_full()
-                                .px_2()
-                                .gap_1p5()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(ink.line)
-                                .bg(cx.theme().popover)
-                                .child(sign(pod.state, shot).size_3().flex_shrink_0())
-                                .when(!is_small, |chip| {
-                                    chip.child(
-                                        mono(called(pod, 100.), cx)
-                                            .text_size(px(10.))
-                                            .min_w_0()
-                                            .truncate(),
-                                    )
-                                })
-                                .children(
-                                    number(group, pod)
-                                        .map(|count| div().text_xs().font_bold().child(count)),
-                                ),
+                                .child(chip)
+                                .children(corner(shot, key)),
                         )
-                        .children(corner(shot, key, box_))
                         .into_any_element(),
                 );
             }

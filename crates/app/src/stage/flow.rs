@@ -569,7 +569,7 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
                         at(*rect)
                             .opacity(shot.alpha(key))
                             .child(tile(group, shot, cx))
-                            .children(corner(shot, key, *rect))
+                            .children(corner(shot, key))
                             .into_any_element(),
                     );
                 }
@@ -602,12 +602,12 @@ pub fn labels(shot: &Shot, cx: &App) -> Vec<AnyElement> {
 }
 
 /// The sign of a change, at the top right.
-pub fn corner(shot: &Shot, key: &Key, rect: Rect) -> Option<Div> {
+pub fn corner(shot: &Shot, key: &Key) -> Option<Div> {
     let mark = shot.scene.mark(key)?;
     Some(
         div()
             .absolute()
-            .left(px(rect.w - 12.))
+            .right(px(-8.))
             .top(px(-9.))
             .child(badge(mark, &shot.ink)),
     )
@@ -733,7 +733,7 @@ pub fn entry(shot: &Shot, id: &ObjectId, rect: Rect, cx: &App) -> Option<AnyElem
                             .text_color(ink.faint)
                     })),
             )
-            .children(corner(shot, &key, rect))
+            .children(corner(shot, &key))
             .into_any_element(),
     )
 }
@@ -873,7 +873,7 @@ fn vessel_label(shot: &Shot, name: &str, rect: Rect, cx: &App) -> Option<AnyElem
                             .text_ellipsis_start(),
                     ),
             )
-            .children(corner(shot, &key, rect))
+            .children(corner(shot, &key))
             .into_any_element(),
     )
 }
