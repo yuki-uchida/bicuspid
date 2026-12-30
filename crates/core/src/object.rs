@@ -190,7 +190,7 @@ static SETTING_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// What well-known services hand out, wherever it turns up.
 static KNOWN_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{12,}|AIza[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/_-]+|webhooks?/[A-Za-z0-9/_-]{8,})",
+        r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{12,}|AIza[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/_-]+|api/webhooks/\d+/[A-Za-z0-9_-]+)",
     )
 });
 static BEARER: LazyLock<Regex> =
@@ -422,7 +422,9 @@ fn names_setting(flag: &str) -> bool {
 
 /// It takes no value, so the word after it is something else.
 fn is_switch(flag: &str) -> bool {
-    matches!(flag.trim_start_matches('-'), "verbose" | "debug")
+    ["verbose", "debug", "enabled", "disabled"]
+        .iter()
+        .any(|word| flag.ends_with(word))
 }
 
 /// Like an environment variable, a flag can have any name.
@@ -511,18 +513,27 @@ fn hide_words(text: &str) -> String {
             format!("{}{}={}", &found[1], &found[2], mark(value))
         }
     });
-    replace(&["=", ":"], &ASSIGNMENT, |found| {
-        let name = found[1].to_ascii_lowercase();
-        let hides =
-            is_sensitive_name(&found[1]) || name.ends_with("sig") || name.ends_with("signature");
-        // Another pattern has been here, or it is a URL.
-        if hides && !found[3].contains(HIDDEN) && !found[3].starts_with("//") {
-            format!("{}{}{}", &found[1], &found[2], mark(&found[3]))
-        } else {
-            found[0].to_owned()
-        }
-    });
+    if text.contains(['=', ':']) {
+        text = hide_assignments(&text);
+    }
     text
+}
+
+fn hide_assignments(text: &str) -> String {
+    let hide = |found: &Captures| {
+        let (name, sign, value) = (&found[1], &found[2], &found[3]);
+        let lower = name.to_ascii_lowercase();
+        let hides =
+            is_sensitive_name(name) || lower.ends_with("sig") || lower.ends_with("signature");
+        // Another pattern has been here, or it is a URL.
+        if hides && !value.contains(HIDDEN) && !value.starts_with("//") {
+            format!("{name}{sign}{}", mark(value))
+        } else {
+            // `url = token=…`
+            format!("{name}{sign}{}", hide_assignments(value))
+        }
+    };
+    ASSIGNMENT.replace_all(text, hide).into_owned()
 }
 
 #[cfg(test)]
@@ -585,6 +596,7 @@ data:
             "https://x.example/a?LOG_LEVEL=debug;jsessionid=hunter2#code=hunter2",
             "LOG_LEVEL=debug https://discord.com/api/webhooks/123/hunter2",
             "LOG_LEVEL = debug, secret_access_key = hunter2, api_token:  'hunter2'",
+            "LOG_LEVEL = token=hunter2 url : https://x.example/password=hunter2",
         ] {
             let shown = hide_text(text);
             assert!(!shown.contains("hunter2"), "{shown}");
@@ -595,6 +607,7 @@ data:
         for text in [
             "# a comment\na:   1\nb: x\n",
             "couldn't find key token in Secret moqt/x",
+            "ghcr.io/acme/webhooks/server-image:1.0",
         ] {
             assert_eq!(hide_text(text), text);
         }
