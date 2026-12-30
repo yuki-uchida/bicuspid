@@ -748,7 +748,7 @@ fn spots(keys: Vec<Key>) -> Vec<Key> {
 /// What a bubble next to the thing itself still has to say.
 fn brief(text: &str) -> String {
     let text = text.strip_prefix("入口 ").unwrap_or(text);
-    for cut in [" が ", " の", " を", ": "] {
+    for cut in [" が", " の", " を", ": "] {
         if let Some((name, rest)) = text.split_once(cut)
             && name.is_ascii()
         {
@@ -1599,6 +1599,25 @@ mod tests {
     use super::*;
 
     const MOVED: &str = include_str!("../../core/tests/recordings/moved.jsonl");
+
+    #[test]
+    fn a_bubble_does_not_repeat_the_name_it_stands_next_to() {
+        for (event, told) in [
+            ("web-6f65df6fbc-cbzl2 が停止を開始", "停止を開始"),
+            ("web の台数の指定が 3 から 0 へ", "台数の指定が 3 から 0 へ"),
+            ("入口 shop の先が web から api へ", "先が web から api へ"),
+            (
+                "api-0: イメージを取得できません",
+                "イメージを取得できません",
+            ),
+            (
+                "Helm が revision 2 を適用（deployed）",
+                "revision 2 を適用（deployed）",
+            ),
+        ] {
+            assert_eq!(brief(event), told);
+        }
+    }
 
     /// The recorded cluster with `count` Pods in each lane, on nodes of their
     /// own, and with an entry more for every lane.
