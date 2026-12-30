@@ -19,4 +19,5 @@ for scenario in "$values"/*.yaml; do
       > "$out/$name.yaml"
 done
 git -C "$source" rev-parse HEAD > "$out/COMMIT"
+cp "$source/LICENSE" "$out/"
 echo "$(ls "$out"/*.yaml | wc -l | tr -d ' ') scenarios from $(cat "$out/COMMIT")"

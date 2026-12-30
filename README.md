@@ -57,7 +57,7 @@ scripts/package-macos.sh                  # dist/ に dmg を作る
 | `crates/cli` | `cutover` コマンド |
 | `crates/app` | デスクトップアプリ。図の描き方は `stage/` に、見せ方ごとに 1 つのファイルで置く |
 | `crates/core/tests/recordings` | 本物のクラスタでの適用を、`cutover watch --save` で記録したもの |
-| `crates/core/tests/rendered` | 本物のチャートを展開した結果（`scripts/render-scenarios.sh`） |
+| `crates/core/tests/rendered` | 本物の moq-wasm のチャート（MIT、同じ場所の `LICENSE`）を展開した結果（`scripts/render-scenarios.sh`） |
 | `crates/core/tests/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
 | `crates/core/tests/terraform` | 本物の Terraform の plan と state（`scripts/terraform-fixtures.sh`） |
 
