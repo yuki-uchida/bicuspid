@@ -115,12 +115,19 @@ pub struct Beat {
     pub scene: Scene,
 }
 
-/// What takes connections. In a release that nobody connects to, everything.
+/// What takes connections, or could. In a release that nobody connects to,
+/// everything. What is switched off only takes the room of the others.
 fn front(map: &Map) -> BTreeSet<ObjectId> {
     let ids = |all: bool| {
         map.groups
             .iter()
-            .filter(|group| all || group.role != Role::Internal)
+            .filter(|group| {
+                all || match group.role {
+                    Role::Internal => false,
+                    Role::Stopped => !group.pods.is_empty(),
+                    Role::Serving | Role::Standby | Role::Down => true,
+                }
+            })
             .map(|group| group.id.clone())
             .collect()
     };

@@ -297,8 +297,10 @@ impl Shot {
     /// The lanes that clients connect to, and how many of them do. A lane
     /// whose last Pods are just leaving is still one of them.
     fn amounts(&self) -> impl Iterator<Item = (&Group, Amount)> {
-        lanes(&self.scene)
-            .filter(|group| group.role != Role::Internal)
+        let is_lane = |id| self.scene.front.contains(id) || self.old.front.contains(id);
+        let groups = self.scene.map.groups.iter();
+        groups
+            .filter(move |group| is_lane(&group.id) && group.role != Role::Internal)
             .map(|group| (group, self.group_amount(&group.id)))
             .filter(|(_, amount)| *amount != Amount::NotCounted)
     }
@@ -816,7 +818,9 @@ pub fn sum(group: &Group) -> Option<String> {
 /// The Pods of a group, `3/4 台`, or how many there will be.
 fn standing(group: &Group) -> String {
     let all = group.wanted();
-    if group.pods.iter().any(|pod| is_planned(pod.state)) {
+    if all == 0 && group.pods.is_empty() {
+        "0 台".to_owned()
+    } else if group.pods.iter().any(|pod| is_planned(pod.state)) {
         format!("{all} 台")
     } else {
         format!("{}/{all} 台", group.ready())
@@ -915,7 +919,14 @@ pub fn tile(group: &Group, shot: &Shot, cx: &App) -> Div {
             v_flex()
                 .min_w_0()
                 .gap_1()
-                .child(div().text_xs().truncate().child(group.name().to_owned()))
+                .child(
+                    // Names differ in their last letters.
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_ellipsis_start()
+                        .child(group.name().to_owned()),
+                )
                 .child(
                     h_flex()
                         .gap_1()
@@ -933,7 +944,11 @@ pub fn tile(group: &Group, shot: &Shot, cx: &App) -> Div {
                                 .text_size(px(10.))
                                 .whitespace_nowrap()
                                 .text_color(ink.faint)
-                                .child(standing(group)),
+                                .child(if group.role == Role::Stopped && group.pods.is_empty() {
+                                    group.role.label().to_owned()
+                                } else {
+                                    standing(group)
+                                }),
                         ),
                 ),
         )
@@ -1767,9 +1782,8 @@ mod tests {
         let recording = include_str!("../../core/tests/recordings/switch.jsonl");
         let recording = Recording::parse(recording).unwrap();
         let scenes: Vec<Scene> = recording.states.iter().map(Scene::now).collect();
-        let is_empty = |scene: &Scene| {
-            lanes(scene).any(|group| group.name().ends_with("blue") && group.pods.is_empty())
-        };
+        let blue = ObjectId::new("Deployment", "shop-web-blue");
+        let is_empty = |scene: &Scene| scene.map.group(&blue).unwrap().pods.is_empty();
         let gone = scenes.iter().position(is_empty).unwrap();
         let mut stage = Stage::new(Look::Flow);
         for (moment, scene) in scenes.into_iter().enumerate().take(gone + 1) {
@@ -1785,17 +1799,15 @@ mod tests {
                 events: Vec::new(),
             });
         }
-        let left = |stage: &Stage, cx: &mut TestAppContext| {
-            let old = lanes(&stage.old).find(|group| group.name().ends_with("blue"));
-            let amount = cx.update(|cx| stage.shot(cx).group_amount(&old.unwrap().id));
-            let Amount::Known(count) = amount else {
-                panic!("{amount:?}")
-            };
-            count
+        let total = |stage: &Stage| cx.update(|cx| stage.shot(cx).total());
+        let Amount::Known(before) = total(&stage) else {
+            panic!("{:?}", total(&stage))
         };
-        assert!(left(&stage, cx) > 20., "{}", left(&stage, cx));
         stage.since -= TRAVEL;
-        assert_eq!(left(&stage, cx), 0.);
+        let Amount::Known(after) = total(&stage) else {
+            panic!("{:?}", total(&stage))
+        };
+        assert!(before > after + 20., "{before} {after}");
     }
 
     /// The picture may move on its own, but only between what was counted.

@@ -84,7 +84,10 @@ impl Workspace {
         let names: Vec<String> = [&picture.scene]
             .into_iter()
             .chain(scenes)
-            .flat_map(|scene| &scene.front)
+            .flat_map(|scene| {
+                let ids = scene.map.groups.iter().map(|group| &group.id);
+                ids.filter(|id| scene.front.contains(id) || Tints::wanted(&id.name).is_some())
+            })
             .map(|id| id.name.clone())
             .collect();
         let id = space.id;

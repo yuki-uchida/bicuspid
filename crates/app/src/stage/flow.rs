@@ -144,16 +144,21 @@ pub fn arrange(scene: &Scene, width: f32) -> Frame {
     let mut free = 12. + GATE / 2.;
     let from = 18. + radius * 2. + 34.;
     let wide = (left - from - 52.).clamp(112., 176.);
+    let (count, mut sum) = (gates.len(), 0.);
     for (middle, entry) in gates {
         let middle = middle.max(free);
         free = middle + step;
+        sum += middle;
         frame.boxes.insert(
             Key::Entry(entry.id.clone()),
             Rect::new(from, middle - GATE / 2., wide, GATE),
         );
     }
     if is_open {
-        let middle = bottom / 2. + 6.;
+        // Level with the entries, as far as the words below find room.
+        let half = bottom / 2. + 6.;
+        let middle = if count == 0 { half } else { sum / count as f32 };
+        let middle = middle.clamp(half.min(12. + radius), half.max(bottom - radius - 44.));
         frame.boxes.insert(
             Key::Clients,
             Rect::new(18., middle - radius, radius * 2., radius * 2.),
@@ -206,6 +211,7 @@ fn bands(shot: &Shot) -> Vec<(ObjectId, Curve, Option<f32>)> {
         })
         .collect();
     let last = lanes.len().saturating_sub(1) as f32 / 2.;
+    let is_only = lanes.len() == 1;
     lanes
         .into_iter()
         .enumerate()
@@ -216,7 +222,12 @@ fn bands(shot: &Shot) -> Vec<(ObjectId, Curve, Option<f32>)> {
                 Amount::Unknown => None,
             };
             // They leave the clients one above the other.
-            let side = (index as f32 - last) / last.max(0.5);
+            let side = match is_only {
+                // Around the entry, which is in the middle.
+                true if lane.middle().1 > clients.middle().1 => 1.,
+                true => -1.,
+                false => (index as f32 - last) / last,
+            };
             let from = At(
                 clients.middle().0 + clients.w / 2. * (1. - side.abs() * 0.4),
                 clients.middle().1 + side * clients.w * 0.36,

@@ -34,19 +34,20 @@ const HUES: [(u32, u32); 4] = [
 pub struct Tints(BTreeMap<String, usize>);
 
 impl Tints {
+    /// Nobody should have to read `blue` in green.
+    pub fn wanted(name: &str) -> Option<usize> {
+        let mut words = name.split(['-', '.']);
+        words.find_map(|word| ["blue", "green"].iter().position(|hue| *hue == word))
+    }
+
     pub fn learn<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         let last = HUES.len() - 1;
-        // Nobody should have to read `blue` in green.
-        let wanted = |name: &str| {
-            let mut words = name.split(['-', '.']);
-            words.find_map(|word| ["blue", "green"].iter().position(|hue| *hue == word))
-        };
         let mut names: Vec<&str> = names.into_iter().collect();
-        names.sort_by_key(|name| wanted(name).is_none());
+        names.sort_by_key(|name| Self::wanted(name).is_none());
         for name in names {
             if !self.0.contains_key(name) {
                 let is_free = |index: &usize| !self.0.values().any(|used| used == index);
-                let index = wanted(name).into_iter().chain(0..last).find(is_free);
+                let index = Self::wanted(name).into_iter().chain(0..last).find(is_free);
                 self.0.insert(name.to_owned(), index.unwrap_or(last));
             }
         }
