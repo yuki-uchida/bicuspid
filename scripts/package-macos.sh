@@ -29,7 +29,7 @@ sed -e "s/@VERSION@/$version/; s/@MINIMUM@/$MACOSX_DEPLOYMENT_TARGET/" \
   packaging/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 cp packaging/icon.icns "$app/Contents/Resources/"
-cp docs/*.md docs/rbac.yaml "$app/Contents/Resources/docs/"
+cp -R docs/*.md docs/rbac.yaml docs/images "$app/Contents/Resources/docs/"
 python3 scripts/licenses.py "${targets%% *}" >"$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 
 options=(--force --sign "$identity")

@@ -1023,9 +1023,9 @@ impl Workspace {
         };
         let steps = v_flex()
             .gap_4()
-            .child(step("現状", "どのリレーが動き、新しい接続がどこへ行くかを、地図で見ます。"))
-            .child(step("変更", "Helm や Terraform で何が変わるかを、適用する前に同じ地図で見ます。止めるべき理由があれば教えます。"))
-            .child(step("ライブ", "適用している間、セッションが移っていく様子を同じ地図で見守ります。"));
+            .child(step("現状", "どのリレーが動き、新しい接続がどこへ行くかを、図で見ます。"))
+            .child(step("変更", "Helm や Terraform で何が変わるかを、適用する前に同じ図で見ます。止めるべき理由があれば教えます。"))
+            .child(step("ライブ", "適用している間、セッションが移っていく様子を同じ図で見守ります。"));
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .w(px(640.))

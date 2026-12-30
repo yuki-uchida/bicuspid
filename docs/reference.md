@@ -76,6 +76,7 @@
 | ⌘R | いま読み直す |
 | ⌘O | 設定を開く |
 | ⇧⌘O | 記録か確認ファイルを開く |
+| Tab、Enter | 図の部品を順に移る、説明を開く |
 | ⌘Q | 終了する |
 
 ## 読み取りの間隔
@@ -88,7 +89,7 @@
 
 | 場所 | 中身 |
 | --- | --- |
-| `~/Library/Application Support/Cutover/settings.json` | 最後に開いた設定と、確認した人の名前 |
+| `~/Library/Application Support/Cutover/settings.json` | 最後に開いた設定、確認した人の名前、図の見せ方、図の動きを止めているか |
 | `~/Library/Application Support/Cutover/records/<日時>-<環境>/確認の記録.md` | だれが何を理解して適用したか |
 | 同じフォルダの `確認.json` | 確認の元になった情報。アプリで開ける |
 | 同じフォルダの `確認した入力.sha256` | 確認したチャート、values、plan の指紋。適用のコマンドが、変わっていないことを確かめるのに使う |

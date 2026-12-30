@@ -1,14 +1,16 @@
 # Cutover
 
-Cutover は、moq-wasm のリリースを変えるときに「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の地図で見せる道具です。Helm と Terraform のどちらの変更も扱います。
+Cutover は、moq-wasm のリリースを変えるときに「いま何が動いているか」「適用すると何が変わるか」「適用中に何が起きているか」を、同じ 1 枚の図で見せる道具です。Helm と Terraform のどちらの変更も扱います。
 
 ![変更の確認](docs/images/change.png)
 
 Cutover はクラスタにも Google Cloud にも書き込みません。変更は、Cutover が最後に渡すコマンドを、あなたが自分の端末で実行して適用します。
 
-- **現状**: どのリレーが動き、新しい接続がどこへ行き、何セッションつながっているかを見ます。GKE、Cloud SQL、Compute Engine、BigQuery、Cloud Run は Terraform の state から一覧にします。
-- **変更**: 適用した後の地図を、今の地図と並べて見ます。止めるべき理由があれば、根拠と直し方を示します。
+- **現状**: どのリレーが動き、新しい接続がどこへ行き、何セッションつながっているかを見ます。GKE、Cloud SQL、Compute Engine、BigQuery、Cloud Run は、Terraform の state から VPC とサブネットの入れ子の図にします。
+- **変更**: 「いま」から「落ち着いた後」までを 4 枚の図で順に見ます。変わる所だけに色が付きます。止めるべき理由があれば、根拠と直し方を示します。
 - **ライブ**: 適用している間、セッションが移る様子を見守り、そのまま記録に残します。
+
+図の見せ方は、画面の中で **流れ**、**配置**、**立体**、**一覧** から選べます。違いと記号の意味は [図の見かた](docs/pictures.md) にあります。
 
 ## 入れる
 
@@ -29,6 +31,7 @@ Linux では、コマンドの `cutover` だけを使えます。`cargo build --
 | --- | --- |
 | クラスタなしで画面に慣れる | [記録で練習する](docs/tutorial.md) |
 | チームで使えるようにする | [チームに導入する](docs/setup.md) |
+| 図の記号と、4 つの見せ方の違いを知る | [図の見かた](docs/pictures.md) |
 | 本番のリレーを新しいイメージに替える | [リレーを止めずに切り替える](docs/cutover.md) |
 | Terraform の変更を適用する | [Terraform の変更を適用する](docs/terraform.md) |
 | 設定項目、終了コード、言葉の意味を調べる | [リファレンス](docs/reference.md) |
@@ -47,9 +50,9 @@ scripts/package-macos.sh                  # dist/ に dmg を作る
 
 | 場所 | 中身 |
 | --- | --- |
-| `crates/core` | 読み取り、判定、地図、記録。画面を持たない |
+| `crates/core` | 読み取り、判定、図に描く内容（`scene.rs`、`tf/estate.rs`）、記録。画面を持たない |
 | `crates/cli` | `cutover` コマンド |
-| `crates/app` | デスクトップアプリ |
+| `crates/app` | デスクトップアプリ。図の描き方は `stage/` に、見せ方ごとに 1 つのファイルで置く |
 | `crates/core/tests/rendered` | 本物のチャートを展開した結果（`scripts/render-scenarios.sh`） |
 | `crates/core/tests/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
 | `crates/core/tests/terraform` | 本物の Terraform の plan と state（`scripts/terraform-fixtures.sh`） |
