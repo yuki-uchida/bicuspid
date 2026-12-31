@@ -1,0 +1,40 @@
+namespace bicuspid.progress
+
+const NO_SALT: bicuspid.hide.Salt = bicuspid.hide.Salt {}
+
+/// Written by Terraform 1.17.3 while one resource failed.
+fn log() -> str needs { std.sys.Fs } { bicuspid.tf.fixture("apply-failed.jsonl") }
+
+fn whole() -> Progress needs { std.sys.Fs } { Progress.parse(log(), NO_SALT) }
+
+fn until(wanted: str) -> Progress needs { std.sys.Fs } {
+    let log = log()
+    let end = log.find(wanted) catch { NotFound => assert false }
+    Progress.parse(log[..end], NO_SALT)
+}
+
+fn state(p: Progress, address: str) -> bicuspid.watch.StepState { (p.state_of(address) ?? assert false).state }
+
+test "a replacement is done only after both halves" {
+    let (halfway, whole) = provide { std.sys.Host } { (until("terraform_data.slow: Creating..."), whole()) }
+    assert state(halfway, "terraform_data.slow") is .Doing
+    assert halfway.outcome is .Running
+    assert state(whole, "terraform_data.slow") is .Done
+}
+
+test "a failure is shown with its reason" {
+    // While something else is still being created, the apply goes on.
+    let (before, whole) = provide { std.sys.Host } { (until("terraform_data.slow: (local-exec) Provisioning complete"), whole()) }
+    assert before.outcome is .Running
+    assert whole.outcome is .Failed
+    assert state(whole, "terraform_data.refused[0]") is .Problem
+    assert whole.events.any { event => event.text.contains("quota exceeded") }
+}
+
+test "a log that stops is not taken for a running apply" {
+    let (stopped, whole) = provide { std.sys.Host } { (until("terraform_data.slow: (local-exec) Provisioning complete"), whole()) }
+    let last = stopped.last_at ?? assert false
+    assert !stopped.is_silent(last.plus_secs(12)) && stopped.is_silent(last.plus_secs(60))
+    assert !whole.is_silent(last.plus_secs(600))
+    assert Progress.parse("", NO_SALT).outcome is .Waiting
+}

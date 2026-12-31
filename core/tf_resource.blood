@@ -1,0 +1,157 @@
+/// What a resource is called, what it belongs to and what it sits in.
+namespace bicuspid.tf
+
+/// The part of Google Cloud a resource belongs to, in the order of the map.
+@derive(Copy, Eq, Ord, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Area { Gke, Network, CloudRun, ComputeEngine, CloudSql, BigQuery, Storage, Access, Other }
+
+pub const AREAS: [Area; 9] = [.Gke, .Network, .CloudRun, .ComputeEngine, .CloudSql, .BigQuery, .Storage, .Access, .Other]
+
+fn starts(kind: str, prefixes: [str]) -> bool {
+    for prefix in prefixes {
+        if kind.starts_with(prefix) { return true }
+    }
+    false
+}
+
+pub fn Area.of(kind: str) -> Area {
+    let kind = kind.strip_prefix("google_") catch { NotFound => return if kind == "helm_release" || kind.starts_with("kubernetes_") { .Gke } else { .Other } }
+    if kind.contains("_iam_") || starts(kind, ["service_account", "project_iam", "secret_manager"]) { return .Access }
+    if starts(kind, ["container_", "gke_"]) { return .Gke }
+    if kind.starts_with("cloud_run") { return .CloudRun }
+    if kind.starts_with("sql_") { return .CloudSql }
+    if kind.starts_with("bigquery_") { return .BigQuery }
+    if kind.starts_with("storage_") { return .Storage }
+    if starts(kind, [
+        "compute_instance", "compute_disk", "compute_image", "compute_snapshot", "compute_autoscaler",
+        "compute_region_instance", "compute_region_autoscaler", "compute_region_disk",
+    ]) { return .ComputeEngine }
+    if starts(kind, ["compute_", "dns_", "network_", "vpc_access", "service_networking", "certificate_manager"]) { return .Network }
+    .Other
+}
+
+pub fn Area.label(a: Area) -> str {
+    match a {
+        .Gke => "GKE",
+        .Network => "ネットワーク",
+        .CloudRun => "Cloud Run",
+        .ComputeEngine => "Compute Engine",
+        .CloudSql => "Cloud SQL",
+        .BigQuery => "BigQuery",
+        .Storage => "Cloud Storage",
+        .Access => "権限・シークレット",
+        .Other => "その他",
+    }
+}
+
+fn display_name(kind: str, values: std.json.Value, address: str) -> str {
+    let field = match kind {
+        "google_bigquery_table" => "table_id",
+        "google_bigquery_dataset" => "dataset_id",
+        "google_secret_manager_secret" => "secret_id",
+        "google_service_account" => "account_id",
+        "google_project_service" => "service",
+        _ => "name",
+    }
+    let name = bicuspid.json.text_of(values, field)
+    if name.is_empty() { address.clone() } else { name }
+}
+
+/// The name people know it by in Google Cloud.
+pub fn Resource.name(r: Resource) -> str { display_name(r.kind, r.values, r.address) }
+
+pub fn Change.name(c: Change) -> str { display_name(c.kind, if c.before.is_object() { c.before } else { c.after }, c.address) }
+
+/// What it is called in Google Cloud.
+pub fn Resource.kind_label(r: Resource) -> str {
+    match r.kind {
+        "google_compute_network" => "VPC",
+        "google_compute_subnetwork" => "サブネット",
+        "google_compute_firewall" => "ファイアウォール",
+        "google_compute_router" => "Cloud Router",
+        "google_compute_router_nat" => "Cloud NAT",
+        "google_compute_address" | "google_compute_global_address" => "固定 IP",
+        "google_compute_instance" => "VM",
+        "google_container_cluster" => "GKE クラスタ",
+        "google_container_node_pool" => "ノードプール",
+        "google_cloud_run_v2_service" | "google_cloud_run_service" => "Cloud Run",
+        "google_cloud_run_v2_job" => "Cloud Run ジョブ",
+        "google_sql_database_instance" => "Cloud SQL",
+        "google_sql_database" => "データベース",
+        "google_sql_user" => "DB ユーザー",
+        "google_bigquery_dataset" => "BigQuery データセット",
+        "google_bigquery_table" => "テーブル",
+        "google_storage_bucket" => "バケット",
+        "google_service_account" => "サービスアカウント",
+        "google_secret_manager_secret" => "シークレット",
+        "google_dns_managed_zone" => "DNS ゾーン",
+        "google_dns_record_set" => "DNS レコード",
+        "helm_release" => "Helm リリース",
+        _ => if r.kind.contains("_iam_") { "権限" } else { (r.kind.strip_prefix("google_") ?? r.kind.clone()).replace("_", " ") },
+    }
+}
+
+/// The few values an operator looks for first.
+pub fn Resource.facts(r: Resource) -> Vec<str> {
+    let fields: Vec<(str, str)> = match r.kind {
+        "google_container_cluster" => [("", "location"), ("", "master_version"), ("", "release_channel/0/channel")],
+        "google_container_node_pool" => [("", "node_config/0/machine_type"), ("ノード ", "node_count"), ("", "version")],
+        "google_sql_database_instance" => [("", "database_version"), ("", "settings/0/tier"), ("", "settings/0/availability_type")],
+        "google_compute_instance" => [("", "machine_type"), ("", "zone"), ("", "current_status")],
+        "google_cloud_run_v2_service" => [("", "template/0/containers/0/image"), ("", "ingress"), ("", "uri")],
+        "google_bigquery_dataset" | "google_storage_bucket" => [("", "location")],
+        "google_bigquery_table" => [("行 ", "num_rows")],
+        "google_compute_subnetwork" => [("", "ip_cidr_range"), ("", "region")],
+        "google_compute_address" | "google_compute_global_address" => [("", "address")],
+        "google_dns_record_set" => [("", "type"), ("", "rrdatas/0")],
+        "helm_release" => [("", "namespace"), ("revision ", "metadata/0/revision"), ("", "status")],
+        _ => [],
+    }
+    let found: Vec<str> = []
+    for (label, path) in fields {
+        let .Some(value) = bicuspid.json.at(r.values, path) else { continue }
+        if value.as_str_view() is .Some(text) {
+            if !text.is_empty() { found.push("$label$text") }
+        } else if value.is_number() {
+            found.push("$label$value")
+        }
+    }
+    found
+}
+
+/// The resource this one sits in: a node pool in its cluster, a table in its
+/// dataset.
+pub fn parent(resource: Resource, all: Vec<Resource>) -> Option<view Resource> from { all } {
+    if resource.kind == "helm_release" { return only_cluster(all) }
+    let has_subnet = bicuspid.json.text(resource.values, "subnetwork").is_some()
+    let (field, kind) = match resource.kind {
+        "google_container_node_pool" => ("cluster", "google_container_cluster"),
+        "google_container_cluster" if has_subnet => ("subnetwork", "google_compute_subnetwork"),
+        "google_container_cluster" | "google_compute_firewall" | "google_compute_router" | "google_compute_subnetwork" => ("network", "google_compute_network"),
+        "google_compute_instance" => ("network_interface/0/subnetwork", "google_compute_subnetwork"),
+        "google_sql_database" | "google_sql_user" => ("instance", "google_sql_database_instance"),
+        "google_bigquery_table" => ("dataset_id", "google_bigquery_dataset"),
+        "google_cloud_run_v2_service_iam_member" | "google_cloud_run_v2_service_iam_binding" => ("name", "google_cloud_run_v2_service"),
+        "google_compute_router_nat" => ("router", "google_compute_router"),
+        "google_dns_record_set" => ("managed_zone", "google_dns_managed_zone"),
+        _ => return .None,
+    }
+    let said = bicuspid.json.owned(resource.values, field) ?? return .None
+    let wanted = bicuspid.topology.after(said, "/")
+    for one in all {
+        if one.kind == kind && one.name() == wanted { return .Some(one) }
+    }
+    .None
+}
+
+/// Terraform installs a release into the cluster its provider is set to, which
+/// no resource says. With one cluster there is no doubt.
+fn only_cluster(all: Vec<Resource>) -> Option<view Resource> {
+    let found: Option<view Resource> = .None
+    for one in all {
+        if one.kind != "google_container_cluster" { continue }
+        if found.is_some() { return .None }
+        found = .Some(one)
+    }
+    found
+}

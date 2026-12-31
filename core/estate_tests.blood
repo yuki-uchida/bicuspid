@@ -1,0 +1,65 @@
+namespace bicuspid.estate
+
+fn sites_of(plan: bicuspid.tf.Plan) -> Vec<Site> { estate(plan.resources, plan.changes) }
+
+test "the estate has every resource once" {
+    let snapshot = provide { std.sys.Host } { bicuspid.tf.snapshot(bicuspid.tf.json(bicuspid.tf.fixture("plan.json")), .Known(bicuspid.tf.live([]))) }
+    let plan = snapshot.plan
+    let sites = sites_of(plan)
+    let addresses: Vec<str> = []
+    let changed: u64 = 0
+    for site in sites {
+        for one in site.all() {
+            addresses.push(one.resource.address.clone())
+            if one.change.is_some() { changed += 1 }
+        }
+    }
+    let expected = [resource.address.clone() for resource in plan.resources]
+    for change in plan.changes { expected.push(change.address.clone()) }
+    expected = bicuspid.distinct(move expected)
+    addresses.sort()
+    expected.sort()
+    assert addresses == expected
+    // Every change is on its resource.
+    assert changed == plan.changes.len()
+
+    // The node pool is in the cluster, in the subnet, in the network.
+    let vpc = sites.find_index({ site => site.resource.kind == "google_compute_network" }) ?? assert false
+    let inside = sites[vpc].all()
+    let pool = inside.find_index({ site => site.resource.address == "google_container_node_pool.web" }) ?? assert false
+    let four: Option<Nodes> = .Some(Nodes { each: 4, zones: .None })
+    let (now, then) = inside[pool].nodes()
+    assert now == four && then == four
+
+    // Nothing that stops the apply is without a place in the picture.
+    let review = provide { std.sys.Host } { snapshot.review(.Cluster) }
+    for finding in review.findings {
+        if finding.level is .Stop { assert sites.any { site => site.all().any { one => one.is_in(finding) } } }
+    }
+}
+
+/// A pool that grows is drawn with the nodes it will have, too.
+test "the estate knows the nodes after the plan" {
+    let address = "google_container_node_pool.web"
+    let cases: Vec<(str, str, Option<u64>)> = [
+        ("after/node_count", "6", .Some(6)),
+        ("after/node_locations", "[a, b, c]", .Some(12)),
+        ("actions", "[delete]", .None),
+    ]
+    for (path, text, wanted) in cases {
+        let plan = provide { std.sys.Host } { bicuspid.tf.parsed(bicuspid.tf.only(address, [(path.clone(), text.clone())])) }
+        let found = false
+        let sites = sites_of(plan)
+        for site in sites {
+            for one in site.all() {
+                if one.resource.address != address { continue }
+                let (now, then) = one.nodes()
+                assert now is .Some(now) && now.all() == 4
+                let after: Option<u64> = match then { .Some(then) => .Some(then.all()), .None => .None }
+                assert after == wanted
+                found = true
+            }
+        }
+        assert found
+    }
+}

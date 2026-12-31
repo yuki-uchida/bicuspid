@@ -1,0 +1,82 @@
+/// What a change does to the fields of a resource.
+namespace bicuspid.tf
+
+pub const AFTER_APPLY: str = "（適用後に決まる）"
+
+/// What differs, field by field.
+pub fn Change.fields(c: Change) -> Vec<bicuspid.diff.FieldChange> {
+    let fields: Vec<bicuspid.diff.FieldChange> = []
+    if !(c.action is .Update) && !c.action.replaces() { return fields }
+    let after = c.after.clone()
+    fill_unknown(mut after, c.unknown)
+    bicuspid.diff.compare("", c.before, after, mut fields)
+    // From unset to a zero value is no change, which Terraform hides too.
+    // What the provider only reports back, such as an etag, is no news either.
+    fields.retain { field => !(is_unset(field.before) && is_unset(field.after)) && !c.computes(field) }
+    for field in mut fields {
+        field.path = without_indexes(field.path)
+        if field.before is .Some(value) && value == "null" { field.before = .None }
+        if field.after is .Some(value) && value == "null" { field.after = .None }
+    }
+    fields
+}
+
+fn is_unset(value: Option<str>) -> bool {
+    let .Some(value) = value else { return true }
+    match value { "null" | "[]" | "{}" | "" | "0" | "false" => true, _ => value == AFTER_APPLY }
+}
+
+/// The provider decides it, and only when it applies.
+fn Change.computes(c: Change, field: bicuspid.diff.FieldChange) -> bool {
+    if !(field.after is .Some(after) && after == AFTER_APPLY) { return false }
+    let end = field.path.find_byte_from(0) { c => c == '.' || c == '[' } ?? field.path.len()
+    let name: str = field.path[..end].clone()
+    c.configured is .Some(set) && !set.contains(name)
+}
+
+fn fill_unknown(mut after: std.json.Value, unknown: std.json.Value) {
+    if unknown.as_bool() is .Some(true) {
+        after = .Str(AFTER_APPLY)
+        return
+    }
+    if unknown is .Object { keys, values } {
+        let missing = [keys.get(i).clone() for i in 0..keys.len() if !(values.get(i).as_bool() is .Some(false)) && after.get_view(keys.get(i)) is .None]
+        add_nulls(mut after, move missing)
+    }
+    let index: u64 = 0
+    bicuspid.hide.each(mut after) { key, mut one =>
+        let mark = if unknown.is_array() { unknown.at_view(index) } else { unknown.get_view(key) }
+        if mark is .Some(mark) { fill_unknown(mut one, mark) }
+        index += 1
+    }
+}
+
+fn add_nulls(mut value: std.json.Value, move names: Vec<str>) {
+    if names.is_empty() || !value.is_object() { return }
+    value = match move std.mem.replace(mut value, .Null) {
+        .Object { keys, values } => {
+            for name in move names {
+                keys.push(move name)
+                values.push(.Null)
+            }
+            .Object { keys: move keys, values: move values }
+        }
+        other => move other,
+    }
+}
+
+/// `node_config[0].spot` as `node_config.spot`: provider blocks are lists.
+fn without_indexes(path: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let start = path.find_from("[", at) catch { NotFound => break }
+        let end = path.find_from("]", start) catch { NotFound => path.len() }
+        let next = std.num.min(end + 1, path.len())
+        let is_index = (path.find_byte_from(start + 1) { c => !std.text.is_ascii_digit(c) } ?? path.len()) >= end
+        out.push(path[at..if is_index { start } else { next }])
+        at = next
+    }
+    out.push(path[at..])
+    out
+}

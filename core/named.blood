@@ -31,6 +31,11 @@ pub fn Named.get<T>(n: Named<T>, name: str) -> Option<view T> {
     if at < n.all.len() && n.all[at].0 == name { .Some(n.all[at].1) } else { .None }
 }
 
+pub fn Named.take<T>(mut n: Named<T>, name: str) -> Option<T> {
+    let at = n.place(name)
+    if at < n.all.len() && n.all[at].0 == name { n.all.try_remove(at).map { move one => one.1 } } else { .None }
+}
+
 pub fn Named.has<T>(n: Named<T>, name: str) -> bool { n.get(name) is .Some(_) }
 
 pub fn Named.len<T>(n: Named<T>) -> u64 { n.all.len() }

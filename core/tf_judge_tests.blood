@@ -1,0 +1,424 @@
+/// Reviews of a plan the real Terraform and Google provider made
+/// (scripts/terraform-fixtures.sh), changed in one place per case.
+namespace bicuspid.tf
+
+fn review_with(plan: std.json.Value, move live: bicuspid.Fetched<bicuspid.live.Live>) -> bicuspid.review.Review needs { std.sys.Clock, std.sys.Random } {
+    snapshot(plan, move live).review(.Cluster)
+}
+
+fn review(plan: std.json.Value) -> bicuspid.review.Review needs { std.sys.Clock, std.sys.Random } { review_with(plan, .Known(live([]))) }
+
+fn blind(plan: std.json.Value) -> bicuspid.review.Review needs { std.sys.Clock, std.sys.Random } { review_with(plan, .Unavailable("接続できない")) }
+
+fn says(review: bicuspid.review.Review, rule: str, level: bicuspid.assess.Level, title: str) -> bool {
+    review.findings.any { finding => finding.rule == rule && finding.level == level && finding.title.contains(title) }
+}
+
+fn says_only(review: bicuspid.review.Review, rule: str, level: bicuspid.assess.Level, title: str) -> bool {
+    review.findings.len() == 1 && says(review, rule, level, title)
+}
+
+fn has_passed(review: bicuspid.review.Review, rule: str) -> bool { review.passed.any { check => check.rule == rule } }
+
+fn effect(review: bicuspid.review.Review, target: str) -> bicuspid.diff.Effect {
+    let at = review.changes.find_index({ row => row.target == target }) ?? assert false
+    review.changes[at].effect
+}
+
+test "the real plan is explained completely" {
+    let review = provide { std.sys.Host } { review(json(fixture("plan.json"))) }
+    assert review.verdict is .Stop
+    assert !(review.findings.any { finding => finding.rule == "unexplained" })
+    let wanted: Vec<(str, bicuspid.assess.Level, str)> = [
+        ("refused", .Stop, "削除保護"),
+        ("refused", .Stop, "VM を止めない"),
+        ("data", .Caution, "データが入ったリソース"),
+        ("node-pool", .Caution, "1 台ずつ入れ替わります"),
+        ("cloud-sql", .Caution, "再起動"),
+        ("cloud-run", .Note, "リビジョン"),
+        ("exposure", .Caution, "インターネット全体"),
+        ("network", .Note, "サブネット"),
+        ("access", .Caution, "パスワード"),
+    ]
+    for (rule, level, title) in wanted { assert says(review, rule, level, title) }
+    // The operator sees which web Pods an innocent looking "update" moves.
+    let nodes = review.findings.find_index({ finding => finding.title.contains("1 台ずつ") }) ?? assert false
+    assert review.findings[nodes].evidence.any { line => line.contains("web-1（30 接続）") }
+    assert effect(review, "google_container_node_pool.web") is .Restarted
+    assert effect(review, "google_storage_bucket.recordings") is .DataDeleted
+    assert effect(review, "google_bigquery_table.sessions") is .Rejected
+}
+
+test "no secret of a plan survives" {
+    provide { std.sys.Host } {
+        let text = fixture("plan.json")
+        // The raw plan has it four ways: marked, unmarked, in the state and as a variable.
+        assert text.split("hunter").len() > 4
+        assert !std.json.encode(Plan.parse(text, NO_SALT)?).contains("hunter")
+        let state = fixture("state.json").replace("db-custom-2-7680", "eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl")
+        let shown = std.json.encode(parse_state(state, NO_SALT)?)
+        assert !shown.contains("hunter") && !shown.contains("eyJ")
+        let review = review(json(text))
+        assert !bicuspid.report.json(review).contains("hunter")
+        // Whether it changes is still visible.
+        assert review.findings.any { finding => finding.evidence.any { line => line.contains("password ‹非表示:") } }
+    }
+}
+
+test "losing the pool under the web Pods is stopped" {
+    provide { std.sys.Host } {
+        let service = "google_container_node_pool.service"
+        let gone_first = only(service, [("actions", "[delete, create]"), ("before/name", "web-pool")])
+        assert says_only(review(gone_first), "node-pool", .Stop, "接続を受ける Pod が動いているノードプール")
+        let gone_last = only(service, [("actions", "[create, delete]"), ("before/name", "web-pool")])
+        assert says_only(review(gone_last), "node-pool", .Caution, "なくなります")
+        // Not being able to look is not the same as nothing being there.
+        assert says_only(blind(gone_first), "node-pool", .Unknown, "なくなります")
+        assert says_only(review(only(service, [])), "node-pool", .Caution, "なくなります")
+    }
+}
+
+/// The web pool with one field changed, and nothing else that moves nodes.
+fn updated_pool(field: str, before: str, after: str) -> std.json.Value needs { std.sys.Fs } {
+    only("google_container_node_pool.web", [
+        ("before/node_config/0/machine_type", "same"), ("after/node_config/0/machine_type", "same"), ("before/$field", before.clone()), ("after/$field", after.clone()),
+    ])
+}
+
+/// The web pool, in one zone, with only these fields changed.
+fn resized_pool(edits: [(str, str)]) -> std.json.Value needs { std.sys.Fs } {
+    let all: Vec<(str, str)> = [("actions", "[update]"), ("before/node_locations", "[a]"), ("after", "=before"), ("after_unknown", "{}")]
+    for (path, text) in edits { all.push((path.clone(), text.clone())) }
+    only("google_container_node_pool.web", all)
+}
+
+test "node pool updates" {
+    provide { std.sys.Host } {
+        assert says_only(review(updated_pool("node_count", "4", "2")), "node-pool", .Caution, "台数")
+        assert says_only(review(updated_pool("node_config/0/labels", "{}", "{a: b}")), "node-pool", .Caution, "ノードのラベル")
+        assert says_only(review(updated_pool("version", "'1.34'", "'1.35'")), "node-pool", .Caution, "1 台ずつ")
+        // Two web Pods run on the four nodes of the pool, in one zone.
+        for (field, lost) in [
+            ("node_count", "0"),
+            ("node_count", "1"),
+            ("autoscaling", "[{min_node_count: 0, max_node_count: 1}]"),
+            ("autoscaling", "[{total_max_node_count: 1}]"),
+        ] {
+            let review = review(resized_pool([("after/$field", lost.clone())]))
+            assert says_only(review, "node-pool", .Stop, "1 台だけ置かれる Pod より少なく")
+            assert review.changes[0].effect is .Stopped
+        }
+        assert says_only(blind(resized_pool([("after/node_count", "0")])), "node-pool", .Unknown, "0 台")
+        // Without the zones in the plan, the nodes that run now tell how many.
+        let unnamed = resized_pool([("after/node_count", "1"), ("before/node_count", "2"), ("before/node_locations", "null"), ("after/node_locations", "null")])
+        assert says_only(review(unnamed), "node-pool", .Stop, "1 台だけ置かれる Pod より少なく")
+        // Two zones with a node each are enough.
+        let spread = resized_pool([("after/node_count", "1"), ("after/node_locations", "[a, b]")])
+        assert says_only(review(spread), "node-pool", .Caution, "台数")
+    }
+}
+
+const TABLE: str = "google_bigquery_table.sessions"
+const BUCKET: str = "google_storage_bucket.recordings"
+
+test "deletions" {
+    let cases: Vec<(str, str, str, str, bicuspid.assess.Level, str)> = [
+        (TABLE, "before/deletion_protection", "false", "data", .Stop, "作り直しのために"),
+        (TABLE, "before/deletion_protection", "null", "refused", .Stop, "削除保護"),
+        (BUCKET, "before/name", "=before/name", "data", .Caution, "データが入った"),
+        (BUCKET, "before/force_destroy", "false", "data", .Caution, "空でなければ"),
+        (BUCKET, "before/deletion_policy", "PREVENT", "refused", .Stop, "削除保護"),
+        (BUCKET, "before/deletion_policy", "ABANDON", "data", .Note, "管理から外れる"),
+    ]
+    provide { std.sys.Host } {
+        for (address, path, text, rule, level, title) in cases { assert says_only(review(only(address, [(path.clone(), text.clone())])), rule, level, title) }
+        let view_ = made_up("google_bigquery_table", "delete", "{table_id: v, view: [{query: SELECT 1}]}", "null")
+        assert says_only(review(view_), "data", .Caution, "ビュー")
+    }
+}
+
+test "a cluster is never replaced silently" {
+    provide { std.sys.Host } {
+        let gone = made_up("google_container_cluster", "delete, create", "{name: shop, deletion_protection: false}", "{name: shop}")
+        assert says_only(review(gone), "cluster", .Stop, "GKE クラスタがなくなります")
+        for (location, said) in [("asia-northeast1-a", "止まり"), ("asia-northeast1", "使えたまま")] {
+            let review = review(made_up("google_container_cluster", "update",
+                "{name: shop, location: $location, min_master_version: '1.34'}", "{name: shop, location: $location, min_master_version: '1.35'}"))
+            assert says_only(review, "cluster", .Caution, "コントロールプレーン")
+            assert review.findings[0].impact.contains(said)
+        }
+    }
+}
+
+test "a VM that may stop is a caution" {
+    provide { std.sys.Host } {
+        let allowed = only("google_compute_instance.bastion", [("after/allow_stopping_for_update", "true")])
+        assert says_only(review(allowed), "instance", .Caution, "起動し直します")
+        let metadata = made_up("google_compute_instance", "update",
+            "{name: bastion, metadata: {ssh-keys: 'a:ssh-ed25519 A'}}", "{name: bastion, metadata: {ssh-keys: 'b:ssh-ed25519 B'}}")
+        assert says_only(review(metadata), "instance", .Caution, "メタデータ")
+    }
+}
+
+/// Nothing moves when it is applied, and the web Pods move some night later.
+test "what starts automatic upgrades is a note" {
+    provide { std.sys.Host } {
+        for (kind, before, after) in [
+            ("google_container_node_pool", "{name: web-pool, management: [{auto_upgrade: false}]}", "{name: web-pool, management: [{auto_upgrade: true}]}"),
+            (
+                "google_container_cluster",
+                "{name: shop, maintenance_policy: [{daily_maintenance_window: [{start_time: '18:00'}]}]}",
+                "{name: shop, maintenance_policy: [{daily_maintenance_window: [{start_time: '03:00'}]}]}",
+            ),
+        ] { assert says_only(review(made_up(kind, "update", before, after)), "node-pool", .Note, "自動で更新する条件") }
+    }
+}
+
+test "an address in use is stopped" {
+    provide { std.sys.Host } {
+        let used = made_up("google_compute_address", "delete", "{name: a, address: 203.0.113.9}", "null")
+        let free = made_up("google_compute_address", "delete", "{name: a, address: 203.0.113.10}", "null")
+        assert says_only(review(used), "address", .Stop, "このリリースが使っている")
+        assert says_only(review(free), "address", .Caution, "手放します")
+        assert says_only(blind(used), "address", .Unknown, "手放します")
+    }
+}
+
+test "access" {
+    provide { std.sys.Host } {
+        let viewer = "{role: roles/viewer, members: ['user:a@example.com']}"
+        assert says_only(review(made_up("google_project_iam_binding", "create", "null", viewer)), "access", .Caution, "丸ごと置き換え")
+        let member = "{role: roles/viewer, member: 'user:a@example.com'}"
+        assert says_only(review(made_up("google_project_iam_member", "delete", member, "null")), "access", .Caution, "権限がなくなります")
+        // The role stays, and somebody else gets it.
+        for (kind, before, after) in [
+            (
+                "google_project_iam_binding",
+                "{role: roles/owner, members: ['user:a@example.com']}",
+                "{role: roles/owner, members: ['user:a@example.com', 'user:new@example.org']}",
+            ),
+            ("google_project_iam_member", "{role: roles/editor, member: 'user:a@example.com'}", "{role: roles/editor, member: 'user:new@example.org'}"),
+            (
+                "google_project_iam_policy",
+                r#"{policy_data: '{"bindings":[{"role":"roles/owner","members":["user:a@example.com"]}]}'}"#,
+                r#"{policy_data: '{"bindings":[{"role":"roles/owner","members":["user:a@example.com","user:new@example.org"]}]}'}"#,
+            ),
+        ] {
+            let review = review(made_up(kind, "update", before, after))
+            let strong = review.findings.find_index({ finding => finding.title.contains("強い権限") }) ?? assert false
+            let evidence = std.text.join(review.findings[strong].evidence, "\n")
+            assert evidence.contains("user:new@example.org") && !evidence.contains("user:a@example.com")
+        }
+        let roles: Vec<(str, bicuspid.assess.Level, str)> = [
+            ("roles/owner", .Caution, "強い権限"),
+            ("roles/iam.securityAdmin", .Caution, "強い権限"),
+            ("roles/cloudsql.admin", .Note, "管理者の権限"),
+            ("roles/storage.objectAdmin", .Note, "管理者の権限"),
+        ]
+        for (role, level, title) in roles { assert says_only(review(granted(role)), "access", level, title) }
+        assert review(granted("roles/viewer")).verdict is .Clear
+    }
+}
+
+fn granted(role: str) -> std.json.Value needs { std.sys.Fs } {
+    made_up("google_project_iam_member", "create", "null", "{role: $role, member: 'user:someone@example.org'}")
+}
+
+fn opened(direction: str) -> std.json.Value needs { std.sys.Fs } {
+    made_up("google_compute_firewall", "create", "null", "{name: f, direction: $direction, allow: [{protocol: udp}], source_ranges: [0.0.0.0/0]}")
+}
+
+test "firewalls" {
+    provide { std.sys.Host } {
+        assert says_only(review(opened("INGRESS")), "exposure", .Caution, "インターネット全体")
+        assert !(review(opened("EGRESS")).findings.any { finding => finding.rule == "exposure" })
+        let closing = only("google_compute_firewall.web", [("after/source_ranges", "[10.1.0.0/16]")])
+        assert says_only(review(closing), "network", .Caution, "ファイアウォール")
+    }
+}
+
+test "shorter retention deletes data" {
+    let review = provide { std.sys.Host } {
+        review(made_up("google_bigquery_table", "update",
+            "{table_id: t, time_partitioning: [{expiration_ms: '8640000000'}]}", "{table_id: t, time_partitioning: [{expiration_ms: '86400000'}]}"))
+    }
+    assert says_only(review, "bigquery", .Caution, "保存期間")
+    assert review.changes[0].effect is .DataDeleted
+}
+
+fn is_unexplained(review: bicuspid.review.Review) -> bool { says_only(review, "unexplained", .Unknown, "影響を知らない") }
+
+test "what nobody knows is unknown and never fine" {
+    provide { std.sys.Host } {
+        let strange = review(made_up("google_new_thing", "delete", "{name: x}", "null"))
+        assert is_unexplained(strange) && strange.verdict is .Review
+        // Next to it, "nothing with data goes" would be a guess.
+        assert !has_passed(strange, "data")
+
+        // One unknown field next to a known one.
+        let field = review(only("google_container_node_pool.web", [("after/brand_new", "x")]))
+        assert says(field, "node-pool", .Caution, "1 台ずつ")
+        assert says(field, "unexplained", .Unknown, "影響を知らない")
+
+        assert is_unexplained(review(made_up("null_resource", "create", "null", "{}")))
+        // An update without a visible difference.
+        assert is_unexplained(review(made_up("google_sql_user", "update", "{name: a}", "{name: a}")))
+    }
+}
+
+test "harmless changes are clear" {
+    provide { std.sys.Host } {
+        let labels = made_up("google_pubsub_topic", "update", "{name: x, labels: {team: a}, etag: '1'}", "{name: x, labels: {team: b}}")
+        put(mut labels, "resource_changes/0/change/after_unknown", value("{etag: true}"))
+        put(mut labels, "configuration", value("{root_module: {resources: [{address: google_pubsub_topic.x, expressions: {name: {}, labels: {}}}]}}"))
+        assert review(labels).verdict is .Clear
+        // A value that only the apply decides matters when the configuration sets it.
+        put(mut labels, "configuration/root_module/resources/0/expressions/etag", value("{}"))
+        assert is_unexplained(review(labels))
+    }
+}
+
+/// A plan that changes nothing worth a word, with one field of its own changed.
+fn quiet_plan(field: str, text: str) -> std.json.Value needs { std.sys.Fs } {
+    let plan = only("google_cloud_run_v2_service.console", [("after/ingress", "=before/ingress")])
+    put(mut plan, field, value(text))
+    plan
+}
+
+test "the plan itself" {
+    provide { std.sys.Host } {
+        assert review(quiet_plan("errored", "false")).verdict is .Clear
+        assert says(review(quiet_plan("errored", "true")), "plan-complete", .Stop, "エラー")
+        assert says(review(quiet_plan("complete", "false")), "plan-complete", .Unknown, "一部だけ")
+        let drifted = review(quiet_plan("resource_drift",
+            "[{address: google_compute_firewall.a, mode: managed, type: google_compute_firewall, change: {actions: [update], before: {disabled: true}, after: {disabled: false}}}]"))
+        assert says(drifted, "outside-changes", .Caution, "Terraform の外で")
+        assert drifted.findings[0].evidence[0].contains("disabled true → false")
+        let helm = review(made_up("helm_release", "update", "{name: shop, values: ['a: 1']}", "{name: shop, values: ['a: 2']}"))
+        assert says_only(helm, "helm-release", .Unknown, "Helm リリース")
+        assert !has_passed(helm, "unexplained") && !has_passed(helm, "data")
+        let empty = json(fixture("plan.json"))
+        put(mut empty, "resource_changes", value("[]"))
+        assert review(empty).verdict is .NoChange
+    }
+}
+
+test "an old plan is not trusted" {
+    provide { std.sys.Host } {
+        let snapshot = snapshot(only("google_cloud_run_v2_service.console", []), .Known(live([])))
+        let planned_at = snapshot.plan.planned_at ?? assert false
+        snapshot.taken_at = planned_at.plus_secs(30 * 3600)
+        assert says(snapshot.review(.Cluster), "plan-age", .Caution, "30 時間前")
+        // A saved review gives the same verdict when it is opened again, but
+        // hands out no command.
+        let opened = Snapshot.parse(std.json.encode(snapshot))?.review(.File)
+        assert bicuspid.report.json(opened) == bicuspid.report.json(snapshot.review(.File))
+        let reason = bicuspid.record.open_point(opened, bicuspid.record.Acknowledged {}, "") ?? assert false
+        assert reason.contains("保存した確認")
+        snapshot.plan.planned_at = .None
+        assert says(snapshot.review(.File), "plan-age", .Unknown, "いつ作ったか")
+    }
+}
+
+/// A firewall policy rule as the provider plans it.
+fn denied(ranges: str) -> std.json.Value needs { std.sys.Fs } {
+    made_up("google_compute_network_firewall_policy_rule", "create", "null",
+        "{action: deny, direction: INGRESS, priority: 10, match: [{src_ip_ranges: $ranges, layer4_configs: [{ip_protocol: udp}]}]}")
+}
+
+test "a new rule or route may cut what runs" {
+    provide { std.sys.Host } {
+        for plan in [
+            denied("[10.0.0.0/8, 35.191.0.0/16]"),
+            denied("[0.0.0.0/0]"),
+            made_up("google_compute_route", "create", "null", "{dest_range: 0.0.0.0/0, priority: 1, next_hop_ip: 10.0.0.250}"),
+            made_up("google_compute_security_policy_rule", "create", "null", "{action: deny(403), priority: 1}"),
+        ] {
+            let review = review(plan)
+            assert says_only(review, "network", .Unknown, "通信の許可や経路")
+            assert !has_passed(review, "exposure")
+        }
+    }
+}
+
+test "a new kind of resource is not harmless by itself" {
+    provide { std.sys.Host } {
+        for kind in [
+            // It can run a DELETE.
+            "google_bigquery_job",
+            "google_org_policy_policy",
+            "google_compute_project_metadata",
+            "google_secret_manager_secret_version",
+        ] { assert is_unexplained(review(made_up(kind, "create", "null", "{a: 1}"))) }
+        assert review(made_up("google_compute_address", "create", "null", "{name: x}")).verdict is .Clear
+    }
+}
+
+fn tainted(pool: str, effect: str) -> std.json.Value needs { std.sys.Fs } {
+    only("google_container_node_pool.$pool", [
+        ("actions", "[update]"), ("before/node_config/0/taint", "[]"), ("after", "=before"), ("after_unknown", "{}"),
+        ("after/node_config/0/taint", "[{key: maintenance, value: 'true', effect: $effect}]"),
+    ])
+}
+
+test "a taint that evicts is not one that only blocks" {
+    provide { std.sys.Host } {
+        let evicted = tainted("web", "NO_EXECUTE")
+        assert says_only(review(evicted), "node-pool", .Stop, "一斉に追い出されます")
+        assert says_only(blind(evicted), "node-pool", .Stop, "一斉に追い出されます")
+        assert says_only(review(tainted("service", "NO_EXECUTE")), "node-pool", .Caution, "Pod が追い出されます")
+        assert says_only(review(tainted("web", "NO_SCHEDULE")), "node-pool", .Caution, "taint が変わります")
+
+        // Relays that tolerate the taint stay.
+        let tolerant = live([("objects/1/spec/template/spec/tolerations", "[{key: maintenance, operator: Exists}]")])
+        assert says_only(review_with(evicted, .Known(move tolerant)), "node-pool", .Caution, "Pod が追い出されます")
+    }
+}
+
+fn scaled(scaling: str) -> std.json.Value needs { std.sys.Fs } {
+    only("google_cloud_run_v2_service.console", [("after", "=before"), ("after/scaling", "[$scaling]"), ("after_unknown", "{}")])
+}
+
+test "Cloud Run without instances is stopped" {
+    provide { std.sys.Host } {
+        assert says_only(review(scaled("{scaling_mode: MANUAL, manual_instance_count: 0}")), "cloud-run", .Stop, "0 台に固定")
+        assert says_only(review(scaled("{max_instance_count: 1}")), "cloud-run", .Caution, "インスタンス数")
+    }
+}
+
+test "every way to open a resource is seen" {
+    provide { std.sys.Host } {
+        for (kind, after) in [
+            ("google_storage_bucket_iam_policy", r#"{policy_data: '{"bindings":[{"members":["allUsers"],"role":"roles/storage.objectViewer"}]}'}"#),
+            ("google_storage_bucket_acl", "{role_entity: ['READER:allUsers']}"),
+            ("google_bigquery_dataset", "{access: [{special_group: allAuthenticatedUsers}]}"),
+            ("google_cloud_run_v2_service", "{ingress: INGRESS_TRAFFIC_INTERNAL_ONLY, invoker_iam_disabled: true}"),
+            ("google_sql_database_instance", "{settings: [{ip_configuration: [{authorized_networks: [{value: 0.0.0.0/0}]}]}]}"),
+        ] { assert says(review(made_up(kind, "create", "null", after)), "exposure", .Caution, "インターネット全体") }
+    }
+}
+
+test "quiet updates that matter later are mentioned" {
+    provide { std.sys.Host } {
+        let sql = "google_sql_database_instance"
+        let off = review(made_up(sql, "update", "{deletion_protection: true}", "{deletion_protection: false}"))
+        assert says_only(off, "harmless", .Note, "保護が外れます")
+        assert review(made_up(sql, "update", "{deletion_protection: false}", "{deletion_protection: true}")).findings.is_empty()
+        // The firewall lets clients in by this tag.
+        let untagged = made_up("google_container_node_pool", "update",
+            "{name: web-pool, node_config: [{tags: [web]}]}", "{name: web-pool, node_config: [{tags: []}]}")
+        assert says_only(review(untagged), "node-pool", .Caution, "ネットワークタグ")
+    }
+}
+
+test "a plan made before another apply is stopped" {
+    provide { std.sys.Host } {
+        let snapshot = snapshot(json(fixture("plan.json")), .Known(live([])))
+        assert !(snapshot.review(.Cluster).findings.any { finding => finding.rule == "stale-plan" })
+        snapshot.is_latest = .Known(false)
+        let old = snapshot.review(.Cluster)
+        assert says(old, "stale-plan", .Stop, "") && old.verdict is .Stop
+        snapshot.is_latest = .Unavailable("権限がありません")
+        assert says(snapshot.review(.Cluster), "stale-plan", .Unknown, "")
+    }
+}
