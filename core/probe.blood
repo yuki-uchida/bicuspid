@@ -2,8 +2,108 @@
 /// What also speaks QUIC serves the same certificate there.
 namespace bicuspid.probe
 
-pub fn probe_all(hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process } {
-    // PORT
-    let _ = hosts.len()
-    bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> {}
+/// Part of macOS and of nearly every Linux. It shakes hands and checks the
+/// certificate; what the server answers after that does not matter, because a
+/// relay may not speak HTTP.
+const CURL: str = "/usr/bin/curl"
+
+/// The last one is of OpenSSL: 0, or what is wrong with the certificate.
+const REPORT: str = "%{time_namelookup} %{time_connect} %{time_appconnect} %{ssl_verify_result}"
+
+pub fn probe_all(hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process, std.sys.Dns } {
+    probe_with(CURL, hosts)
+}
+
+fn probe_with(curl: str, hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process, std.sys.Dns } {
+    let commands = [handshake(curl, host) for host in hosts if is_plain(bicuspid.topology.host_of(host))]
+    let none: Vec<std.sys.BytesOutput> = []
+    let outputs = std.sys.run_capture_batch(commands, commands.len()) catch { std.sys.IoError { .. } => none }
+    let found = bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> {}
+    let next: u64 = 0
+    for host in hosts {
+        let name = bicuspid.topology.host_of(host)
+        let output: Option<view std.sys.BytesOutput> = .None
+        if is_plain(name) {
+            output = outputs.get_view(next)
+            next += 1
+        }
+        found.set(host, match (try endpoint(name, output)) {
+            .Ok(endpoint) => .Known(endpoint),
+            .Err(e) => .Unavailable(e.why),
+        })
+    }
+    found
+}
+
+/// Whether it can stand in a URL as it is. `*.example.com` cannot, and nothing
+/// may turn into a user name.
+fn is_plain(name: str) -> bool {
+    !name.is_empty() && name.find_byte_from(0) { c => !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != ':' } is .None
+}
+
+fn port_of(host: str) -> u16 {
+    let at = host.rfind(":") catch { NotFound => return 443 }
+    std.num.parse_u16(host[at + 1..]) catch { std.Malformed { .. } | std.Overflow { .. } => 443 }
+}
+
+fn handshake(curl: str, host: str) -> std.sys.Command {
+    let name = bicuspid.topology.host_of(host)
+    let place = if name.contains(":") { "[$name]" } else { name.clone() }
+    let command = std.sys.command(curl)
+    // `-q` first, or a `.curlrc` could add credentials or switch off the check.
+    for one in [
+        "-q", "-sS", "-I", "--globoff", "--noproxy", "*", "--no-alpn", "-o", "/dev/null",
+        "--connect-timeout", "6", "--max-time", "8", "-w", REPORT, "https://$place:${port_of(host)}/",
+    ] { std.sys.arg(mut command, one) }
+    // Neither proxies nor other certificates, and messages in English.
+    command.env = .Some([])
+    std.sys.timeout(mut command, 10_000_000_000)
+    command
+}
+
+fn endpoint(name: str, answer: Option<view std.sys.BytesOutput>) -> bicuspid.live.Endpoint needs { std.sys.Dns } fails { bicuspid.Trouble } {
+    let tls: bicuspid.Fetched<bicuspid.live.Trusted> = .Unavailable("")
+    if answer is .Some(output) { tls = tls_of(name, output)? }
+    else { tls = .Unavailable(if is_plain(name) { NO_CURL } else { "ホスト名の形が正しくありません" }) }
+    // curl tells only the address it used.
+    let addresses = std.sys.Dns.resolve(name) catch { _ => fail bicuspid.Trouble { why: NO_NAME } }
+    bicuspid.live.Endpoint { addresses, tls: move tls }
+}
+
+const NO_NAME: str = "DNS に登録がありません"
+const NO_CURL: str = "TLS を確認できません: curl を起動できません"
+
+/// Fails when there is no address to talk to.
+fn tls_of(name: str, output: std.sys.BytesOutput) -> bicuspid.Fetched<bicuspid.live.Trusted> fails { bicuspid.Trouble } {
+    if output.spawn is .Some(_) { return .Unavailable(NO_CURL) }
+    let .Code(exit) = output.status else { return .Unavailable("TLS を確認できません: curl が途中で止まりました") }
+    let report = std.text.from_utf8_lossy(output.stdout).split(" ")
+    if report.len() != 4 { return .Unavailable("TLS を確認できません: curl の答えを読めません") }
+    let has_address = is_past(report[0]) || bicuspid.live.address(name) is .Some(_)
+    let lines = std.text.from_utf8_lossy(output.stderr).lines()
+    let said = if lines.is_empty() { "curl の終了コード $exit" } else { lines[0].replace("curl: ($exit) ", "") }
+    match exit {
+        6 => fail bicuspid.Trouble { why: NO_NAME },
+        28 if !has_address => fail bicuspid.Trouble { why: "DNS の応答がありません" },
+        // Before the times: some versions look at the name after the handshake.
+        51 | 60 => .Unavailable(certificate_error(report[3], said)),
+        _ if is_past(report[2]) => .Known(bicuspid.live.Trusted {}),
+        7 => .Unavailable("TCP で接続できません"),
+        28 if !is_past(report[1]) => .Unavailable("TCP で接続できません"),
+        _ => .Unavailable("TLS で接続できません: $said"),
+    }
+}
+
+/// Whether it took any time, so whether it has happened.
+fn is_past(seconds: str) -> bool { (std.num.parse_f64(seconds) catch { std.Malformed { .. } => 0.0 }) > 0.0 }
+
+fn certificate_error(code: str, said: str) -> str {
+    let is_other_name = said.contains("does not match target") || said.contains("no alternative certificate subject name matches")
+    match code {
+        _ if is_other_name => "証明書にこの名前がありません",
+        "62" => "証明書にこの名前がありません",
+        "10" => "証明書の期限が切れています",
+        "2" | "18" | "19" | "20" | "21" => "証明書の発行元を信頼できません",
+        _ => "証明書が正しくありません: $said",
+    }
 }
