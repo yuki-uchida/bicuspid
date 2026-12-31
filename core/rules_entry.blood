@@ -1,0 +1,422 @@
+/// The rules about the way in: where the addresses lead, and what they lead to.
+namespace bicuspid.rules
+
+/// An address that leads nowhere afterwards.
+struct Broken {
+    id: bicuspid.Id
+    /// What to say about it.
+    line: str
+    /// It cuts off clients outside.
+    is_entry: bool
+}
+
+fn listed(ids: Vec<bicuspid.Id>) -> str { if ids.is_empty() { "なし" } else { bicuspid.phase.list(ids) } }
+
+/// Where the addresses lead afterwards.
+fn entry(c: Context, mut report: bicuspid.assess.Report) {
+    let moved: Vec<str> = []
+    let broken = singles(c)
+    for lead in bicuspid.topology.leads(c.before, c.after) {
+        if lead.old.is_empty() || lead.old == lead.new { continue }
+        let id = lead.door.id
+        let line = "${lead.door}: ${listed(lead.old)} → ${listed(lead.new)}"
+        if lead.new.len() > 0 {
+            moved.push(line)
+            continue
+        }
+        // One behind an Ingress may have an address of its own as well.
+        let is_entry = c.before.entry(id) is .Some(_)
+            || id.kind == "Service" && c.before.service(id.name) is .Some(service) && service.kind == "LoadBalancer"
+        broken.push(Broken { id: id.clone(), line, is_entry })
+    }
+    // What an entry leads through breaks with it, and is no second problem.
+    let through: Vec<str> = []
+    for one in broken {
+        if one.is_entry && c.before.entry(one.id) is .Some(entry) { through.append_cloned(entry.services) }
+    }
+    let cut: Vec<str> = []
+    let lost: Vec<str> = []
+    let cut_ids: Vec<bicuspid.Id> = []
+    let lost_ids: Vec<bicuspid.Id> = []
+    for one in broken {
+        if one.is_entry || one.id.kind == "Service" && through.contains(one.id.name) {
+            cut.push(one.line.clone())
+            cut_ids.push(one.id.clone())
+        } else {
+            lost.push(one.line.clone())
+            lost_ids.push(one.id.clone())
+        }
+    }
+    let cut_ids = bicuspid.distinct(move cut_ids)
+    let lost_ids = bicuspid.distinct(move lost_ids)
+    if cut.len() > 0 || c.phase is .Outage { .. } {
+        cut.append_cloned(unnamed(c, cut_ids))
+        report.add(.Stop, bicuspid.assess.Said {
+            title: "入口の先に、動く Pod がなくなります",
+            impact: "その入口への新しい接続は、すべて失敗します。",
+            action: "入口の行き先を、動いているものとその Pod にあるポートに向けるか、止めるものの台数を戻します。",
+            evidence: cut,
+            source: KUBERNETES,
+        })
+    } else if c.after.serving().len() > 0 {
+        report.pass("外からの接続を受ける Pod がある")
+    }
+    if lost.len() > 0 {
+        lost.append_cloned(unnamed(c, lost_ids))
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "内側の呼び出し先に、動く Pod がなくなります",
+            impact: "この Service を呼び出しているものは、つながらなくなります。",
+            action: "呼び出しているものがないことを確かめます。",
+            evidence: lost,
+            source: KUBERNETES,
+        })
+    }
+    let known = c.before.doors()
+    let dead = c.after.dead_ends()
+    dead.retain { door => !known.any({ led => led.door == door }) && !cut_ids.contains(door.id) && !lost_ids.contains(door.id) }
+    if dead.len() > 0 {
+        let evidence = ["$door" for door in dead]
+        evidence.append_cloned(unnamed(c, bicuspid.distinct([door.id.clone() for door in dead])))
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "新しい入口の先が、この変更の中に見当たりません",
+            impact: "別に作られる Pod や Service がなければ、接続はすべて失敗します。",
+            action: "selector、ポートの名前、Service の名前が、行き先と合っていることを確かめます。",
+            evidence,
+            source: KUBERNETES,
+        })
+    }
+    match c.phase {
+        .Cutover { from, .. } => {
+            if from.all({ id => c.before.workload(id) is .Some(old) && bicuspid.moq_wasm.hands_over(old) }) {
+                report.pass("入口の切り替えと前の側の停止が、同じ適用に入っている")
+            } else {
+                report.add(.Caution, bicuspid.assess.Said {
+                    title: "入口の切り替えと同時に、前の側が止まります",
+                    impact: "前の側につながっている接続は切れます。切り替えが行き渡る前に Pod が止まると、新しい接続も一時的に失敗します。すぐには戻せません。",
+                    action: "先に入口だけを切り替え、前の側の接続が減ってから、別の適用で止めます。",
+                    evidence: moved,
+                })
+            }
+        }
+        .Switch { from, .. } => report.pass("前の側の ${bicuspid.phase.list(from)} は動いたままなので、入口を戻せる"),
+        _ => {}
+    }
+}
+
+/// The Services that are no way to several Pods at once, and lead nowhere
+/// afterwards although their Pods run.
+fn singles(c: Context) -> Vec<Broken> {
+    let found: Vec<Broken> = []
+    let kept = c.kept()
+    for new in c.after.services {
+        if new.pod is .None && !new.is_headless { continue }
+        let .Some(old) = c.before.service(new.name) else { continue }
+        let led = kept.any { one => old.selects(one.old) }
+        let leads = kept.any { one => new.selects(one.new) }
+        // The names of a headless Service need no port.
+        let was_dead = !old.is_headless && old.has_dead_port()
+        let is_dead = !leads || !new.is_headless && new.has_dead_port()
+        if !led || was_dead || !is_dead { continue }
+        let id = bicuspid.Id.new("Service", new.name)
+        let line = "$id: 合う Pod がなくなります"
+        found.push(Broken { id, line, is_entry: new.is_outside() })
+    }
+    found
+}
+
+/// The ports of the Services among `ids`, or behind them, that ask for a name
+/// their Pods do not have.
+fn unnamed(c: Context, ids: Vec<bicuspid.Id>) -> Vec<str> {
+    let found: Vec<str> = []
+    let meant: Vec<str> = []
+    for id in ids {
+        let .Some(entry) = c.after.entry(id) else {
+            meant.push(id.name.clone())
+            continue
+        }
+        for name in entry.services {
+            meant.push(name.clone())
+            if c.after.service(name) is .None { found.push("Service/$name は、この変更の中にありません") }
+        }
+    }
+    for service in c.after.services {
+        if !meant.contains(service.name) { continue }
+        for port in service.ports {
+            if bicuspid.topology.as_number(port.to) is .Some(_) { continue }
+            let lacking = [one.id.name.clone() for one in c.after.running() if service.selects(one) && one.port(port) is .None]
+            if lacking.is_empty() { continue }
+            found.push("Service/${service.name} の targetPort ${port.to}: ${join(lacking)} に、この名前のポートがありません")
+        }
+    }
+    found
+}
+
+/// A Service turns at once, and the Pods that fit it only come one by one.
+fn entry_gap(c: Context, mut report: bicuspid.assess.Report) {
+    let outside: Vec<str> = []
+    for entry in c.before.entries { outside.append_cloned(entry.services) }
+    let cut: Vec<str> = []
+    let lost: Vec<str> = []
+    let doubtful: Vec<str> = []
+    for new in c.after.services {
+        if new.is_headless { continue }
+        let .Some(old) = c.before.service(new.name) else { continue }
+        for port in new.ports {
+            // Nobody uses a port that is new.
+            let is_used = old.ports.any({ before => before.is_same(port) }) || old.ports.len() == 1 && new.ports.len() == 1
+            if !is_used { continue }
+            let kept = c.kept()
+            kept.retain { one => old.targets.contains(one.old.id) && port.targets.contains(one.old.id) }
+            if kept.is_empty() || kept.any({ one => new.selects(one.old) && listens(old, port, one.old) }) { continue }
+            let line = "Service/${new.name}:${port.number} → ${bicuspid.phase.list([one.old.id.clone() for one in kept])}: "
+            if !kept.any({ one => listens(old, port, one.new) }) {
+                doubtful.push("${line}Pod のポートに ${port.to} がありません")
+                continue
+            }
+            line.push(if kept.any({ one => new.selects(one.old) }) { "いまの Pod に、このポートがありません" } else { "いまの Pod に、このラベルがありません" })
+            if outside.contains(new.name) || new.is_outside() { cut.push(line) } else { lost.push(line) }
+        }
+    }
+    let advice = "先に Pod だけを変え、全台が Ready になってから、別の適用で Service を変えます。"
+    if cut.len() > 0 {
+        report.add(.Stop, bicuspid.assess.Said {
+            title: "入口が、いまの Pod をすぐに外します",
+            impact: "Service は適用した時点で変わり、合う Pod はまだ起動していません。新しい Pod が Ready になるまで、新しい接続はすべて失敗します。",
+            action: advice.clone(),
+            evidence: cut,
+            source: KUBERNETES,
+        })
+    }
+    if lost.len() > 0 {
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "内側の呼び出し先が、いまの Pod をすぐに外します",
+            impact: "Service は適用した時点で変わり、合う Pod はまだ起動していません。新しい Pod が Ready になるまで、呼び出しは失敗します。",
+            action: advice,
+            evidence: lost,
+            source: KUBERNETES,
+        })
+    }
+    if doubtful.len() > 0 {
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "Service の先のポートが、Pod の設定に見当たりません",
+            impact: "Pod がこのポートで待ち受けていなければ、接続はすべて失敗します。",
+            action: "プログラムが待ち受けるポートを確かめ、containerPort にも書きます。",
+            evidence: doubtful,
+            source: KUBERNETES,
+        })
+    }
+}
+
+/// Whether a Pod has the port, as far as its settings tell. One asked for by
+/// number may be there without being listed.
+fn listens(old: bicuspid.topology.Service, port: bicuspid.topology.Port, workload: bicuspid.topology.Workload) -> bool {
+    let .Some(number) = workload.port(port) else { return false }
+    let is_new = old.ports.all { before => before.to != port.to }
+    !is_new || workload.lists_port(number)
+}
+
+/// Whether this change of an address moves it for those who use it. `known` are
+/// the addresses it has, and one of its own leads to one Pod only.
+fn moves(kind: str, field: bicuspid.diff.FieldChange, known: Vec<str>, is_own: bool) -> bool {
+    let path = field.path
+    if !path.starts_with("spec.") || !bicuspid.diff.is_explained(kind, path) { return false }
+    // Writing down the address it already has moves nothing.
+    if path == "spec.loadBalancerIP" && field.after is .Some(ip) && known.contains(ip) { return false }
+    let is_port = path.starts_with("spec.ports")
+    // One more port takes nothing away.
+    if is_port && field.before is .None { return false }
+    // `entry` and `affinity` say what these do.
+    let is_elsewhere = path.starts_with("spec.selector") || path == "spec.sessionAffinity"
+        || is_port && (path.ends_with(".targetPort") || path.ends_with(".name"))
+        || path.contains(".backend.") || path.starts_with("spec.defaultBackend")
+    is_own || !is_elsewhere
+}
+
+/// Clients and DNS know the addresses and ports of the entries.
+fn addresses(c: Context, mut report: bicuspid.assess.Report) {
+    let serving = c.before.serving()
+    let entries: Vec<str> = []
+    for entry in c.before.entries {
+        entries.push(entry.id.name.clone())
+        entries.append_cloned(entry.services)
+    }
+    let used: Vec<str> = []
+    let rebuilt: Vec<str> = []
+    // With another way to do it, there is no reason to cut anybody off.
+    let can_wait = false
+    for change in c.changes {
+        let id = change.id
+        if id.kind != "Service" && id.kind != "Ingress" || !(change.action is .Update | .Delete) { continue }
+        let is_own = false
+        let is_entry = entries.contains(id.name)
+        let hands_over = false
+        // What stood behind it goes as well, and `stop` says that.
+        let goes_too = false
+        if id.kind == "Service" && c.before.service(id.name) is .Some(service) {
+            is_own = service.pod is .Some(_) && service.is_outside()
+            if is_own && !bicuspid.are_apart(service.targets, serving) { is_entry = true }
+            hands_over = service.targets.any { id => c.before.workload(id) is .Some(old) && bicuspid.moq_wasm.hands_over(old) }
+            goes_too = service.targets.len() > 0 && service.targets.all({ id => !c.after.is_running(id) })
+        }
+        if change.effect is .Closed {
+            if goes_too { continue }
+            let line = "$id を削除"
+            if is_entry {
+                if hands_over { can_wait = true }
+                used.push(line)
+            } else if !is_own {
+                report.add(.Caution, bicuspid.assess.Said {
+                    title: "${id.name} の入口がなくなります",
+                    impact: "このアドレスを使っているものは、つながらなくなります。",
+                    action: "使っているものがないことを確かめます。",
+                    evidence: [line],
+                })
+            }
+            continue
+        }
+        let known: Vec<str> = match c.live() { .Some(live) => live.addresses(id), .None => [] }
+        let ranges: Vec<str> = []
+        let moved: Vec<str> = []
+        let kinds: Vec<str> = []
+        for field in change.fields {
+            if field.path.starts_with(bicuspid.diff.SOURCE_RANGES) {
+                ranges.push(evidence(id, field))
+            } else if moves(id.kind, field, known, is_own) {
+                moved.push(evidence(id, field))
+            } else if bicuspid.diff.is_balancer_kind(field.path) {
+                kinds.push(evidence(id, field))
+            }
+        }
+        if ranges.len() > 0 {
+            report.add(.Caution, bicuspid.assess.Said {
+                title: "${id.name} に接続できる相手が変わります",
+                impact: "範囲をなくすと、インターネットのどこからでも届きます。範囲から外れた相手は、つながらなくなります。",
+                action: "いま使っている相手が範囲に入っていることと、公開してよい入口であることを確かめます。",
+                evidence: ranges,
+            })
+        }
+        if moved.is_empty() && kinds.is_empty() { continue }
+        if is_entry {
+            if hands_over { can_wait = true }
+            used.append_move(move moved)
+            rebuilt.append_move(move kinds)
+        } else {
+            moved.append_move(move kinds)
+            report.add(.Caution, bicuspid.assess.Said {
+                title: "${id.name} のつなぎ先が変わります",
+                impact: "前のアドレスやポートを使っているものは、つながらなくなります。",
+                action: "使っている側の設定と DNS も、一緒に変わることを確かめます。",
+                evidence: moved,
+            })
+        }
+    }
+    let level: bicuspid.assess.Level = if can_wait { .Stop } else { .Caution }
+    if rebuilt.len() > 0 {
+        report.add(level, bicuspid.assess.Said {
+            title: "接続を受けている入口の、ロードバランサーの種類が変わります",
+            impact: "作り直しになり、いまのアドレスは使えなくなることがあります。Internal にすると、インターネットから届かなくなります。",
+            action: "新しい種類の入口を別に足し、つなぐ側を移してから、前の入口を消します。",
+            evidence: rebuilt,
+            source: KUBERNETES,
+        })
+    }
+    if used.len() > 0 {
+        report.add(level, bicuspid.assess.Said {
+            title: "接続を受けている入口のアドレスやポートが変わります",
+            impact: "いまのアドレスとポートを使っている相手は、つながらなくなります。DNS は前のアドレスを指したままです。",
+            action: "新しいアドレスの入口を別に足し、つなぐ側と DNS を移してから、前の入口を消します。",
+            evidence: used,
+            source: KUBERNETES,
+        })
+    }
+}
+
+/// Whether what is new can be looked at before anybody uses it.
+fn early_connections(c: Context, mut report: bicuspid.assess.Report) {
+    match c.phase {
+        .Prepare { workloads } => report.pass("${bicuspid.phase.list(workloads)} は、入口を切り替えるまで接続を受けない"),
+        .Expand { workloads } => {
+            // A program of its own is not another version of one that runs.
+            let joins = [
+                "${one.door} → ${bicuspid.phase.list(one.to)}" for one in c.after.doors()
+                    if one.to.len() > 1 && one.door.id.kind == "Service" && !bicuspid.are_apart(workloads, one.to)
+            ]
+            if joins.is_empty() { return }
+            report.add(.Caution, bicuspid.assess.Said {
+                title: "新しい Pod が、確かめる前に接続を受けます",
+                impact: "入口が両方を指しているため、Ready になるとすぐに新しい接続が届きます。",
+                action: "先に確かめたいなら、入口の selector を今の側だけに絞ってから追加します。",
+                evidence: joins,
+            })
+        }
+        _ => {}
+    }
+}
+
+fn target_ready(c: Context, mut report: bicuspid.assess.Report) {
+    for target in c.targets() {
+        let name = target.id.name
+        if !c.before.is_running(target.id) {
+            report.add(.Stop, bicuspid.assess.Said {
+                title: "切り替え先の $name がまだ動いていません",
+                impact: "Pod の起動と入口の切り替えが同時に始まり、起動するまで新しい接続の行き先がありません。",
+                action: "先に $name を起動するだけの適用を行い、全台が Ready になるのを待ちます。",
+                evidence: ["変更前の $name: 0 台"],
+            })
+            continue
+        }
+        let .Some(old) = c.before.workload(target.id) else { continue }
+        if !bicuspid.json.is_same(old.template, target.template) {
+            report.add(.Stop, bicuspid.assess.Said {
+                title: "切り替えと同時に $name 自体も変わります",
+                impact: "$name の Pod が入れ替わるので、確かめたものとは違うものに切り替わります。移った接続も、もう一度切れます。",
+                action: "$name の変更を先に単独で適用し、全台が Ready になってから切り替えます。",
+                evidence: template_changes(c, old.id),
+            })
+        }
+        let .Some(live) = c.live() else { continue }
+        let pods = live.pods_of(old.id)
+        let ready = pods.count { pod => pod.ready && !pod.terminating && pod.is_up_to_date(old) }
+        if ready >= old.replicas {
+            report.pass("切り替え先の $name は ${old.replicas} 台とも Ready")
+            continue
+        }
+        let evidence: Vec<str> = ["Ready $ready / ${old.replicas} 台"]
+        for pod in pods {
+            if pod.problem is .Some(problem) { evidence.push("${pod.name}: $problem") }
+        }
+        report.add(.Stop, bicuspid.assess.Said {
+            title: "切り替え先の $name が全台 Ready ではありません",
+            impact: "少ない Pod にすべての接続が集まるか、行き先がなくなります。",
+            action: "全台が Ready になるまで待ち、確認し直します。",
+            evidence,
+        })
+    }
+}
+
+fn pods_in(topology: bicuspid.topology.Topology, ids: Vec<bicuspid.Id>) -> u64 {
+    let sum: u64 = 0
+    for id in ids {
+        if topology.workload(id) is .Some(one) { sum += one.replicas }
+    }
+    sum
+}
+
+fn capacity(c: Context, mut report: bicuspid.assess.Report) {
+    let (from, to) = match c.phase {
+        .Cutover { from, to } | .Switch { from, to } => (from.clone(), to.clone()),
+        _ => return,
+    }
+    let old = pods_in(c.before, from)
+    let new = pods_in(c.after, to)
+    if new >= old {
+        report.pass("切り替え先の台数は減らない（$old → $new 台）")
+        return
+    }
+    report.add(.Caution, bicuspid.assess.Said {
+        title: "切り替え先の Pod が少なくなります",
+        impact: "1 台あたりの接続が増えます。",
+        action: "この台数で足りることを、CPU やメモリの実績で確かめます。",
+        evidence: ["${bicuspid.phase.list(from)} $old 台 → ${bicuspid.phase.list(to)} $new 台"],
+    })
+}

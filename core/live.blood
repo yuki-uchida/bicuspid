@@ -166,6 +166,10 @@ pub fn quantity(text: str) -> Option<f64> {
     .Some(number * factor)
 }
 
+impl std.Show for Resources {
+    fn show(x: Self, mut s: str) { s.push("CPU ${x.cpu_millis}m・メモリ ${x.memory / 1048576 + if x.memory % 1048576 > 0 { 1 } else { 0 }} MiB") }
+}
+
 pub fn Resources.holds(r: Resources, other: Resources) -> bool {
     r.cpu_millis >= other.cpu_millis && r.memory >= other.memory
 }
@@ -195,6 +199,15 @@ pub fn Pod.is_stuck(pod: Pod) -> bool { !pod.ready && pod.restarts == 0 && pod.p
 /// Whether it runs what its workload asks for now.
 pub fn Pod.is_up_to_date(pod: Pod, workload: bicuspid.topology.Workload) -> bool {
     pod.is_current ?? (pod.image == workload.image)
+}
+
+/// The Pods of a workload that exist now, finished ones left out.
+pub fn Live.pods_of(live: Live, id: bicuspid.Id) -> Vec<view Pod> from { live } {
+    let found: Vec<view Pod> = []
+    for i in 0..live.pods.len() {
+        if live.pods.get_view(i) is .Some(pod) && pod.is_of(id) { found.push(pod) }
+    }
+    found
 }
 
 fn Live.counts(live: Live) -> Option<view bicuspid.Named<Count>> {
