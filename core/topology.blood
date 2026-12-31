@@ -846,7 +846,7 @@ fn calls(manifests: bicuspid.Manifests, workloads: Vec<Workload>) -> Vec<Call> {
             if manifests.get("ConfigMap", used.name) is .Some(config) { names(config.get_view("data"), mut found) }
         }
         for name in found {
-            if manifests.get("Service", name) is .Some(_) { calls.push(Call { from: workload.id.clone(), service: name.clone() }) }
+            if name != "" && manifests.get("Service", name) is .Some(_) { calls.push(Call { from: workload.id.clone(), service: name.clone() }) }
         }
     }
     bicuspid.distinct(move calls)

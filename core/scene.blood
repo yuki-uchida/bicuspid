@@ -79,7 +79,7 @@ pub fn State.label(s: State) -> str {
 pub fn State.is_coming(s: State) -> bool { s is .Starting | .Missing || s is .Planned(.Starts) }
 
 /// Will not be there any more.
-pub fn State.is_leaving(s: State) -> bool { s is .Draining || s is .Planned(.Stops | .MayStop) }
+pub fn State.is_leaving(s: State) -> bool { s is .Draining || s is .Planned(.Stops) }
 
 /// Where connections come in.
 pub struct Entry {
@@ -205,14 +205,19 @@ fn state(pod: bicuspid.live.Pod) -> State {
     if pod.terminating { .Draining } else if pod.ready { .Ready } else if pod.problem is .Some(_) { .Problem } else { .Starting }
 }
 
-/// `x2x9q` of `web-7d9f8b6c5d-x2x9q`, `0` of `db-0`, and `1` of `web の Pod 1`.
+/// `x2x9q` of `web-7d9f8b6c5d-x2x9q`, `0` of `db-0`, and `新 1` of one to come.
 pub fn short(name: str, group: str) -> str {
     let rest = name.strip_prefix(group) ?? name.clone()
-    if (try rest.rsplit_once(" Pod ")) is .Ok(parts) { return parts.after.clone() }
+    if (try rest.rsplit_once(" Pod ")) is .Ok(parts) {
+        if parts.before.contains("新しい") { return "新 ${parts.after}" }
+        if parts.before.contains("残る") { return "残 ${parts.after}" }
+        return parts.after.clone()
+    }
     if (try rest.rsplit_once("-")) is .Ok(parts) { return parts.after.clone() }
     rest
 }
 
+/// One that nobody has seen.
 fn unseen(name: str, group: str, state: State, tag: str) -> Replica {
     Replica { name: name.clone(), short: short(name, group), state, tag: tag.clone() }
 }
@@ -254,7 +259,8 @@ fn Group.told(g: Group) -> str {
 }
 
 /// The counts cover this workload, or could not be read and might.
-fn is_measured(live: bicuspid.live.Live, id: bicuspid.Id, role: Role) -> bool {
+fn is_measured(live: Option<view bicuspid.live.Live>, id: bicuspid.Id, role: Role) -> bool {
+    let .Some(live) = live else { return false }
     let .Some(load) = live.load else { return false }
     match load.counts {
         .Known(_) => live.is_measured(id),
@@ -262,11 +268,10 @@ fn is_measured(live: bicuspid.live.Live, id: bicuspid.Id, role: Role) -> bool {
     }
 }
 
-fn role(topology: bicuspid.topology.Topology, workload: bicuspid.topology.Workload, pods: Vec<Replica>) -> Role {
+fn role(topology: bicuspid.topology.Topology, workload: bicuspid.topology.Workload) -> Role {
     if workload.replicas == 0 { return .Stopped }
     if topology.serves(workload.id) { return .Serving }
-    if !topology.is_standby(workload.id) { return .Internal }
-    if pods.find_index({ pod => pod.state is .Ready }) is .Some(_) { .Standby } else { .Down }
+    if topology.is_standby(workload.id) { .Standby } else { .Internal }
 }
 
 /// When a Pod was made, as far as that says where it stands.
@@ -306,9 +311,10 @@ fn group(live: bicuspid.live.Live, topology: bicuspid.topology.Topology, workloa
         })
     }
     sort(mut pods, live, workload.is_stateful())
-    let role = role(topology, workload, pods)
+    let role = role(topology, workload)
+    if role is .Standby && !pods.any({ pod => pod.state is .Ready }) { role = .Down }
     Group {
-        is_measured: is_measured(live, id, role),
+        is_measured: is_measured(.Some(live), id, role),
         load: live.total_load(id),
         id: move id,
         role,
@@ -333,18 +339,18 @@ fn front(groups: Vec<Group>) -> Vec<bicuspid.Id> {
     bicuspid.distinct(move found)
 }
 
+/// What a Service is for those in the release that call it.
+fn called(name: str, topology: bicuspid.topology.Topology) -> Vec<Key> {
+    let .Some(service) = topology.service(name) else { return [] }
+    if service.pod is .Some(pod) { [.Pod(pod.clone())] } else { [Key.Group(id.clone()) for id in service.targets] }
+}
+
 fn links(topology: bicuspid.topology.Topology) -> Vec<Link> {
     let links: Vec<Link> = []
     for call in topology.calls {
-        let .Some(service) = topology.service(call.service) else { continue }
         let from = Key.Group(call.from.clone())
-        // A Service of one Pod stands for that Pod.
-        if service.pod is .Some(pod) {
-            links.push(Link { from: move from, to: .Pod(pod.clone()) })
-            continue
-        }
-        for id in service.targets {
-            if id != call.from { links.push(Link { from: from.clone(), to: .Group(id.clone()) }) }
+        for to in called(call.service, topology) {
+            if to != from { links.push(Link { from: from.clone(), to: to.clone() }) }
         }
     }
     bicuspid.distinct(move links)
@@ -377,27 +383,40 @@ fn places(live: bicuspid.live.Live, topology: bicuspid.topology.Topology) -> bic
     .Known(move places)
 }
 
+/// What connections reach comes first.
+fn outer_first(groups: Vec<Group>) -> Vec<Group> {
+    let sorted = [one.clone() for one in groups if !(one.role is .Internal)]
+    for one in groups {
+        if one.role is .Internal { sorted.push(one.clone()) }
+    }
+    sorted
+}
+
+pub fn groups(live: bicuspid.live.Live, topology: bicuspid.topology.Topology) -> Vec<Group> {
+    outer_first([group(live, topology, one) for one in topology.workloads])
+}
+
+/// The addresses are not known in a picture of what is planned.
+fn entries(topology: bicuspid.topology.Topology, live: Option<view bicuspid.live.Live>) -> Vec<Entry> {
+    [Entry {
+        id: one.id.clone(),
+        is_outside: one.is_outside,
+        ports: one.ports.clone(),
+        hosts: one.hosts.clone(),
+        addresses: match live { .Some(live) => live.addresses(one.id), .None => [] },
+        targets: topology.behind(one),
+    } for one in topology.entries]
+}
+
+fn measure(live: bicuspid.live.Live) -> Option<str> { match live.load { .Some(load) => .Some(load.name.clone()), .None => .None } }
+
 pub fn Scene.now(live: bicuspid.live.Live) -> Scene {
     let topology = bicuspid.topology.Topology.now(live)
-    let all = [group(live, topology, one) for one in topology.workloads]
-    // What connections reach comes first.
-    let groups: Vec<Group> = []
-    for is_inner in [false, true] {
-        for one in all {
-            if (one.role is .Internal) == is_inner { groups.push(one.clone()) }
-        }
-    }
+    let groups = groups(live, topology)
     Scene {
-        measure: match live.load { .Some(load) => .Some(load.name.clone()), .None => .None },
+        measure: measure(live),
         is_rate: live.load is .Some(load) && load.is_rate,
-        entries: [Entry {
-            id: one.id.clone(),
-            is_outside: one.is_outside,
-            ports: one.ports.clone(),
-            hosts: one.hosts.clone(),
-            addresses: live.addresses(one.id),
-            targets: topology.behind(one),
-        } for one in topology.entries],
+        entries: entries(topology, .Some(live)),
         front: front(groups),
         groups: move groups,
         links: links(topology),
@@ -442,7 +461,7 @@ pub fn Scene.summary(s: Scene) -> str {
     let broken = [group.told() for group in s.groups if group.role is .Internal && group.ready() < group.wanted()]
     if broken.len() > 0 && s.told(.Serving) != "" { text.push("内側の ${std.text.join(broken, "・")}がそろっていません。") }
     let leaving: u64 = 0
-    for group in s.groups { leaving += group.pods.len() - group.wanted() }
+    for group in s.groups { leaving += group.pods.count({ pod => pod.state is .Draining }) }
     if leaving > 0 { text.push("$leaving 台が停止処理中です。") }
     if s.measure is .Some(measure) {
         match s.total_load() {
@@ -467,17 +486,173 @@ fn Scene.serves(s: Scene) -> str {
     if is_up { "${from}は ${serving}が受けています。" } else { "${from}は ${serving}に向かいますが、受けられる Pod がありません。" }
 }
 
-/// The cluster as it is, with what a change touches in front.
+/// Now, while a change is applied: what it touches is in front, and what it
+/// leads to has the settings that the cluster does not list.
 pub fn Scene.watched(live: bicuspid.live.Live, after: bicuspid.topology.Topology, touched: Vec<bicuspid.Id>) -> Scene {
-    // PORT
-    let _ = after.workloads.len() + touched.len()
-    Scene.now(live)
+    let scene = Scene.now(live)
+    let front = scene.front.clone()
+    for id in touched {
+        if scene.group(id) is .Some(_) { front.push(id.clone()) }
+    }
+    scene.front = bicuspid.distinct(move front)
+    let all = scene.links.clone()
+    all.append_move(links(after))
+    scene.links = bicuspid.distinct(move all)
+    scene
 }
 
-/// Before and after of a change in one picture.
+/// Now and afterwards in one picture: what goes is still in it, and what comes
+/// already is.
 pub fn Scene.planned(review: bicuspid.collect.Snapshot) -> Scene {
-    // PORT
-    match review.live { .Known(live) => Scene.now(live), .Unavailable(_) => Scene { measure: .None, is_rate: false, entries: [], groups: [], front: [], links: [], nodes: .Known([]) } }
+    let live = review.live.known()
+    planned(review, bicuspid.topology.Topology.of(review.before, live), bicuspid.topology.Topology.of(review.after, live))
+}
+
+fn planned(review: bicuspid.collect.Snapshot, before: bicuspid.topology.Topology, after: bicuspid.topology.Topology) -> Scene {
+    let live = review.live.known()
+    let fates = bicuspid.assess.fates(before, after, live)
+    let ids = [one.id.clone() for one in before.workloads]
+    for one in after.workloads { ids.push(one.id.clone()) }
+    let all: Vec<Group> = []
+    for id in bicuspid.distinct(move ids) {
+        let old = before.workload(id)
+        let new = after.workload(id)
+        let .Some(workload) = (if new is .Some(_) { new } else { old }) else { continue }
+        let role = match new { .Some(new) => role(after, new), .None => Role.Stopped }
+        all.push(Group {
+            id: id.clone(),
+            role,
+            tag: workload.version(),
+            pods: [planned_pod(fate, old, workload, live) for fate in fates if fate.workload == id],
+            is_measured: is_measured(live, id, role),
+            load: match live { .Some(live) => live.total_load(id), .None => .None },
+        })
+    }
+    let groups = outer_first(all)
+    let ways_in = entries(after, .None)
+    // An entry that goes is in the picture until it is gone.
+    for old in entries(before, .None) {
+        if after.entry(old.id) is .None { ways_in.push(old.clone()) }
+    }
+    ways_in.sort_by { a, b => a.id.cmp(b.id) }
+    let front = front(groups)
+    for group in groups {
+        if group.pods.any({ pod => pod.state is .Planned(fate) && fate != bicuspid.assess.Fate.Keeps }) { front.push(group.id.clone()) }
+    }
+    let ways = links(before)
+    ways.append_move(links(after))
+    let turns: Vec<Turn> = []
+    for entry in before.entries {
+        let left: Vec<bicuspid.Id> = match after.entry(entry.id) { .Some(now) => after.behind(now), .None => [] }
+        for id in before.behind(entry) {
+            if !left.contains(id) { turns.push(Turn { entry: entry.id.clone(), group: id.clone() }) }
+        }
+    }
+    let scene = Scene {
+        measure: match live { .Some(live) => measure(live), .None => .None },
+        is_rate: live is .Some(live) && live.load is .Some(load) && load.is_rate,
+        entries: move ways_in,
+        front: bicuspid.distinct(move front),
+        groups: move groups,
+        links: bicuspid.distinct(move ways),
+        nodes: match review.live {
+            .Known(live) => places(live, bicuspid.topology.Topology.now(live)),
+            .Unavailable(reason) => .Unavailable(reason.clone()),
+        },
+        turns: bicuspid.distinct(move turns),
+    }
+    scene.note_marks(review, before, after)
+    scene
+}
+
+/// `workload` is what it belongs to afterwards, or did before when it goes.
+fn planned_pod(fate: bicuspid.assess.PodFate, old: Option<view bicuspid.topology.Workload>, workload: bicuspid.topology.Workload, live: Option<view bicuspid.live.Live>) -> Replica {
+    // Nobody saw it, but it is there before the change.
+    let is_there = fate.fate != bicuspid.assess.Fate.Starts
+    let tag = if is_there && old is .Some(old) { old.version() } else { workload.version() }
+    let planned = unseen(fate.pod, fate.workload.name, .Planned(fate.fate), tag)
+    let .Some(live) = live else { return planned }
+    let is_left = fate.fate is .Keeps
+    for pod in live.pods {
+        if !pod.is_of(fate.workload) || pod.name != fate.pod { continue }
+        // What the change leaves alone stays as it is, also when it is broken.
+        let is_broken = is_left && !(state(pod) is .Ready)
+        return Replica {
+            state: if is_broken { state(pod) } else { planned.state },
+            tag: bicuspid.topology.version(pod.image),
+            // Until it stops, a Pod takes up the node it is on.
+            node: pod.node.clone(),
+            load: live.load_of(pod),
+            restarts: pod.restarts,
+            problem: if is_broken { pod.problem.clone() } else { .None },
+            ..planned
+        }
+    }
+    if is_left { planned.state = .Missing }
+    planned
+}
+
+fn Mark.of(change: bicuspid.diff.ObjectChange) -> Mark {
+    if change.effect is .Unexplained | .Rejected { return .Unexplained }
+    if change.action is .Delete { return .Removes }
+    if change.action is .Create { return .Adds }
+    match change.effect {
+        .Stopped | .Closed | .DataDeleted => .Removes,
+        .Restarted => .Replaces,
+        .Redirected => .Redirects,
+        _ => .Changes,
+    }
+}
+
+/// Where an object belongs in the picture.
+fn place(id: bicuspid.Id, objects: bicuspid.Manifests, topology: bicuspid.topology.Topology) -> Vec<Key> {
+    let .Some(value) = objects.get(id.kind, id.name) else { return [] }
+    if topology.workload(id) is .Some(_) { return [.Group(id.clone())] }
+    match id.kind {
+        "Ingress" => [.Entry(id.clone())],
+        "Service" => {
+            let entries = [Key.Entry(entry.id.clone()) for entry in topology.entries if entry.services.contains(id.name)]
+            if entries.is_empty() { called(id.name, topology) } else { entries }
+        }
+        "HorizontalPodAutoscaler" => [Key.Group(one.id.clone()) for one in topology.workloads
+            if bicuspid.json.is(value, "spec/scaleTargetRef/kind", one.id.kind) && bicuspid.json.is(value, "spec/scaleTargetRef/name", one.id.name)],
+        "PodDisruptionBudget" => [Key.Group(one.id.clone()) for one in topology.workloads if is_guarded(value, one.labels)],
+        _ => [Key.Group(one.id.clone()) for one in topology.workloads if one.uses().contains(id)],
+    }
+}
+
+/// Whether a PodDisruptionBudget asks for Pods with these labels.
+fn is_guarded(budget: std.json.Value, labels: bicuspid.Named<str>) -> bool {
+    let .Some(.Object { keys, values }) = bicuspid.json.at(budget, "spec/selector/matchLabels") else { return false }
+    for i in 0..keys.len() {
+        if !(labels.get(keys.get(i)) is .Some(own) && values.get(i).as_str_view() is .Some(wanted) && own == wanted) { return false }
+    }
+    keys.len() > 0
+}
+
+fn Scene.note_marks(mut s: Scene, review: bicuspid.collect.Snapshot, before: bicuspid.topology.Topology, after: bicuspid.topology.Topology) {
+    let marks: Vec<Marked> = []
+    for change in bicuspid.diff.diff(review.before, review.after) {
+        let keys = place(change.id, review.after, after)
+        if keys.is_empty() { keys = place(change.id, review.before, before) }
+        // An address counts as gone, not as a change to what is behind it.
+        keys.retain { key => !(key is .Entry(id)) || s.entries.any({ entry => entry.id == id }) }
+        if keys.is_empty() { s.elsewhere.push("${change.id}") }
+        for key in keys { marks.push(Marked { key: key.clone(), mark: Mark.of(change), object: "${change.id}" }) }
+    }
+    for group in s.groups {
+        for pod in group.pods {
+            let mark = match pod.state {
+                .Planned(.Starts) => Mark.Adds,
+                .Planned(.Stops | .MayStop) => Mark.Removes,
+                .Planned(.Replaced) => Mark.Replaces,
+                _ => continue,
+            }
+            marks.push(Marked { key: .Pod(pod.name.clone()), mark, object: "Pod/${pod.name}" })
+        }
+    }
+    marks.sort_by { a, b => a.key.cmp(b.key) }
+    s.marks = move marks
 }
 
 pub fn Scene.mark(s: Scene, key: Key) -> Option<Mark> {
@@ -490,22 +665,46 @@ pub fn Scene.mark(s: Scene, key: Key) -> Option<Mark> {
 
 /// The things a finding names, in its title and evidence first.
 pub fn Scene.about(s: Scene, finding: bicuspid.assess.Finding) -> Vec<Key> {
-    // PORT
-    let _ = s.groups.len() + finding.title.len()
-    []
+    let keys = s.named_in("${finding.title}\n${std.text.join(finding.evidence, "\n")}")
+    if keys.is_empty() { s.named_in(finding.impact) } else { keys }
+}
+
+/// What names are made of. The rest stands between them.
+fn is_in_name(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' }
+
+fn words(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let end = text.find_byte_from(start) { c => !is_in_name(c) } ?? text.len()
+        if end > start { found.push(text[start..end].clone()) }
+        start = end + 1
+    }
+    found
+}
+
+/// `web.shop.svc.cluster.local` names `web` as well.
+fn names(words: Vec<str>, name: str) -> bool {
+    words.any({ word => word.starts_with(name) && (word.len() == name.len() || word[name.len()..].starts_with(".")) })
 }
 
 /// The things a text names.
 pub fn Scene.named_in(s: Scene, text: str) -> Vec<Key> {
-    // PORT
-    let _ = s.groups.len() + text.len()
-    []
-}
-
-/// The change as a story: now, what it touches, right after it is applied, and
-/// once it has settled. The last two are what Bicuspid expects, not what it saw.
-pub fn story(review: bicuspid.collect.Snapshot) -> Vec<Beat> {
-    // PORT
-    let _ = review.schema
-    []
+    let words = words(text)
+    let keys: Vec<Key> = []
+    for group in s.groups {
+        for pod in group.pods {
+            // One without a name yet is called by what is said of it.
+            if names(words, pod.name) || pod.name.contains(" ") && text.contains(pod.name) { keys.push(.Pod(pod.name.clone())) }
+        }
+    }
+    for entry in s.entries {
+        let is_named = text.contains("${entry.id}")
+            || entry.hosts.any({ host => words.contains(bicuspid.topology.host_of(host)) })
+            || names(words, entry.id.name) && !s.groups.any({ group => group.id.name == entry.id.name })
+        if is_named { keys.push(.Entry(entry.id.clone())) }
+    }
+    if keys.is_empty() { keys = [Key.Group(group.id.clone()) for group in s.groups if names(words, group.id.name)] }
+    if keys.is_empty() && text.contains("入口") { keys = [Key.Entry(entry.id.clone()) for entry in s.entries] }
+    keys
 }
