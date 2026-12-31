@@ -258,14 +258,6 @@ fn step_mark(mut v: ui.View<Msg>, key: str, state: bicuspid.watch.StepState) {
     }
 }
 
-/// `12:34:56`, on the clock of this machine.
-fn clock(at: bicuspid.Time) -> str needs { std.sys.Clock } { std.time.format_civil(local(at), "%H:%M:%S") }
-
-/// With the date unless it is the day of `today`.
-fn stamp(at: bicuspid.Time, today: bicuspid.Time) -> str needs { std.sys.Clock } {
-    if std.time.format_civil(local(at), "%Y-%m-%d") == std.time.format_civil(local(today), "%Y-%m-%d") { clock(at) } else { std.time.format_civil(local(at), "%m/%d %H:%M") }
-}
-
 /// A path as people write it, with `~` for the home folder.
 fn show_path(path: str, home: str) -> str {
     if home != "" && (try path.strip_prefix(home)) is .Ok(rest) && rest.starts_with("/") { "~$rest" } else { path.clone() }

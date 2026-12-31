@@ -10,7 +10,7 @@ fn App.live_sheet(a: App, space: Space) -> Sheet {
     Sheet { has_top: true, has_body: a.settings.look is .List, more: "推移とできごと", has_foot: true }
 }
 
-fn App.live_body(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.live_body(a: App, space: Space, mut v: ui.View<Msg>) {
     let .Some(watch) = space.watch else { return a.waiting(space, mut v) }
     let scene = watch.scene()
     release_list(scene, space.tints, most_load(scene), a.inner(), mut v)
@@ -24,7 +24,7 @@ fn events_of(space: Space) -> Vec<bicuspid.watch.Event> {
     events
 }
 
-fn App.live_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.live_top(a: App, space: Space, mut v: ui.View<Msg>) {
     a.lost(space, mut v)
     let .Some(watch) = space.watch else { return }
     if space.playback is .Some(playback) { ends(playback, mut v) }
@@ -39,20 +39,19 @@ fn App.live_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock
         }
     }
     let steps = watch.steps()
-    if watch.finished_at is .Some(at) { finished(space, at, watch, steps, mut v) }
+    if watch.finished_at is .Some(at) { finished(space, at, watch, steps, a.hours, mut v) }
     if steps.len() > 0 { pipeline(steps, a.inner(), mut v) }
 }
 
-fn App.live_more(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.live_more(a: App, space: Space, mut v: ui.View<Msg>) {
     let .Some(watch) = space.watch else { return }
     let progress = space.current_progress()
     // Until the operator starts the command, there is nothing to show yet.
     let has_log = space.environment is .Some(environment) && environment.terraform is .Some(terraform) && terraform.log is .Some(_)
     let is_awaited = space.follow is .Some(_) && has_log && space.watched is .Some(watched) && watched.tool is .Terraform
     if is_awaited || progress is .Some(_) {
-        let now = bicuspid.Time.now()
         card(mut v, "terraform", { mut v =>
-            terraform(progress, now, mut v)
+            terraform(progress, a.hours, mut v)
             if space.reviewed is .Ready(reviewed) && reviewed.sites.len() > 0 {
                 a.estate(reviewed.sites, Sight { is_plan: true, progress }, a.inner() - 32.0, mut v)
             }
@@ -62,32 +61,32 @@ fn App.live_more(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Cloc
     let has_load = watch.last.load is .Some(_)
     let room = if has_load { a.inner() - 416.0 } else { a.inner() }
     v.row("beside", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
-        if has_load { v.col("load", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v => load_card(watch, space.tints, room, mut v) } }
-        v.col("events", ui.Box { w: .Fixed { pt: if has_load { 400.0 } else { room } }, h: .Hug }) { mut v => timeline(events, watch.last.taken_at, mut v) }
+        if has_load { v.col("load", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v => load_card(watch, a.hours, space.tints, room, mut v) } }
+        v.col("events", ui.Box { w: .Fixed { pt: if has_load { 400.0 } else { room } }, h: .Hug }) { mut v => timeline(events, a.hours, watch.last.taken_at, mut v) }
     }
     if space.watched is .Some(watched) && watched.way_back is .Some(way_back) { muted(mut v, "way-back", "戻すとき: $way_back") }
 }
 
-fn App.live_foot(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.live_foot(a: App, space: Space, mut v: ui.View<Msg>) {
     let .Some(watch) = space.watch else { return }
     let told = if a.inner() < 900.0 { 260.0 } else { LATEST }
     let room = a.inner() - told - 20.0
     v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
         v.col("trend", ui.Box { w: .Fixed { pt: room }, h: .Hug, gap: 4.0 }) { mut v =>
             if space.playback is .Some(playback) {
-                player(playback, watch, space.tints, room, mut v)
+                player(playback, watch, a.hours, space.tints, room, mut v)
             } else {
                 v.stack("line", ui.Box.fixed(room, 56.0)) { mut v => trend(watch, .None, space.tints, room, 56.0).show(mut v, room, 56.0) }
             }
         }
-        latest(events_of(space), watch.last.taken_at, told, mut v)
+        latest(events_of(space), a.hours, watch.last.taken_at, told, mut v)
     }
 }
 
-fn player(playback: Playback, watch: bicuspid.watch.Watch, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn player(playback: Playback, watch: bicuspid.watch.Watch, hours: Hours, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) {
     let (at, all) = (playback.at, playback.length())
     let label = if playback.is_playing { "一時停止" } else if at + 1 >= all { "もう一度見る" } else { "再生" }
-    let state = if at < all { "${clock(playback.recording.states[at].taken_at)} の状態" } else { "" }
+    let state = if at < all { "${hours.clock(playback.recording.states[at].taken_at)} の状態" } else { "" }
     let controls: f32 = 350.0
     v.row("player", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
         v.row("controls", ui.Box { w: .Fixed { pt: controls }, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
@@ -210,12 +209,12 @@ fn marks(playback: Playback, events: Vec<bicuspid.watch.Event>, wide: f32) -> bi
 }
 
 /// The last things that happened, always in sight.
-fn latest(events: Vec<bicuspid.watch.Event>, today: bicuspid.Time, wide: f32, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn latest(events: Vec<bicuspid.watch.Event>, hours: Hours, today: bicuspid.Time, wide: f32, mut v: ui.View<Msg>) {
     v.col("latest", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 2.0 }) { mut v =>
         if events.is_empty() { muted(mut v, "none", "まだ何も変わっていません", 12.0) }
         for back in 1..=std.num.min(events.len(), 3) {
             let event: view bicuspid.watch.Event = events[events.len() - back]
-            let at = stamp(event.at, today)
+            let at = hours.stamp(event.at, today)
             v.row_ix(back, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 dot(mut v, "kind", bicuspid.app.picture.event_color(event.kind), 6.0)
                 cut(mut v, "text", wide - 12.0, bicuspid.app.pen.Word { text: "$at  ${event.text}", size: 12.0, cut: .End })
@@ -321,10 +320,10 @@ fn unfinished_alert(mut v: ui.View<Msg>) {
 }
 
 /// The change is over; whether it went well is said in the same breath.
-fn finished(space: Space, at: bicuspid.Time, watch: bicuspid.watch.Watch, steps: Vec<bicuspid.watch.Step>, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn finished(space: Space, at: bicuspid.Time, watch: bicuspid.watch.Watch, steps: Vec<bicuspid.watch.Step>, hours: Hours, mut v: ui.View<Msg>) {
     let is_still = watch.is_finished()
     let is_fine = is_still && !steps.any({ step => !(step.state is .Done) })
-    let when = match watch.finished_since { .Some(since) => "${clock(since)}〜${clock(at)} の間", .None => "${clock(at)} " }
+    let when = match watch.finished_since { .Some(since) => "${hours.clock(since)}〜${hours.clock(at)} の間", .None => "${hours.clock(at)} " }
     let (sign, color, title): (bicuspid.app.icons.Icon, u32, str) = if is_fine {
         (.CircleCheck, bicuspid.app.ink.GOOD, "確認した変更が、${when}に、確認したとおりに終わりました")
     } else if is_still {
@@ -332,7 +331,7 @@ fn finished(space: Space, at: bicuspid.Time, watch: bicuspid.watch.Watch, steps:
     } else {
         (.CircleX, bicuspid.app.ink.BAD, "変更は ${when}に終わりましたが、その後で Pod の状態が変わりました。下の進み具合と「できごと」を確かめてください")
     }
-    let disturbed: Option<str> = if is_still && watch.disturbed_at is .Some(at) { .Some(clock(at)) } else { .None }
+    let disturbed: Option<str> = if is_still && watch.disturbed_at is .Some(at) { .Some(hours.clock(at)) } else { .None }
     let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.on_paper(color, 0.13))), radius: 8.0, pad: ui.Insets.xy(12.0, 7.0) })
     v.row("finished", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style }) { mut v =>
         icon(mut v, "icon", sign, 16.0, color)
@@ -344,7 +343,7 @@ fn finished(space: Space, at: bicuspid.Time, watch: bicuspid.watch.Watch, steps:
     }
 }
 
-fn terraform(progress: Option<view bicuspid.progress.Progress>, now: bicuspid.Time, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn terraform(progress: Option<view bicuspid.progress.Progress>, hours: Hours, mut v: ui.View<Msg>) {
     let .Some(progress) = progress else { return heading(mut v, "title", "Terraform はまだ始まっていません") }
     heading(mut v, "title", match progress.outcome {
         .Waiting => "Terraform の適用を待っています",
@@ -353,8 +352,8 @@ fn terraform(progress: Option<view bicuspid.progress.Progress>, now: bicuspid.Ti
         .Failed => "Terraform の適用は途中で失敗しました。終わったものは元に戻りません",
     })
     // The log stays after the apply, so this may be about last week.
-    if progress.last_at is .Some(at) { muted(mut v, "last", "最後の記録は ${stamp(at, now)}") }
-    if progress.is_silent(now) { alert(mut v, "silent", bicuspid.app.ink.WARN, "", "ログが途切れています。適用が止まったのか続いているのかは分かりません。実行した端末を確かめてください。") }
+    if progress.last_at is .Some(at) { muted(mut v, "last", "最後の記録は ${hours.stamp(at, hours.now)}") }
+    if progress.is_silent(hours.now) { alert(mut v, "silent", bicuspid.app.ink.WARN, "", "ログが途切れています。適用が止まったのか続いているのかは分かりません。実行した端末を確かめてください。") }
     for i in 0..progress.steps.len() {
         let step: view bicuspid.watch.Step = progress.steps[i].step
         v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
@@ -369,7 +368,7 @@ const AXIS: f32 = 44.0
 const CHART: f32 = 170.0
 
 /// How what is counted moves.
-fn load_card(watch: bicuspid.watch.Watch, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn load_card(watch: bicuspid.watch.Watch, hours: Hours, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) {
     let .Some(load) = watch.last.load else { return }
     let names = names_of(watch.samples)
     // Seconds are all one can tell apart, and a chart has a few of them named.
@@ -377,18 +376,18 @@ fn load_card(watch: bicuspid.watch.Watch, tints: bicuspid.app.ink.Tints, wide: f
     let samples: view Vec<bicuspid.watch.Sample> = watch.samples
     if samples.len() > 0 {
         let (first, last) = (samples[0].at, samples[samples.len() - 1].at)
-        for i in 0..4i64 { ticks.push(clock(bicuspid.Time { ns: first.ns + (last.ns - first.ns) / 3 * i })) }
+        for i in 0..4i64 { ticks.push(hours.clock(bicuspid.Time { ns: first.ns + (last.ns - first.ns) / 3 * i })) }
     }
     let note = ""
     if watch.gaps.len() > 0 {
         let gap = watch.gaps[watch.gaps.len() - 1]
         let more = if watch.gaps.len() > 1 { "（ほかに ${watch.gaps.len() - 1} 回）" } else { "" }
-        note = "${clock(gap.0)}〜${clock(gap.1)} は読めていません$more。"
+        note = "${hours.clock(gap.0)}〜${hours.clock(gap.1)} は読めていません$more。"
     }
     if !load.is_rate { note = "${note}つなぎ直している間は、合計が一時的に多く見えることがあります。" }
     let inner = wide - 34.0
     let slices: u64 = 60
-    let hour = [clock_at(watch, (i.to_f32() + 0.5) / slices.to_f32()) for i in 0..slices]
+    let hour = [clock_at(watch, hours, (i.to_f32() + 0.5) / slices.to_f32()) for i in 0..slices]
     card(mut v, "load", { mut v =>
         heading(mut v, "title", "${load.name}の動き")
         if names.is_empty() {
@@ -410,7 +409,7 @@ fn load_card(watch: bicuspid.watch.Watch, tints: bicuspid.app.ink.Tints, wide: f
             v.describe_image("ワークロードごとの${load.name}")
             let base = v.scope_id()
             let hovered: Option<u64> = .None
-            for i in 0..slices { if v.is_hovered(base.child("slices").index(i)) { hovered = .Some(i) } }
+            for i in 0..slices { if v.is_hovered(base.child("slices").child("slice-$i")) { hovered = .Some(i) } }
             chart(watch, names, tints, ticks, inner).show(mut v, inner, CHART + 20.0)
             let slice = (inner - AXIS) / slices.to_f32()
             v.row("slices", ui.Box { w: .Hug, h: .Fixed { pt: CHART }, pad: ui.Insets { left: AXIS, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -429,10 +428,10 @@ fn load_card(watch: bicuspid.watch.Watch, tints: bicuspid.app.ink.Tints, wide: f
     })
 }
 
-fn clock_at(watch: bicuspid.watch.Watch, share: f32) -> str needs { std.sys.Clock } {
+fn clock_at(watch: bicuspid.watch.Watch, hours: Hours, share: f32) -> str {
     if watch.samples.is_empty() { return "" }
     let (first, last) = (watch.samples[0].at, watch.samples[watch.samples.len() - 1].at)
-    clock(bicuspid.Time { ns: first.ns + ((last.ns - first.ns).to_f64() * share.to_f64()).to_i64() })
+    hours.clock(bicuspid.Time { ns: first.ns + ((last.ns - first.ns).to_f64() * share.to_f64()).to_i64() })
 }
 
 /// What was counted at one moment. A moment in which nobody looked is unknown.
@@ -492,9 +491,9 @@ fn chart(watch: bicuspid.watch.Watch, names: Vec<str>, tints: bicuspid.app.ink.T
     move p
 }
 
-fn timeline(events: Vec<bicuspid.watch.Event>, today: bicuspid.Time, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn timeline(events: Vec<bicuspid.watch.Event>, hours: Hours, today: bicuspid.Time, mut v: ui.View<Msg>) {
     let shown = std.num.min(events.len(), EVENTS)
-    let when = [stamp(events[events.len() - 1 - i].at, today) for i in 0..shown]
+    let when = [hours.stamp(events[events.len() - 1 - i].at, today) for i in 0..shown]
     card(mut v, "timeline", { mut v =>
         heading(mut v, "title", "できごと")
         if events.is_empty() { muted(mut v, "none", "まだ何も変わっていません") }

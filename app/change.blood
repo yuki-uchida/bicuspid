@@ -105,7 +105,7 @@ fn App.draft(a: App, space: Space, mut v: ui.View<Msg>) {
 /// What a path is for.
 fn named(mut v: ui.View<Msg>, text: str) { v.text_box("name", text, .Fixed { pt: 64.0 }, .Hug, v.style(plain(13.0, bicuspid.app.ink.FAINT))) }
 
-fn App.change_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.change_top(a: App, space: Space, mut v: ui.View<Msg>) {
     let .Ready(reviewed) = space.reviewed else { return }
     let review: view bicuspid.review.Review = reviewed.review
     if reviewed.stale is .Some(stale) { alert(mut v, "stale", bicuspid.app.ink.BAD, stale, "下の内容は、いま適用されるものと合いません。確認し直してください。") }
@@ -126,7 +126,7 @@ fn App.change_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clo
                     if review.count(level) > 0 { chip(mut v, level.label(), "${level.label()} ${review.count(level)} 件", bicuspid.app.picture.level_color(level)) }
                 }
             }
-            say(mut v, "at", "${clock(review.taken_at)} に確認", 11.5, bicuspid.app.ink.FAINT)
+            say(mut v, "at", "${a.hours.clock(review.taken_at)} に確認", 11.5, bicuspid.app.ink.FAINT)
         }
         if space.environment is .Some(_) { a.ask_review(space, mut v) }
     }
@@ -178,7 +178,7 @@ fn App.changing(a: App, reviewed: Reviewed, mut v: ui.View<Msg>) {
     })
 }
 
-fn App.change_more(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.change_more(a: App, space: Space, mut v: ui.View<Msg>) {
     let .Ready(reviewed) = space.reviewed else { return }
     let review: view bicuspid.review.Review = reviewed.review
     if reviewed.beats.len() > 0 { a.changing(reviewed, mut v) }
@@ -287,7 +287,7 @@ fn App.changes(a: App, review: bicuspid.review.Review, mut v: ui.View<Msg>) {
 }
 
 /// The command stays out of sight until a person has accepted every point.
-fn App.gate(a: App, space: Space, reviewed: Reviewed, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.gate(a: App, space: Space, reviewed: Reviewed, mut v: ui.View<Msg>) {
     if space.playback is .Some(_) {
         card(mut v, "gate", { mut v => muted(mut v, "saved", "保存した確認を見ています。適用するコマンドは、環境を選んで確認し直すと出せます。") })
         return
@@ -300,7 +300,7 @@ fn App.gate(a: App, space: Space, reviewed: Reviewed, mut v: ui.View<Msg>) needs
         })
         return
     }
-    let at = clock(record.reviewed_at)
+    let at = a.hours.clock(record.reviewed_at)
     card(mut v, "gate", { mut v =>
         heading(mut v, "title", "このコマンドを、いつもの端末で実行してください")
         let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.RAISED)), radius: 6.0, pad: ui.Insets.all(12.0) })

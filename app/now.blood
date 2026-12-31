@@ -16,7 +16,7 @@ fn App.now_sheet(a: App, space: Space) -> Sheet {
     Sheet { has_top: true, has_body: a.settings.look is .List, more: if a.has_infra(space) { "インフラ" } else { "" } }
 }
 
-fn App.now_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.now_top(a: App, space: Space, mut v: ui.View<Msg>) {
     a.lost(space, mut v)
     let .Some(watch) = space.watch else { return }
     prose(mut v, "summary", watch.scene().summary(), 14.0, bicuspid.app.ink.TEXT, ui.FACE_MEDIUM)
@@ -25,7 +25,7 @@ fn App.now_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock 
     if live.nodes.reason() is .Some(reason) { alert(mut v, "unread-nodes", bicuspid.app.ink.WARN, "ノードを読めていません", reason.to_owned()) }
 }
 
-fn App.now_body(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.now_body(a: App, space: Space, mut v: ui.View<Msg>) {
     let .Some(watch) = space.watch else { return a.waiting(space, mut v) }
     let scene = watch.scene()
     release_list(scene, space.tints, most_load(scene), a.inner(), mut v)
@@ -38,7 +38,7 @@ fn App.now_body(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock
 }
 
 /// Nothing has been read yet.
-fn App.waiting(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.waiting(a: App, space: Space, mut v: ui.View<Msg>) {
     if space.lost is .Some(_) {
         a.lost(space, mut v)
     } else if space.playback is .Some(_) {
@@ -56,11 +56,11 @@ fn busy(mut v: ui.View<Msg>, key: str, text: str) {
 }
 
 /// Why the cluster cannot be read, and what to do about it.
-fn App.lost(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
-    let seen: Option<str> = match space.live() { .Some(live) => .Some(clock(live.taken_at)), .None => .None }
+fn App.lost(a: App, space: Space, mut v: ui.View<Msg>) {
+    let seen: Option<str> = match space.live() { .Some(live) => .Some(a.hours.clock(live.taken_at)), .None => .None }
     let .Some(reason) = space.lost else {
         let .Some(since) = space.reading else { return }
-        let waited = (std.sys.Clock.now() - since) / 1000000000
+        let waited = std.u64.saturating_sub(a.woke, since) / 1000000000
         if waited >= SLOW { alert(mut v, "slow", bicuspid.app.ink.WARN, "クラスタの応答を待っています（$waited 秒）", if seen is .Some(seen) { "下は $seen の状態です。" } else { "" }) }
         return
     }

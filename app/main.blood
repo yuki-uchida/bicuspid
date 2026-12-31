@@ -131,13 +131,29 @@ fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs {
     }
 }
 
-/// How high something of the last picture was.
-fn laid_out(mut window: ui.app.Runner<ui.app.Main, Msg>, id: ui.Id) -> Option<f32> {
-    let .Some(at) = window.find_slot(ui.app.MAIN) else { return .None }
-    let .Some(slot) = window.take_slot(at) else { return .None }
-    let rect = slot.session.scene.rect_of(id)
+/// Gives the picture the room that the page left for it, and moves the page on
+/// its way down. Whether anything changed.
+fn settle(mut window: ui.app.Runner<ui.app.Main, Msg>, mut app: App) -> bool {
+    let .Some(at) = window.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = window.take_slot(at) else { return false }
+    let is_new = app.settle(mut slot.session.scene)
     window.restore_slot(at, move slot)
-    if rect is .Some(rect) { .Some(rect.h) } else { .None }
+    is_new
+}
+
+fn App.settle(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(sheet) = scene.rect_of(a.sheet_id()) else { return false }
+    let is_new = a.fit(sheet.h)
+    if a.glide <= 0.0 { return is_new }
+    // `ui` scrolls only for a hand. It is held at the edge, where nothing is
+    // that would light up.
+    let hand = ui.Input.Pan { x: sheet.x + 2.0, y: sheet.y + sheet.h / 2.0, dy: a.roll() }
+    push(mut scene, mut a, hand)
+    true
+}
+
+fn push(mut scene: ui.Scene<Msg>, mut a: App, hand: ui.Input) {
+    scene.input_with(mut a, hand, { a, mut v => a.draw(mut v) }, { mut _a, move _msg, move cmds => move cmds })
 }
 
 fn open(start: Start) -> u8 needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
@@ -152,10 +168,10 @@ fn open(start: Start) -> u8 needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.H
         let window = ui.app.Runner.open<ui.app.Main, Msg>()
         defer window.close()
         loop {
-            app.pass((std.sys.Clock.now() - started).to_f32() / 1000000000.0)
+            app.pass((std.sys.Clock.now() - started).to_f32() / 1000000000.0, bicuspid.Time.now())
             let is_open = window.next(mut app, shell, { _, app, mut v => app.draw(mut v) }, { mut app, move msg, mut cmds => app.on(mut tapes, move msg, mut cmds) })
             if !is_open { break }
-            if laid_out(mut window, app.sheet_id()) is .Some(high) && app.fit(high) { window.invalidate_all() }
+            if settle(mut window, mut app) { window.invalidate_all() }
             loop {
                 let answer = answers.try_recv() catch { _ => break }
                 app.take(mut tapes, move answer)

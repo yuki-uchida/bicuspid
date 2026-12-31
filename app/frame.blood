@@ -18,12 +18,12 @@ fn App.home_folder(a: App) -> str {
 }
 
 fn App.is_moving(a: App) -> bool {
-    a.current() is .Some(_) && !a.is_still() || a.stage.is_moving() || a.reviewing()
+    a.current() is .Some(_) && !a.is_still() || a.stage.is_moving() || a.reviewing() || a.glide > 0.0
 }
 
 fn App.reviewing(a: App) -> bool { a.current() is .Some(space) && space.reviewed.is_busy() }
 
-fn App.draw(a: App, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.draw(a: App, mut v: ui.View<Msg>) {
     v.col("window", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.PAPER)) }) }) { mut v =>
         a.strip(mut v)
         line(mut v, "under-strip")
@@ -168,14 +168,13 @@ fn App.config_alert(a: App, mut v: ui.View<Msg>) {
     if a.config_error is .Some(error) { alert(mut v, "config-error", bicuspid.app.ink.BAD, "設定を読めません", error) }
 }
 
-fn age(space: Space, live: bicuspid.live.Live) -> str needs { std.sys.Clock } {
-    let now = bicuspid.Time.now()
-    if space.playback is .Some(_) { return "記録 ${stamp(live.taken_at, now)}" }
-    if space.lost is .Some(_) { return "途切れています。最後は ${clock(live.taken_at)}" }
-    "${clock(live.taken_at)}（${std.num.max(now.ns - live.taken_at.ns, 0) / 1000000000} 秒前）"
+fn Hours.age(h: Hours, space: Space, live: bicuspid.live.Live) -> str {
+    if space.playback is .Some(_) { return "記録 ${h.stamp(live.taken_at, h.now)}" }
+    if space.lost is .Some(_) { return "途切れています。最後は ${h.clock(live.taken_at)}" }
+    "${h.clock(live.taken_at)}（${std.num.max(h.now.ns - live.taken_at.ns, 0) / 1000000000} 秒前）"
 }
 
-fn App.header(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.header(a: App, space: Space, mut v: ui.View<Msg>) {
     if space.is_production { v.rect("production", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.BAD)) }) }) }
     // The pages stay in the middle, whatever is told beside them.
     let side = (a.wide() - 32.0 - 220.0 - 32.0) / 2.0
@@ -201,7 +200,7 @@ fn App.header(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock }
             choices(mut v, "pages", [page.label() for page in PAGES], PAGES.find_index({ page => page == a.page }) ?? 0, []) { i => .Turn(PAGES[i]) }
         }
         v.row("tools", ui.Box { w: .Fixed { pt: side }, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
-            if space.live() is .Some(live) { cut(mut v, "age", side - 172.0, bicuspid.app.pen.Word { text: age(space, live), size: 11.5, color: bicuspid.app.ink.FAINT, cut: .End }) }
+            if space.live() is .Some(live) { cut(mut v, "age", side - 172.0, bicuspid.app.pen.Word { text: a.hours.age(space, live), size: 11.5, color: bicuspid.app.ink.FAINT, cut: .End }) }
             choices(mut v, "look", [look.label() for look in LOOKS], LOOKS.find_index({ look => look == a.settings.look }) ?? 0, [.Waypoints, .List]) { i => .SetLook(LOOKS[i]) }
             if space.environment is .Some(_) { button(mut v, "refresh", Button { name: "いま読み直す", icon: .Some(.RefreshCw), tone: .Ghost }, .Refresh) }
             if space.playback is .Some(_) { button(mut v, "close-file", Button { name: "このファイルを閉じる", icon: .Some(.X), tone: .Ghost }, .CloseFile) }
@@ -209,7 +208,7 @@ fn App.header(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock }
     }
 }
 
-fn App.space_page(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+fn App.space_page(a: App, space: Space, mut v: ui.View<Msg>) {
     a.header(space, mut v)
     if a.config_error is .Some(_) || space.unfinished is .Some(_) {
         v.col("alerts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 8.0 } }) { mut v =>

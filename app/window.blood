@@ -100,6 +100,7 @@ struct News { id: u64, text: str, since: f32 }
 struct Opening { space: u64, title: str }
 
 struct App {
+    hours: Hours
     home: Home
     settings: Settings
     /// Unknown until the login shell has answered.
@@ -118,6 +119,8 @@ struct App {
     beat: Option<u64> = .None
     /// Since when that moment is shown, while they follow by themselves.
     tour: Option<f32> = .None
+    /// How far down the page is still to move.
+    glide: f32 = 0.0
     /// The resource somebody clicked on.
     site: Option<str> = .None
     news: Vec<News> = []
@@ -127,6 +130,8 @@ struct App {
     /// Seconds since the start.
     clock: f32 = 0.0
     ticked: f32 = -1.0
+    /// The last time `tick` ran, on the clock of what is waited for.
+    woke: u64 = 0
     system_is_still: bool = false
 }
 
@@ -140,7 +145,7 @@ const NEWS: f32 = 9.0
 
 /// With what the program was started: a configuration, and files to open.
 fn App.start(home: Home, config: Option<str>, files: Vec<str>) -> App needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let app = App { settings: home.load(), home: Home { folder: home.folder.clone() } }
+    let app = App { hours: Hours.of_machine(), settings: home.load(), home: Home { folder: home.folder.clone() } }
     app.stage.is_still = app.settings.still
     app.outbox.push(.Discover)
     app.outbox.push(.Motion)
@@ -251,6 +256,7 @@ fn App.tick(mut a: App) needs { std.sys.Clock } {
     for i in 0..a.spaces.len() { a.spaces[i].advance() }
     a.advance_tour()
     let now = std.sys.Clock.now()
+    a.woke = now
     for i in 0..a.spaces.len() {
         let id = a.spaces[i].id
         let is_open = a.selected is .Some(selected) && selected == id
@@ -525,7 +531,7 @@ fn App.on(mut a: App, mut tapes: Tapes, move msg: Msg, mut cmds: ui.Cmds<Msg>) n
         },
         .ToggleMotion => a.toggle_motion(),
         .Dismiss(id) => a.news.retain { one => one.id != id },
-        .Below => a.go_below(mut cmds),
+        .Below => a.go_below(),
 
         .AskConfig => a.asks.push(.Config),
         .AskNewConfig => a.asks.push(.NewConfig),
@@ -562,7 +568,7 @@ fn App.on(mut a: App, mut tapes: Tapes, move msg: Msg, mut cmds: ui.Cmds<Msg>) n
             a.edit { mut draft => draft.values = values.clone() }
         },
         .Review => a.review(),
-        .PointAt(finding) => if !a.point_at(finding) { a.go_below(mut cmds) },
+        .PointAt(finding) => if !a.point_at(finding) { a.go_below() },
         .Accept(finding) => a.accept(finding),
         .TogglePassed => a.passed_open = !a.passed_open,
         .ToggleRow(row) => if a.open_rows.contains(row) { a.open_rows.retain { one => one != row } } else { a.open_rows.push(row) },
@@ -610,13 +616,19 @@ fn App.close_unfinished(mut a: App) needs { std.sys.Fs } {
     bicuspid.recording.close(folder, "Bicuspid を終了した後は、見守っていません") catch { bicuspid.Trouble { why } => a.tell(move why) }
 }
 
-fn App.go_below(a: App, mut cmds: ui.Cmds<Msg>) {
-    cmds.animate(a.sheet_id(), .Scroll, a.stage.height + MARGIN, motion.GLIDE)
+fn App.go_below(mut a: App) { a.glide = a.stage.height + MARGIN }
+
+/// How far the page moves now on its way down.
+fn App.roll(mut a: App) -> f32 {
+    let step = if a.is_still() || a.glide < 4.0 { a.glide } else { std.f32.max(a.glide * 0.3, 4.0) }
+    a.glide -= step
+    step
 }
 
 /// Lets time pass. `clock` is in seconds since the start.
-fn App.pass(mut a: App, clock: f32) {
+fn App.pass(mut a: App, clock: f32, now: bicuspid.Time) {
     a.clock = clock
+    a.hours.now = now
     a.stage.step(clock)
     a.news.retain { one => clock - one.since < NEWS }
 }
