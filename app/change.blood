@@ -1,0 +1,332 @@
+/// 変更: what Helm or Terraform is about to do, and whether it may.
+namespace bicuspid.app
+
+const LEVELS: [bicuspid.assess.Level; 4] = [.Stop, .Unknown, .Caution, .Note]
+/// As many findings are in sight below the picture.
+const SHOWN: u64 = 3
+
+fn verdict_color(verdict: bicuspid.assess.Verdict) -> u32 {
+    match verdict { .Stop => bicuspid.app.ink.BAD, .Review => bicuspid.app.ink.WARN, .Clear => bicuspid.app.ink.GOOD, .NoChange => bicuspid.app.ink.FAINT }
+}
+
+fn verdict_icon(verdict: bicuspid.assess.Verdict) -> bicuspid.app.icons.Icon {
+    match verdict { .Stop => .CircleX, .Review => .TriangleAlert, .Clear => .CircleCheck, .NoChange => .Info }
+}
+
+fn level_icon(level: bicuspid.assess.Level) -> bicuspid.app.icons.Icon {
+    match level { .Stop => .CircleX, .Unknown => .EyeOff, .Caution => .TriangleAlert, .Note => .Info }
+}
+
+fn App.change_sheet(a: App, space: Space) -> Sheet {
+    let .Ready(reviewed) = space.reviewed else { return Sheet { has_body: true } }
+    Sheet {
+        has_top: true,
+        // A plan alone has no moments, but it has a picture of its own.
+        has_body: reviewed.beats.is_empty() || a.settings.look is .List,
+        more: "指摘の詳細と適用",
+        has_foot: reviewed.review.findings.len() > 0,
+    }
+}
+
+fn App.ask_review(a: App, space: Space, mut v: ui.View<Msg>) {
+    let is_first = !(space.reviewed is .Ready(_))
+    button(mut v, "review", Button {
+        label: if is_first { "変更を確認する" } else { "確認し直す" },
+        tone: if is_first { .Primary } else { .Plain },
+        is_small: !is_first,
+        is_busy: space.reviewed.is_busy() || a.tools is .None,
+    }, .Review)
+}
+
+fn App.change_body(a: App, space: Space, mut v: ui.View<Msg>) {
+    if space.reviewed is .Ready(reviewed) {
+        if reviewed.beats.is_empty() {
+            a.changing(reviewed, mut v)
+        } else {
+            before_and_after(reviewed.beats, space.tints, a.inner(), mut v)
+        }
+        return
+    }
+    if space.environment is .Some(_) {
+        a.draft(space, mut v)
+        v.row("ask", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => a.ask_review(space, mut v) }
+    }
+    match space.reviewed {
+        .Failed(reason) => alert(mut v, "review-failed", bicuspid.app.ink.BAD, "確認できませんでした。何も分かっていないので、適用しないでください", reason),
+        .Busy => busy(mut v, "reviewing", "現在の状態を読み、変更後と比べています"),
+        _ => muted(mut v, "idle", if space.playback is .Some(_) {
+            "この記録には変更の確認が入っていません。"
+        } else {
+            "確認を始めると、クラスタの現在とこの変更を比べ、何が起きるか・止めるべきかを示します。クラスタには何も書き込みません。"
+        }),
+    }
+}
+
+/// What will be reviewed.
+fn App.draft(a: App, space: Space, mut v: ui.View<Msg>) {
+    let .Some(environment) = space.environment else { return }
+    let draft: view Draft = space.draft
+    let home = a.home_folder()
+    card(mut v, "draft", { mut v =>
+        if environment.terraform is .Some(_) {
+            choices(mut v, "kind", [kind.label() for kind in KINDS], KINDS.find_index({ kind => kind == draft.kind }) ?? 0, []) { i => .SetKind(KINDS[i]) }
+        }
+        if draft.kind is .Upgrade {
+            v.row("chart", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                named(mut v, "チャート")
+                mono(mut v, "path", show_path(environment.chart, home))
+            }
+            for i in 0..draft.values.len() {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    named(mut v, "values")
+                    v.text("path", show_path(draft.values[i], home), v.style(plain(11.5, bicuspid.app.ink.TEXT, ui.FACE_MONO)))
+                    button(mut v, "drop", Button { name: "この values を外す", icon: .Some(.X), tone: .Ghost, is_small: true }, .DropValue(i))
+                }
+            }
+            v.row("more", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                button(mut v, "add-values", Button { label: "values を追加", icon: .Some(.Plus), is_small: true }, .AskValues)
+                if environment.values != draft.values { button(mut v, "reset-values", Button { label: "設定に戻す", icon: .Some(.Undo2), tone: .Ghost, is_small: true }, .ResetValues) }
+                say(mut v, "order", "後に追加したものが優先されます", 11.5, bicuspid.app.ink.FAINT)
+            }
+        } else {
+            let plan: Option<str> = if draft.plan is .Some(_) { draft.plan.clone() } else if environment.terraform is .Some(terraform) { terraform.plan.clone() } else { .None }
+            v.row("plan", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                named(mut v, "plan")
+                match plan {
+                    .Some(plan) => v.text("path", show_path(plan, home), v.style(plain(11.5, bicuspid.app.ink.TEXT, ui.FACE_MONO))),
+                    .None => say(mut v, "path", "terraform plan -out で作ったファイルを選んでください", 13.0, bicuspid.app.ink.FAINT),
+                }
+                button(mut v, "pick-plan", Button { label: "選ぶ", icon: .Some(.Folder), is_small: true }, .AskPlan)
+            }
+        }
+    })
+}
+
+/// What a path is for.
+fn named(mut v: ui.View<Msg>, text: str) { v.text_box("name", text, .Fixed { pt: 64.0 }, .Hug, v.style(plain(13.0, bicuspid.app.ink.FAINT))) }
+
+fn App.change_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let .Ready(reviewed) = space.reviewed else { return }
+    let review: view bicuspid.review.Review = reviewed.review
+    if reviewed.stale is .Some(stale) { alert(mut v, "stale", bicuspid.app.ink.BAD, stale, "下の内容は、いま適用されるものと合いません。確認し直してください。") }
+    let color = verdict_color(review.verdict)
+    let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.on_paper(color, 0.13))), radius: 8.0, pad: ui.Insets.xy(12.0, 7.0) })
+    v.row("banner", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style }) { mut v =>
+        icon(mut v, "icon", verdict_icon(review.verdict), 20.0, color)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("verdict", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                say(mut v, "label", review.verdict.label(), 14.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+                prose(mut v, "headline", review.headline, 13.0, bicuspid.app.ink.TEXT, ui.FACE_MEDIUM)
+            }
+            prose(mut v, "summary", review.summary, 12.0)
+        }
+        v.col("counts", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .End }) { mut v =>
+            v.row("levels", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                for level in LEVELS {
+                    if review.count(level) > 0 { chip(mut v, level.label(), "${level.label()} ${review.count(level)} 件", bicuspid.app.picture.level_color(level)) }
+                }
+            }
+            say(mut v, "at", "${clock(review.taken_at)} に確認", 11.5, bicuspid.app.ink.FAINT)
+        }
+        if space.environment is .Some(_) { a.ask_review(space, mut v) }
+    }
+    a.story(space, reviewed, mut v)
+}
+
+/// The findings in short, always in sight. Each opens what it is about.
+fn App.change_foot(a: App, space: Space, mut v: ui.View<Msg>) {
+    let .Ready(reviewed) = space.reviewed else { return }
+    let findings: view Vec<bicuspid.assess.Finding> = reviewed.review.findings
+    let shown = std.num.min(findings.len(), SHOWN)
+    let rest = findings.len() - shown
+    let room = a.inner() - if rest > 0 { 90.0 } else { 0.0 }
+    let each = (room - (shown - 1).to_f32() * 8.0) / shown.to_f32()
+    v.row("strip", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..shown {
+            let finding: view bicuspid.assess.Finding = findings[i]
+            let color = bicuspid.app.picture.level_color(finding.level)
+            let style = v.style(ui.Style { hover_border: .Some(bicuspid.app.pen.color(color)), ..framed(bicuspid.app.ink.on_paper(color, 0.5), bicuspid.app.ink.on_paper(color, 0.08), 8.0) })
+            v.row_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Hug, gap: 8.0, style }) { mut v =>
+                v.on_click(.PointAt(i))
+                v.describe_label("${finding.level.label()}: ${finding.title}")
+                pin(mut v, "pin", i + 1, color)
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    lines(mut v, "title", each - 46.0, 2, bicuspid.app.pen.Word { text: finding.title.clone(), size: 13.0, face: ui.FACE_MEDIUM })
+                    lines(mut v, "impact", each - 46.0, 2, bicuspid.app.pen.Word { text: finding.impact.clone(), size: 11.5, color: bicuspid.app.ink.FAINT })
+                }
+            }
+        }
+        if rest > 0 { button(mut v, "other-findings", Button { label: "ほか $rest 件", tone: .Ghost, is_small: true }, .Below) }
+    }
+}
+
+/// At most `most` lines of a text, with a sign when there is more.
+fn lines(mut v: ui.View<Msg>, key: str, wide: f32, most: u64, move word: bicuspid.app.pen.Word) {
+    let line = word.size * 1.35
+    let kept = word.up_to(mut v, wide * most.to_f32() * 0.94)
+    v.text_box(key, kept, .Fixed { pt: wide }, .Hug, v.style(ui.Style { font: ui.Font { size_pt: word.size, face: word.face, explicit_face: true, line_height: line }, color: .Some(bicuspid.app.pen.color(word.color)) }))
+}
+
+fn App.changing(a: App, reviewed: Reviewed, mut v: ui.View<Msg>) {
+    if reviewed.sites.is_empty() { return }
+    card(mut v, "estate", { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Hug }) { mut v => heading(mut v, "title", "Terraform で変わるところ") }
+            actions(reviewed.sites, mut v)
+        }
+        a.estate(reviewed.sites, Sight { is_plan: true, findings: .Some(reviewed.review.findings) }, a.inner() - 32.0, mut v)
+    })
+}
+
+fn App.change_more(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let .Ready(reviewed) = space.reviewed else { return }
+    let review: view bicuspid.review.Review = reviewed.review
+    if reviewed.beats.len() > 0 { a.changing(reviewed, mut v) }
+    v.row("hints", ui.Box { w: .Fill, h: .Hug, gap: 24.0 }) { mut v =>
+        hint(mut v, "next", .ArrowRight, "次", review.next)
+        if review.way_back is .Some(way_back) { hint(mut v, "back", .Undo2, "戻すとき", way_back) }
+    }
+    if review.findings.len() > 0 {
+        heading(mut v, "findings", "知っておくこと（${review.findings.len()} 件）")
+        for i in 0..review.findings.len() { finding(i, reviewed, mut v) }
+    }
+    a.passed(review, mut v)
+    a.changes(review, mut v)
+    a.gate(space, reviewed, mut v)
+    v.row("save", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        button(mut v, "save-report", Button { label: "レポートを保存", icon: .Some(.FileText), is_small: true }, .SaveReport)
+        button(mut v, "save-review", Button { label: "確認ファイルを保存", icon: .Some(.File), is_small: true }, .SaveReview)
+        muted(mut v, "note", "レポートは、名前を .html にすると HTML、それ以外は Markdown です。確認ファイルは、ほかの人がクラスタにつながずに同じ画面を開けます。", 11.5)
+    }
+    if space.environment is .Some(_) {
+        a.draft(space, mut v)
+        muted(mut v, "again", "変えたら「確認し直す」を押します。")
+    }
+}
+
+fn hint(mut v: ui.View<Msg>, key: str, sign: bicuspid.app.icons.Icon, title: str, text: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        icon(mut v, "icon", sign, 14.0, bicuspid.app.ink.FAINT)
+        say(mut v, "title", title, 13.0, bicuspid.app.ink.TEXT, ui.FACE_MEDIUM)
+        muted(mut v, "text", text)
+    }
+}
+
+fn finding(i: u64, reviewed: Reviewed, mut v: ui.View<Msg>) {
+    let finding: view bicuspid.assess.Finding = reviewed.review.findings[i]
+    let color = bicuspid.app.picture.level_color(finding.level)
+    v.row_at("finding", i, ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: v.style(framed(if finding.level is .Stop { color } else { bicuspid.app.ink.LINE })) }) { mut v =>
+        // The number of its pins in the picture.
+        pin(mut v, "pin", i + 1, color)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                icon(mut v, "icon", level_icon(finding.level), 14.0, color)
+                chip(mut v, "level", finding.level.label(), color)
+                prose(mut v, "title", finding.title, 13.5, bicuspid.app.ink.TEXT, ui.FACE_MEDIUM)
+            }
+            prose(mut v, "impact", finding.impact)
+            v.row("action", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                say(mut v, "name", "対応", 13.0, bicuspid.app.ink.FAINT)
+                prose(mut v, "text", finding.action)
+            }
+            for line in 0..finding.evidence.len() {
+                v.col_at("evidence", line, ui.Box { w: .Fill, h: .Hug }) { mut v => mono(mut v, "line", finding.evidence[line], bicuspid.app.ink.FAINT) }
+            }
+            if finding.source is .Some(source) { muted(mut v, "source", "出典 $source", 11.5) }
+        }
+        if finding.level.needs_ack() {
+            v.col("accept", ui.Box { w: .Fixed { pt: 118.0 }, h: .Hug }) { mut v =>
+                let is_accepted = reviewed.acknowledged.contains(finding)
+                if reviewed.record is .Some(_) {
+                    say(mut v, "accepted", if is_accepted { "理解しました" } else { "" }, 13.0, bicuspid.app.ink.FAINT)
+                } else {
+                    tick(mut v, "box", "理解しました", is_accepted, .Accept(i))
+                }
+            }
+        }
+    }
+}
+
+fn App.passed(a: App, review: bicuspid.review.Review, mut v: ui.View<Msg>) {
+    v.col("passed", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        button(mut v, "open", Button { label: "問題がなかった確認（${review.passed.len()} 件）", icon: .Some(if a.passed_open { .ChevronDown } else { .ChevronRight }), tone: .Ghost, is_small: true }, .TogglePassed)
+        if a.passed_open {
+            for i in 0..review.passed.len() {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    icon(mut v, "icon", .Check, 14.0, bicuspid.app.ink.GOOD)
+                    prose(mut v, "title", review.passed[i].title)
+                }
+            }
+        }
+    }
+}
+
+fn App.changes(a: App, review: bicuspid.review.Review, mut v: ui.View<Msg>) {
+    card(mut v, "changes", { mut v =>
+        heading(mut v, "title", "変わるもの（${review.changes.len()} 件）")
+        if review.changes.is_empty() { muted(mut v, "none", "差分はありません") }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            for i in 0..review.changes.len() {
+                let row: view bicuspid.review.Row = review.changes[i]
+                let is_open = a.open_rows.contains(i)
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    line(mut v, "line")
+                    v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                        button(mut v, "open", Button { name: "${row.target} の差分", icon: .Some(if is_open { .ChevronDown } else { .ChevronRight }), tone: .Ghost, is_small: true, is_off: row.fields.is_empty() }, .ToggleRow(i))
+                        v.row("action", ui.Box { w: .Fixed { pt: 84.0 }, h: .Hug }) { mut v => chip(mut v, "action", row.action.label(), action_color(row.action)) }
+                        prose(mut v, "target", row.target)
+                        if row.effect is .Unexplained { chip(mut v, "effect", row.effect.label(), bicuspid.app.ink.UNKNOWN) } else { say(mut v, "effect", row.effect.label(), 13.0, bicuspid.app.ink.FAINT) }
+                    }
+                    if is_open {
+                        v.col("inside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 40.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { mut v => field_rows(mut v, "fields", row.fields) }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// The command stays out of sight until a person has accepted every point.
+fn App.gate(a: App, space: Space, reviewed: Reviewed, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    if space.playback is .Some(_) {
+        card(mut v, "gate", { mut v => muted(mut v, "saved", "保存した確認を見ています。適用するコマンドは、環境を選んで確認し直すと出せます。") })
+        return
+    }
+    let .Some(record) = reviewed.record else { return a.asking(reviewed, mut v) }
+    if reviewed.stale is .Some(stale) {
+        card(mut v, "gate", { mut v =>
+            heading(mut v, "title", "適用する")
+            muted(mut v, "stale", "$stale。渡したコマンドは実行せず、確認し直してください。")
+        })
+        return
+    }
+    let at = clock(record.reviewed_at)
+    card(mut v, "gate", { mut v =>
+        heading(mut v, "title", "このコマンドを、いつもの端末で実行してください")
+        let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.RAISED)), radius: 6.0, pad: ui.Insets.all(12.0) })
+        v.row("command", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style }) { mut v =>
+            mono(mut v, "text", record.command)
+            button(mut v, "copy", Button { label: "コピー", name: "コマンドをコピー", is_small: true }, .Copy(record.command.clone()))
+        }
+        muted(mut v, "guard", "確認した後に values などが変わっていると、FAILED と出て、適用は始まりません。そのときは確認し直します。")
+        v.row("told", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            muted(mut v, "by", "Bicuspid は適用しません。${record.reviewer} が $at に確認し、${record.acknowledged.len()} 件を理解したと記録しました。")
+            button(mut v, "go-live", Button { label: "ライブで見守る", icon: .Some(.Eye) }, .Turn(.Live))
+        }
+    }, PRIMARY)
+}
+
+fn App.asking(a: App, reviewed: Reviewed, mut v: ui.View<Msg>) {
+    let open = if reviewed.stale is .Some(_) { reviewed.stale.clone() } else { bicuspid.record.open_point(reviewed.review, reviewed.acknowledged, a.settings.reviewer) }
+    card(mut v, "gate", { mut v =>
+        heading(mut v, "title", "適用する")
+        v.row("ask", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            let style = v.style(ui.Style { font: ui.Font { size_pt: 13.0 }, ..framed(0x404040, bicuspid.app.ink.RAISED, 7.0) })
+            v.field("reviewer", "確認した人", a.settings.reviewer, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 32.0 }, style }) { move name => .Reviewer(move name) }
+            button(mut v, "approve", Button { label: if reviewed.replaces { "前の見守りを終えて、適用コマンドを出す" } else { "記録して、適用コマンドを出す" }, tone: .Primary, is_off: open is .Some(_) }, .Approve)
+            if open is .Some(open) { muted(mut v, "open", open) }
+        }
+        if reviewed.refused is .Some(refused) { alert(mut v, "refused", bicuspid.app.ink.BAD, "", refused) }
+        if reviewed.replaces { alert(mut v, "replaces", bicuspid.app.ink.WARN, "まだ終わっていない変更を見守っています", "もう一度押すと、その見守りと記録を終えて、この変更の見守りを始めます。続きを見たいときは「ライブ」を開きます。") }
+    })
+}

@@ -9,10 +9,50 @@ pub struct Count { pub pod: str, pub load: f32 }
 /// Clients that went from one group to another.
 pub struct Move { pub from: bicuspid.Id, pub to: bicuspid.Id, pub dots: u64 }
 
+/// What a scene is about. Things keep their identity as long as it stays the
+/// same, and another moment of it is what comes next.
+@derive(Copy, Eq)
+pub struct Moment { pub space: u64, pub about: i64, pub moment: i64 }
+
+pub fn Moment.is_with(m: Moment, other: Moment) -> bool { m.space == other.space && m.about == other.about }
+
+/// What the stage is about to show.
+pub struct Picture {
+    pub at: Moment
+    pub scene: bicuspid.scene.Scene
+    pub tints: bicuspid.app.ink.Tints = bicuspid.app.ink.Tints {}
+    /// Greys out what a change leaves alone.
+    pub is_overlay: bool = false
+    /// Bicuspid expects this, and nobody has seen it.
+    pub is_expected: bool = false
+    pub findings: Vec<bicuspid.assess.Finding> = []
+    pub changes: Vec<bicuspid.review.Row> = []
+    pub events: Vec<bicuspid.watch.Event> = []
+}
+
+/// A finding at the thing it is about. The first one is number 1.
+pub struct Pin { pub key: bicuspid.scene.Key, pub number: u64, pub level: bicuspid.assess.Level }
+
+/// Tells of an event next to the thing itself, for a while.
+pub struct Bubble { pub key: bicuspid.scene.Key, pub text: str, pub kind: bicuspid.watch.EventKind, pub since: f32 }
+
 pub struct Stage {
+    /// `.None` until there is anything to show.
+    pub at: Option<Moment> = .None
     pub scene: bicuspid.scene.Scene
     /// What was there before, to draw what is on its way out.
     pub old: bicuspid.scene.Scene
+    pub is_overlay: bool = false
+    pub is_expected: bool = false
+    pub findings: Vec<bicuspid.assess.Finding> = []
+    pub changes: Vec<bicuspid.review.Row> = []
+    pub pins: Vec<Pin> = []
+    pub bubbles: Vec<Bubble> = []
+    /// How many events were told of.
+    priv told: u64 = 0
+    pub selected: Option<bicuspid.scene.Key> = .None
+    /// Nothing moves, and what changes is at once in its new place.
+    pub is_still: bool = false
     pub tints: bicuspid.app.ink.Tints = bicuspid.app.ink.Tints {}
     /// Where everything is now.
     pub boxes: Vec<Spot> = []
@@ -24,14 +64,21 @@ pub struct Stage {
     pub moves: Vec<Move> = []
     /// Seconds, since the start.
     pub clock: f32 = 0.0
-    since: f32 = -100.0
+    since: f32 = LONG_AGO
     pub width: f32
+    /// How high the picture may be without a need to scroll.
     pub room: f32
+    /// How high it is now.
+    pub height: f32 = 0.0
+    priv from_height: f32 = 0.0
 }
 
 const MOVE: f32 = 0.7
 /// Clients take their time, so that an eye can follow them.
 const TRAVEL: f32 = 2.2
+pub const BUBBLE: f32 = 6.0
+/// As if everything had arrived long ago.
+const LONG_AGO: f32 = -100.0
 
 /// What is known of how much something holds.
 @derive(Copy)
@@ -55,39 +102,148 @@ fn ease_out(t: f32) -> f32 {
 
 fn between(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 
-pub fn Stage.of(move scene: bicuspid.scene.Scene, width: f32, room: f32) -> Stage {
-    let stage = Stage { old: scene.clone(), scene: move scene, width, room }
-    stage.arrange()
-    stage.step(stage.clock)
-    stage
+fn nothing() -> bicuspid.scene.Scene {
+    bicuspid.scene.Scene { measure: .None, is_rate: false, entries: [], groups: [], front: [], links: [], nodes: .Known([]) }
 }
 
+/// A stage with nothing on it yet.
+pub fn Stage.empty(width: f32, room: f32) -> Stage { Stage { scene: nothing(), old: nothing(), width, room } }
+
 fn Stage.arrange(mut s: Stage) {
-    s.tints.learn([group.id.name.clone() for group in s.scene.groups])
     // No looser than before, so that the picture does not jump to and fro
     // while Pods come and go.
     s.to = bicuspid.app.flow.arrange(s.scene, s.width, s.room, s.to.fit)
 }
 
-/// The next moment of the same release.
-pub fn Stage.show(mut s: Stage, move scene: bicuspid.scene.Scene) {
+pub fn Stage.shows(s: Stage, at: Moment) -> bool { s.at is .Some(own) && own == at }
+
+/// Puts a scene on the stage. The next moment of what is there moves to its
+/// place, and anything else is there at once.
+pub fn Stage.show(mut s: Stage, move picture: Picture) {
+    let Picture { at, scene, tints, is_overlay, is_expected, findings, changes, events } = move picture
+    let is_next = s.at is .Some(own) && own.is_with(at)
     s.from = s.boxes.clone()
     s.from_counts = s.counts.clone()
-    s.moves = moves(s.scene, scene)
-    s.old = s.scene.clone()
+    s.moves = if is_next { moves(s.scene, scene) } else { [] }
+    s.old = if is_next { s.scene.clone() } else { scene.clone() }
     s.scene = move scene
-    s.since = s.clock
+    s.at = .Some(at)
+    s.tints = move tints
+    s.is_overlay = is_overlay
+    s.is_expected = is_expected
+    s.tell(events, is_next)
+    s.pins = pins(s.scene, findings)
+    s.findings = move findings
+    s.changes = move changes
+    if !is_next {
+        s.from = []
+        s.from_counts = []
+        s.selected = .None
+        s.to.fit = 0
+    }
+    s.from_height = s.height
+    s.since = if is_next { s.clock } else { LONG_AGO }
     s.arrange()
+    if s.selected is .Some(key) && !s.knows(key) { s.selected = .None }
+    s.step(s.clock)
 }
 
-pub fn Stage.resize(mut s: Stage, width: f32, room: f32) {
-    if (s.width - width).abs() < 1.0 && (s.room - room).abs() < 1.0 || width < 200.0 { return }
+/// Bubbles for the events that came since the last scene.
+fn Stage.tell(mut s: Stage, events: Vec<bicuspid.watch.Event>, is_next: bool) {
+    if is_next && s.told <= events.len() {
+        for event in events[s.told..] {
+            for key in spots(s.scene.named_in(event.text)) {
+                s.bubbles.retain { bubble => bubble.key != key }
+                s.bubbles.push(Bubble { key: key.clone(), text: brief(event.text), kind: event.kind, since: s.clock })
+            }
+        }
+    } else { s.bubbles.clear() }
+    s.told = events.len()
+}
+
+/// Whether a thing is in the picture, on its own or in its group.
+fn Stage.knows(s: Stage, key: bicuspid.scene.Key) -> bool {
+    s.to.rect(key) is .Some(_) || key is .Pod(name) && home(s.scene, name) is .Some(_)
+}
+
+pub fn Stage.select(mut s: Stage, key: Option<bicuspid.scene.Key>) {
+    s.selected = if s.selected == key { .None } else { key.clone() }
+}
+
+/// Opens what a finding is about, the first of them, if it is anywhere in the
+/// picture.
+pub fn Stage.point_at(mut s: Stage, finding: u64) -> bool {
+    s.selected = .None
+    for pin in s.pins {
+        if pin.number == finding + 1 {
+            s.selected = .Some(pin.key.clone())
+            break
+        }
+    }
+    s.selected.is_some()
+}
+
+/// What the picture has counts of.
+pub fn Stage.measure(s: Stage) -> Option<str> {
+    if s.scene.groups.find_index({ group => group.is_measured }) is .None { return .None }
+    s.scene.measure.clone()
+}
+
+fn pins(scene: bicuspid.scene.Scene, findings: Vec<bicuspid.assess.Finding>) -> Vec<Pin> {
+    let pins: Vec<Pin> = []
+    for i in 0..findings.len() {
+        for key in move fewer(scene, scene.about(findings[i])) {
+            pins.push(Pin { key: move key, number: i + 1, level: findings[i].level })
+        }
+    }
+    pins.sort_by { a, b => a.key.cmp(b.key).then(a.number.cmp(b.number)) }
+    pins
+}
+
+/// A finding about every Pod of a large group is about the group.
+fn fewer(scene: bicuspid.scene.Scene, move keys: Vec<bicuspid.scene.Key>) -> Vec<bicuspid.scene.Key> {
+    for group in scene.groups {
+        let all = [bicuspid.scene.Key.Pod(pod.name.clone()) for pod in group.pods]
+        if all.len() > 3 && all.find_index({ key => !keys.contains(key) }) is .None {
+            keys.retain { key => !all.contains(key) }
+            keys.push(.Group(group.id.clone()))
+        }
+    }
+    move keys
+}
+
+/// Where to tell of an event: at the entry if that is what it is about, or else
+/// at the group. A Pod shows on its own what happens to it.
+fn spots(keys: Vec<bicuspid.scene.Key>) -> Vec<bicuspid.scene.Key> {
+    let entries = [key.clone() for key in keys if key is .Entry(_)]
+    if entries.len() > 0 { entries } else { [key.clone() for key in keys if key is .Group(_)] }
+}
+
+/// What a bubble next to the thing itself still has to say.
+fn brief(text: str) -> str {
+    let text = text.strip_prefix("入口 ") ?? text.clone()
+    for cut in [" が", " の", " を", ": "] {
+        if (try text.split_once(cut)) is .Ok(parts) {
+            // Only a name is left out.
+            if parts.before.len() == std.text.char_count(parts.before) { return "${parts.after.trim_start()}" }
+        }
+    }
+    text
+}
+
+/// Whether that changed anything.
+pub fn Stage.resize(mut s: Stage, width: f32, room: f32) -> bool {
+    let room = std.f32.max(room, 200.0)
+    // A scroll bar that comes and goes is no reason to move everything.
+    if (s.width - width).abs() < 1.0 && (s.room - room).abs() < 1.0 || width < 200.0 { return false }
+    // A line of text more above the picture does not end what moves in it.
+    if (s.width - width).abs() >= 1.0 { s.since = LONG_AGO }
     s.width = width
-    s.room = std.f32.max(room, 200.0)
+    s.room = room
     s.to.fit = 0
-    s.since = -100.0
     s.arrange()
     s.step(s.clock)
+    true
 }
 
 fn load(counts: Vec<Count>, pod: str) -> Option<f32> {
@@ -107,6 +263,8 @@ fn spot(spots: Vec<Spot>, key: bicuspid.scene.Key) -> Option<Spot> {
 /// Moves everything to where it is at `clock`.
 pub fn Stage.step(mut s: Stage, clock: f32) {
     s.clock = clock
+    if s.is_still { s.since = LONG_AGO }
+    s.bubbles.retain { bubble => clock - bubble.since < BUBBLE }
     let t = ease((clock - s.since) / MOVE)
     // Fast at first: the next count may come before this one is reached.
     let travel = ease_out((clock - s.since) / TRAVEL)
@@ -133,6 +291,7 @@ pub fn Stage.step(mut s: Stage, clock: f32) {
         }
     }
     boxes.sort_by { a, b => a.key.cmp(b.key) }
+    s.height = std.f32.max(between(s.from_height, s.to.height, t), 120.0)
     let counts: Vec<Count> = []
     for group in s.scene.groups {
         for pod in group.pods {
@@ -305,5 +464,109 @@ pub fn Stage.hue(s: Stage, id: bicuspid.Id) -> u32 { s.tints.of(id.name) }
 
 /// How far each of the dots is that move along something.
 pub fn Stage.stream(s: Stage, count: u64, seconds: f32) -> Vec<f32> {
-    [std.f32.fract(i.to_f32() / count.to_f32() + s.clock / seconds) for i in 0..count]
+    let shift = if s.is_still { 0.5 } else { s.clock / seconds }
+    [std.f32.fract(i.to_f32() / count.to_f32() + shift) for i in 0..count]
+}
+
+/// What never stands still, unless it has to.
+pub fn Stage.beat(s: Stage) -> f32 { if s.is_still { 0.0 } else { s.clock } }
+
+/// A Pod, now or just before.
+pub fn Stage.pod(s: Stage, name: str) -> Option<view bicuspid.scene.Replica> {
+    let .Some(group) = s.home(name) else { return .None }
+    for pod in group.pods {
+        if pod.name == name { return .Some(pod) }
+    }
+    .None
+}
+
+fn Stage.is_marked(s: Stage, pod: bicuspid.scene.Replica) -> bool { s.scene.mark(.Pod(pod.name.clone())) is .Some(_) }
+
+/// What a change does to a group whose Pods have no place of their own.
+pub fn Stage.tile_mark(s: Stage, group: bicuspid.scene.Group) -> Option<bicuspid.scene.Mark> {
+    let found = s.scene.mark(.Group(group.id.clone()))
+    for pod in group.pods {
+        let .Some(mark) = s.scene.mark(.Pod(pod.name.clone())) else { continue }
+        if !(found is .Some(so_far) && so_far <= mark) { found = .Some(mark) }
+    }
+    found
+}
+
+/// Whether a change leaves this alone, so that it is only there for the rest.
+pub fn Stage.is_aside(s: Stage, key: bicuspid.scene.Key) -> bool {
+    if !s.is_overlay || s.scene.mark(key) is .Some(_) { return false }
+    match key {
+        .Clients | .Zone(_) => false,
+        .Group(id) => {
+            // New clients begin to go there, though nothing in it changes.
+            for turn in s.scene.turns {
+                if s.entry(turn.entry) is .Some(entry) && entry.targets.contains(id) { return false }
+            }
+            let .Some(group) = s.group(id) else { return true }
+            group.pods.find_index({ pod => s.is_marked(pod) }) is .None
+        },
+        .Node(name) => {
+            for group in s.scene.groups {
+                let is_group = s.scene.mark(.Group(group.id.clone())) is .Some(_)
+                for pod in group.pods {
+                    if pod.node is .Some(own) && own == name && (is_group || s.is_marked(pod)) { return false }
+                }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+/// How visible a thing is that is shown with `alpha`: less when it is not at
+/// issue.
+pub fn Stage.shade(s: Stage, key: bicuspid.scene.Key, alpha: f32) -> f32 { if s.is_aside(key) { alpha * 0.45 } else { alpha } }
+
+/// The colour of a group, or grey when it is not at issue.
+pub fn Stage.tint(s: Stage, key: bicuspid.scene.Key, group: bicuspid.Id) -> u32 {
+    let hue = s.hue(group)
+    if s.is_aside(key) { bicuspid.app.ink.mix(hue, bicuspid.app.ink.FAINT, 0.75) } else { hue }
+}
+
+/// A group new clients go to, and whether any Pod there takes them.
+pub struct Target { pub group: bicuspid.Id, pub is_open: bool }
+
+pub fn Stage.targets(s: Stage, entry: bicuspid.scene.Entry) -> Vec<Target> {
+    let all: Vec<Target> = []
+    for id in entry.targets {
+        if s.turns_from(entry.id, id) { continue }
+        let .Some(group) = s.group(id) else { continue }
+        all.push(Target { group: id.clone(), is_open: group.pods.find_index({ pod => takes(pod.state) }) is .Some(_) })
+    }
+    all
+}
+
+/// Whether a change turns this entry away from that group.
+fn Stage.turns_from(s: Stage, entry: bicuspid.Id, group: bicuspid.Id) -> bool {
+    s.scene.turns.find_index({ turn => turn.entry == entry && turn.group == group }) is .Some(_)
+}
+
+/// Whether a Pod takes new clients. One that is replaced does until then, and
+/// what that means is for the findings to say.
+fn takes(state: bicuspid.scene.State) -> bool { state is .Ready || state is .Planned(.Keeps | .Replaced | .MayStop) }
+
+/// The Pods that belong to what the mouse is on, or to what is selected.
+pub fn Stage.lit(s: Stage, hovered: Option<bicuspid.scene.Key>) -> Vec<str> {
+    for key in [hovered.clone(), s.selected.clone()] {
+        let .Some(key) = key else { continue }
+        let lit: Vec<str> = []
+        for group in s.scene.groups {
+            for pod in group.pods {
+                let is_lit = match key {
+                    .Pod(name) => pod.name == name,
+                    .Node(node) => pod.node is .Some(own) && own == node,
+                    .Group(id) => group.id == id,
+                    _ => false,
+                }
+                if is_lit { lit.push(pod.name.clone()) }
+            }
+        }
+        if lit.len() > 0 { return lit }
+    }
+    []
 }

@@ -5,6 +5,8 @@ namespace bicuspid.app.ink
 pub const PAPER: u32 = 0x0a0a0a
 pub const TEXT: u32 = 0xfafafa
 pub const FAINT: u32 = 0xa3a3a3
+/// What lies on top of the picture.
+pub const RAISED: u32 = 0x171717
 pub const LINE: u32 = 0x262626
 pub const FILL: u32 = 0x262626
 pub const GOOD: u32 = 0x4ade80
@@ -12,6 +14,8 @@ pub const BAD: u32 = 0xf87171
 pub const WARN: u32 = 0xfacc15
 pub const INFO: u32 = 0x22d3ee
 pub const UNKNOWN: u32 = 0xc084fc
+/// Around what somebody points at.
+pub const FOCUS: u32 = 0x60a5fa
 
 /// `a` with a part of `b` over it.
 pub fn mix(a: u32, b: u32, part: f32) -> u32 {
@@ -35,7 +39,8 @@ const OTHERS: u64 = 3
 /// Which workload has which colour. Nobody should have to read `blue` in green.
 pub struct Tints { names: Vec<str> = [], hues: Vec<u64> = [] }
 
-fn wanted(name: str) -> Option<u64> {
+/// The hue that its name asks for.
+pub fn wanted(name: str) -> Option<u64> {
     for word in name.split("-") {
         if word == "blue" { return .Some(0) }
         if word == "green" { return .Some(1) }

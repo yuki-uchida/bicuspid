@@ -1,0 +1,171 @@
+/// What the picture says about a thing, in words.
+namespace bicuspid.app.picture
+
+/// The name of a thing, and how it is.
+pub struct About { pub title: str, pub text: str }
+
+pub fn about(s: bicuspid.app.stage.Stage, key: bicuspid.scene.Key) -> About {
+    let title = ""
+    let text = ""
+    match key {
+        .Clients => {
+            title = "接続元"
+            text = match s.total() {
+                .Known(_) => amount_of(s, whole(s)),
+                .Unknown => amount_of(s, .None),
+                .NotCounted => "",
+            }
+        },
+        .Entry(id) => {
+            title = id.name.clone()
+            if s.entry(id) is .Some(entry) {
+                text = "${id.kind}:${std.text.join(["${port}" for port in entry.ports], ",")}"
+            }
+        },
+        .Group(id) => {
+            title = id.name.clone()
+            if s.group(id) is .Some(group) {
+                text = "${group.role.label()} ${standing(group)}"
+                if group.is_measured { text = "$text ${amount_of(s, group.load)}" }
+            }
+        },
+        .Pod(name) => {
+            title = name.clone()
+            if s.home(name) is .Some(group) && s.pod(name) is .Some(pod) {
+                text = pod.state.label()
+                if pod.is_old { text = "$text（前の版）" }
+                if group.is_measured && !(pod.state.is_coming() && pod.load is .None) { text = "$text ${amount_of(s, pod.load)}" }
+            }
+        },
+        .Node(name) => {
+            title = name.clone()
+            for node in nodes(s) {
+                if node.node == name { text = "ノード${if node.ready { "" } else { "（Ready ではない）" }} ${holds(s, node)}" }
+            }
+        },
+        .Zone(name) => {
+            title = name.clone()
+            text = "ゾーン"
+        },
+    }
+    let is_guess = s.is_expected && text != "" && !(key is .Zone(_))
+    About { title: move title, text: if is_guess { "$text（予想）" } else { move text } }
+}
+
+/// All clients, as they were counted and not as they move.
+fn whole(s: bicuspid.app.stage.Stage) -> Option<u64> {
+    let sum: u64 = 0
+    for group in s.scene.groups {
+        if !group.is_measured || group.role is .Internal { continue }
+        let .Some(load) = group.load else { return .None }
+        sum += load
+    }
+    .Some(sum)
+}
+
+/// `12 接続`, or that nobody knows.
+pub fn told_count(measure: str, count: Option<u64>) -> str {
+    match count { .Some(count) => "$count $measure", .None => "${measure}は不明" }
+}
+
+fn amount_of(s: bicuspid.app.stage.Stage, count: Option<u64>) -> str {
+    if s.scene.measure is .Some(measure) { told_count(measure, count) } else { "" }
+}
+
+/// All that the picture says about a thing with colours, marks and numbers.
+pub fn label(s: bicuspid.app.stage.Stage, key: bicuspid.scene.Key) -> str {
+    let About { title, text } = about(s, key)
+    let words: Vec<str> = []
+    words.push(move title)
+    if text != "" { words.push(move text) }
+    for mark in s.scene.marks {
+        if mark.key == key { words.push(mark.mark.label()) }
+    }
+    let count = 0u64
+    for pin in s.pins { if pin.key == key { count += 1 } }
+    if count > 0 { words.push("注意 $count 件") }
+    std.text.join(words, " ")
+}
+
+/// What a node holds.
+fn holds(s: bicuspid.app.stage.Stage, node: bicuspid.scene.Place) -> str {
+    let pods = bicuspid.app.floor.on_node(s.scene, node.node)
+    if pods.is_empty() { room(s, node) } else { std.text.join(pods, ", ") }
+}
+
+pub struct Fact { pub name: str, pub value: str }
+
+/// Everything known about one thing.
+pub struct Known { pub facts: Vec<Fact>, pub problem: Option<str> }
+
+pub fn known(s: bicuspid.app.stage.Stage, key: bicuspid.scene.Key) -> Known {
+    let facts: Vec<Fact> = []
+    let problem: Option<str> = .None
+    match key {
+        .Clients => {
+            for entry in s.scene.entries { facts.push(Fact { name: "入口", value: entry.id.name.clone() }) }
+            for group in s.scene.groups {
+                if group.is_measured && !(group.role is .Internal) { facts.push(Fact { name: s.scene.measure.clone() ?? "", value: "${group.id.name} に ${counted(group.load)}" }) }
+            }
+        },
+        .Entry(id) => if s.entry(id) is .Some(entry) {
+            let goes = [target.group.name.clone() for target in s.targets(entry)]
+            facts.push(Fact { name: "行き先", value: if goes.is_empty() { "ありません" } else { std.text.join(goes, ", ") } })
+            let left = [turn.group.name.clone() for turn in s.scene.turns if turn.entry == id]
+            if left.len() > 0 { facts.push(Fact { name: "変更前の行き先", value: std.text.join(left, ", ") }) }
+            for host in entry.hosts { facts.push(Fact { name: "名前", value: host.clone() }) }
+            for address in entry.addresses { facts.push(Fact { name: "外部 IP", value: address.clone() }) }
+        },
+        .Group(id) => if s.group(id) is .Some(group) {
+            facts.push(Fact { name: "種類", value: id.kind.clone() })
+            facts.push(Fact { name: "版", value: group.tag.clone() })
+            facts.push(Fact { name: "台数", value: standing(group) })
+            if group.is_measured { facts.push(Fact { name: s.scene.measure.clone() ?? "", value: counted(group.load) }) }
+            let restarts: u64 = 0
+            let nodes: Vec<str> = []
+            for pod in group.pods {
+                restarts += pod.restarts
+                if pod.node is .Some(node) && !nodes.contains(node) { nodes.push(node.clone()) }
+                if problem is .None { problem = pod.problem.clone() }
+            }
+            if restarts > 0 { facts.push(Fact { name: "再起動", value: "$restarts 回" }) }
+            nodes.sort()
+            if nodes.len() > 0 { facts.push(Fact { name: "ノード", value: std.text.join(nodes, ", ") }) }
+        },
+        .Pod(name) => if s.home(name) is .Some(group) && s.pod(name) is .Some(pod) {
+            facts.push(Fact { name: "ワークロード", value: "${group.id}" })
+            facts.push(Fact { name: "版", value: if pod.is_old { "${pod.tag}（前の版）" } else { pod.tag.clone() } })
+            if group.is_measured { facts.push(Fact { name: s.scene.measure.clone() ?? "", value: counted(pod.load) }) }
+            facts.push(Fact { name: "ノード", value: pod.node.clone() ?? "まだ決まっていません" })
+            if pod.restarts > 0 { facts.push(Fact { name: "再起動", value: "${pod.restarts} 回" }) }
+            if pod.addresses is .Some(addresses) { facts.push(Fact { name: "外部 IP", value: if addresses.is_empty() { "まだありません" } else { std.text.join(addresses, ", ") } }) }
+            problem = pod.problem.clone()
+        },
+        .Node(name) => for node in nodes(s) {
+            if node.node != name { continue }
+            facts.push(Fact { name: "プール", value: node.pool.clone() ?? "不明" })
+            facts.push(Fact { name: "ゾーン", value: node.zone.clone() ?? "不明" })
+            facts.push(Fact { name: "状態", value: if node.ready { "Ready" } else { "Ready ではない" } })
+            facts.push(Fact { name: "Pod", value: holds(s, node) })
+        },
+        .Zone(_) => {},
+    }
+    let calls = [about(s, link.to).title.clone() for link in s.scene.links if link.from == key]
+    if calls.len() > 0 { facts.push(Fact { name: "呼び出す先", value: std.text.join(calls, ", ") }) }
+    let called = [about(s, link.from).title.clone() for link in s.scene.links if link.to == key]
+    if called.len() > 0 { facts.push(Fact { name: "呼び出す側", value: std.text.join(called, ", ") }) }
+    Known { facts: move facts, problem: move problem }
+}
+
+fn counted(count: Option<u64>) -> str { match count { .Some(count) => "$count", .None => "不明" } }
+
+/// Where one can click: on every thing but the zones, the larger ones first,
+/// so that what is in them stays on top. A Pod is there once more on the floor.
+pub struct Hit { pub key: bicuspid.scene.Key, pub at: bicuspid.app.flow.Rect, pub is_on_floor: bool }
+
+pub fn hits(s: bicuspid.app.stage.Stage) -> Vec<Hit> {
+    let hits = [Hit { key: one.key.clone(), at: one.at, is_on_floor: false } for one in s.boxes if !(one.key is .Zone(_))]
+    hits.sort_by { a, b => if a.at.w * a.at.h > b.at.w * b.at.h { .Less } else if a.at.w * a.at.h < b.at.w * b.at.h { .Greater } else { a.key.cmp(b.key) } }
+    for chip in chips(s) { hits.push(Hit { key: .Pod(chip.pod.clone()), at: chip.at, is_on_floor: true }) }
+    hits
+}

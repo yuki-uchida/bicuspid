@@ -5,7 +5,7 @@ namespace bicuspid.app.picture
 /// The widest a band of clients gets.
 const BAND: f32 = 36.0
 
-fn state_color(state: bicuspid.scene.State) -> u32 {
+pub fn state_color(state: bicuspid.scene.State) -> u32 {
     match state {
         .Ready => bicuspid.app.ink.GOOD,
         .Starting | .Missing => bicuspid.app.ink.INFO,
@@ -36,38 +36,186 @@ fn state_icon(state: bicuspid.scene.State) -> bicuspid.app.icons.Icon {
     }
 }
 
+pub fn mark_color(mark: bicuspid.scene.Mark) -> u32 {
+    match mark {
+        .Adds => bicuspid.app.ink.GOOD,
+        .Removes => bicuspid.app.ink.BAD,
+        .Replaces => bicuspid.app.ink.WARN,
+        .Redirects | .Changes => bicuspid.app.ink.INFO,
+        .Unexplained => bicuspid.app.ink.UNKNOWN,
+    }
+}
+
+fn mark_icon(mark: bicuspid.scene.Mark) -> bicuspid.app.icons.Icon {
+    match mark {
+        .Adds => .Plus,
+        .Removes => .Minus,
+        .Replaces => .RotateCw,
+        .Redirects => .ArrowRightLeft,
+        .Changes => .Settings2,
+        .Unexplained => .CircleQuestionMark,
+    }
+}
+
+pub fn level_color(level: bicuspid.assess.Level) -> u32 {
+    match level {
+        .Stop => bicuspid.app.ink.BAD,
+        .Unknown => bicuspid.app.ink.UNKNOWN,
+        .Caution => bicuspid.app.ink.WARN,
+        .Note => bicuspid.app.ink.FAINT,
+    }
+}
+
+pub fn event_color(kind: bicuspid.watch.EventKind) -> u32 {
+    match kind {
+        .Change => bicuspid.app.ink.INFO,
+        .Progress => bicuspid.app.ink.FAINT,
+        .Done => bicuspid.app.ink.GOOD,
+        .Problem => bicuspid.app.ink.BAD,
+    }
+}
+
 /// How visible a colour is that comes or goes.
 fn dim(rgb: u32, alpha: f32) -> u32 { bicuspid.app.ink.on_paper(rgb, alpha) }
 
-pub fn paint(s: bicuspid.app.stage.Stage) -> bicuspid.app.pen.Pen {
+pub fn paint(s: bicuspid.app.stage.Stage, hovered: Option<bicuspid.scene.Key> = .None) -> bicuspid.app.pen.Pen {
     let p = bicuspid.app.pen.Pen {}
     let bands = bands(s)
+    let pods = pods(s)
+    let lit = s.lit(hovered)
+    if s.is_expected { blueprint(s, mut p) }
     links(s, mut p)
     for band in bands { paint_band(s, band, mut p) }
     gates(s, mut p)
     lanes(s, mut p)
-    vessels(s, mut p)
+    vessels(s, pods, mut p)
+    for one in pods {
+        if lit.contains(one.pod.name) { p.frame(one.at.inset(-3.0), 11.0, 2.0, bicuspid.app.ink.FOCUS, false) }
+    }
     clients(s, mut p)
-    floor(s, mut p)
+    floor(s, lit, mut p)
     travellers(s, bands, mut p)
     clients_label(s, mut p)
     for one in s.boxes {
         match one.key {
-            .Entry(id) => if s.entry(id) is .Some(entry) { entry_label(entry, one, mut p) },
+            .Entry(id) => if s.entry(id) is .Some(entry) { entry_label(s, entry, one, mut p) },
             .Group(id) => if s.group(id) is .Some(group) {
                 if s.is_tile(id) { tile_label(s, group, one, mut p) } else { lane_label(s, group, one, mut p) }
             },
             _ => {},
         }
     }
-    for pod in pods(s) { vessel_label(s, pod, mut p) }
+    for pod in pods { vessel_label(s, pod, mut p) }
     floor_labels(s, mut p)
-    signs(s, mut p)
+    if s.scene.groups.is_empty() {
+        p.row(at(330.0, 100.0, 260.0), 0.0, [bicuspid.app.pen.Word { text: "動いているものはありません", size: 12.0, color: bicuspid.app.ink.FAINT }])
+    }
+    signs(s, pods, mut p)
+    badges(s, mut p)
+    ways(s, mut p)
+    pins(s, mut p)
+    bubbles(s, mut p)
+    if s.is_expected {
+        p.tag(bicuspid.app.pen.Tag { text: "予想図。まだ起きていません", at: bicuspid.app.ink.pt(8.0, 6.0), side: .Below, edge: bicuspid.app.ink.INFO, face: ui.FACE_SEMIBOLD, icon: .Some(.Hourglass) })
+    }
     move p
 }
 
+/// What nobody has seen yet lies on squared paper.
+fn blueprint(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
+    let step: f32 = 26.0
+    let line = dim(bicuspid.app.ink.INFO, 0.07)
+    for i in 1..=(s.width / step).to_u64() { p.plate(bicuspid.app.flow.Rect.new(i.to_f32() * step, 0.0, 1.0, s.height), 0.0, line) }
+    for i in 1..=(s.height / step).to_u64() { p.plate(bicuspid.app.flow.Rect.new(0.0, i.to_f32() * step, s.width, 1.0), 0.0, line) }
+    p.frame(bicuspid.app.flow.Rect.new(1.0, 1.0, s.width - 2.0, s.height - 2.0), 10.0, 1.5, dim(bicuspid.app.ink.INFO, 0.7), true)
+}
+
+/// The sign of a change, at the top right of what it touches.
+fn badges(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
+    for one in s.boxes {
+        let mark: Option<bicuspid.scene.Mark> = match one.key {
+            .Entry(_) => s.scene.mark(one.key),
+            .Group(id) => if s.is_tile(id) && s.group(id) is .Some(group) { s.tile_mark(group) } else { s.scene.mark(one.key) },
+            _ => .None,
+        }
+        let .Some(mark) = mark else { continue }
+        let middle = bicuspid.app.ink.pt(one.at.right() - 2.0, one.at.y + 1.0)
+        p.dot(middle, 10.0, bicuspid.app.ink.PAPER)
+        p.dot(middle, 8.0, mark_color(mark))
+        p.icon(mark_icon(mark), bicuspid.app.ink.pt(middle.x - 6.0, middle.y - 6.0), 12.0, bicuspid.app.ink.PAPER, 0.0)
+    }
+}
+
+/// Which way of an entry is the old one, and which the new.
+fn ways(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
+    for turn in s.scene.turns {
+        let .Some(gate) = s.rect(.Entry(turn.entry.clone())) else { continue }
+        let .Some(entry) = s.entry(turn.entry) else { continue }
+        for target in s.targets(entry) { way_label(s, gate, target.group, "変更後", bicuspid.app.ink.INFO, mut p) }
+        way_label(s, gate, turn.group, "変更前", bicuspid.app.ink.BAD, mut p)
+    }
+}
+
+fn way_label(s: bicuspid.app.stage.Stage, gate: bicuspid.app.flow.Rect, group: bicuspid.Id, text: str, edge: u32, mut p: bicuspid.app.pen.Pen) {
+    let .Some(lane) = s.rect(.Group(group.clone())) else { return }
+    p.tag(bicuspid.app.pen.Tag { text: text.clone(), at: way(gate, lane).at(0.5), size: 9.5, edge })
+}
+
+/// Where a thing is, or the group that stands for it.
+fn place_of(s: bicuspid.app.stage.Stage, key: bicuspid.scene.Key) -> Option<bicuspid.app.flow.Rect> {
+    if s.rect(key) is .Some(rect) { return .Some(rect) }
+    if key is .Pod(name) && s.home(name) is .Some(group) { return s.rect(.Group(group.id.clone())) }
+    .None
+}
+
+/// The numbers of the findings at what they are about, four at most.
+fn pins(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
+    // Several can be about one group, whose Pods have no place of their own.
+    let seen: Vec<(i64, i64, u64)> = []
+    for pin in s.pins {
+        let .Some(rect) = place_of(s, pin.key) else { continue }
+        let (x, y) = (rect.x.to_i64(), rect.y.to_i64())
+        let before: u64 = 0
+        let is_told = false
+        for one in seen {
+            if one.0 == x && one.1 == y { before += 1; is_told = is_told || one.2 == pin.number }
+        }
+        if is_told || before == 4 { continue }
+        seen.push((x, y, pin.number))
+        let at = bicuspid.app.flow.Rect.new(rect.x - 7.0 + before.to_f32() * 20.0, rect.y - 9.0, 20.0, 20.0)
+        p.plate(at, 10.0, bicuspid.app.ink.PAPER)
+        p.plate(at.inset(2.0), 8.0, level_color(pin.level))
+        p.centred(at, bicuspid.app.pen.Word { text: "${pin.number}", size: 10.0, face: ui.FACE_SEMIBOLD, color: bicuspid.app.ink.PAPER })
+    }
+}
+
+fn bubbles(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
+    for bubble in s.bubbles {
+        let .Some(rect) = s.rect(bubble.key) else { continue }
+        let age = s.clock - bubble.since
+        // Below an entry is nothing, and above it are the clients.
+        let is_below = bubble.key is .Entry(_)
+        p.tag(bicuspid.app.pen.Tag {
+            text: bubble.text.clone(),
+            at: bicuspid.app.ink.pt(rect.middle().x, if is_below { rect.bottom() + 4.0 } else { std.f32.max(rect.y - 3.0, 24.0) }),
+            side: if is_below { .Below } else { .Above },
+            // Next to an entry stands what it leads to.
+            most: if is_below { std.f32.min(rect.w + 60.0, 230.0) } else { std.f32.max(rect.w, 230.0) },
+            edge: event_color(bubble.kind),
+            alpha: std.f32.clamp(std.f32.min(age * 4.0, (bicuspid.app.stage.BUBBLE - age) * 2.0), 0.0, 1.0),
+        })
+    }
+}
+
 /// A Pod in the picture, with its group.
-struct Shown { group: bicuspid.scene.Group, pod: bicuspid.scene.Replica, at: bicuspid.app.flow.Rect, alpha: f32 }
+struct Shown {
+    group: bicuspid.scene.Group
+    pod: bicuspid.scene.Replica
+    at: bicuspid.app.flow.Rect
+    alpha: f32
+    hue: u32
+    mark: Option<bicuspid.scene.Mark>
+}
 
 fn pods(s: bicuspid.app.stage.Stage) -> Vec<Shown> {
     let all: Vec<Shown> = []
@@ -75,7 +223,15 @@ fn pods(s: bicuspid.app.stage.Stage) -> Vec<Shown> {
         let .Pod(name) = one.key else { continue }
         let .Some(group) = s.home(name) else { continue }
         for pod in group.pods {
-            if pod.name == name { all.push(Shown { group: group.to_owned(), pod: pod.clone(), at: one.at, alpha: one.alpha }) }
+            if pod.name != name { continue }
+            all.push(Shown {
+                group: group.to_owned(),
+                pod: pod.clone(),
+                at: one.at,
+                alpha: s.shade(one.key, one.alpha),
+                hue: pod_hue(s, group, pod),
+                mark: s.scene.mark(one.key),
+            })
         }
     }
     all
@@ -117,7 +273,7 @@ fn bands(s: bicuspid.app.stage.Stage) -> Vec<Band> {
 }
 
 fn paint_band(s: bicuspid.app.stage.Stage, band: Band, mut p: bicuspid.app.pen.Pen) {
-    let hue = s.hue(band.id)
+    let hue = s.tint(.Group(band.id.clone()), band.id)
     // Nobody knows how many, so no width may say so.
     let .Some(width) = band.width else {
         p.curve(band.curve, 2.0, dim(bicuspid.app.ink.UNKNOWN, 0.8), 5.0)
@@ -144,7 +300,7 @@ fn links(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
         let way = bicuspid.scene.Link { from: home(s, link.from), to: home(s, link.to) }
         if way.from != way.to && !ways.contains(way) { ways.push(move way) }
     }
-    let heads: Vec<bicuspid.app.ink.Curve> = []
+    let heads: Vec<(bicuspid.app.ink.Curve, u32)> = []
     for way in ways {
         let .Some(a) = s.rect(way.from) else { continue }
         let .Some(b) = s.rect(way.to) else { continue }
@@ -158,10 +314,13 @@ fn links(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
         } else {
             bicuspid.app.ink.Curve.upright(bicuspid.app.ink.pt(from.x, a.y), bicuspid.app.ink.pt(to.x, b.bottom() + 5.0))
         }
-        p.curve(curve, 1.2, dim(bicuspid.app.ink.FAINT, 0.55), 0.0)
-        heads.push(curve)
+        let is_new = s.scene.mark(way.from) is .Some(.Adds) || s.scene.mark(way.to) is .Some(.Adds)
+        let color = if is_new { bicuspid.app.ink.GOOD } else { bicuspid.app.ink.FAINT }
+        let alpha = std.f32.min(s.shade(way.from, 1.0), s.shade(way.to, 1.0))
+        p.curve(curve, 1.2, dim(color, 0.55 * alpha), if is_new { 4.0 } else { 0.0 })
+        heads.push((curve, dim(color, 0.8 * alpha)))
     }
-    for curve in heads { p.head(curve.to, curve.angle(0.94, 1.0), 6.0, dim(bicuspid.app.ink.FAINT, 0.8)) }
+    for head in heads { p.head(head.0.to, head.0.angle(0.94, 1.0), 6.0, head.1) }
 }
 
 /// A Pod that is called by its own name stands for its group.
@@ -181,20 +340,27 @@ fn gates(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
             let approach = bicuspid.app.ink.Curve.level(bicuspid.app.ink.pt(clients.right() + 4.0, clients.middle().y), bicuspid.app.ink.pt(gate.x - 4.0, level))
             p.curve(approach, 1.6, dim(bicuspid.app.ink.FAINT, 0.7 * one.alpha), 4.0)
         }
-        // Where its ways to the groups part.
-        let fork = bicuspid.app.ink.pt(gate.right() + 14.0, level)
-        p.line(bicuspid.app.ink.pt(gate.right(), level), fork, 3.0, dim(bicuspid.app.ink.FAINT, one.alpha))
-        let is_open = entry.targets.find_index({ id => s.group(id) is .Some(group) && group.ready() > 0 }) is .Some(_)
+        let mark = s.scene.mark(one.key)
+        let color = if mark is .Some(_) { bicuspid.app.ink.INFO } else { bicuspid.app.ink.FAINT }
+        let start = fork(gate)
+        p.line(bicuspid.app.ink.pt(gate.right(), level), start, 3.0, dim(color, one.alpha))
+        let targets = s.targets(entry)
+        let is_open = targets.find_index({ target => target.is_open }) is .Some(_)
+        let edge = match mark { .Some(mark) => mark_color(mark), .None => if is_open { bicuspid.app.ink.LINE } else { bicuspid.app.ink.BAD } }
         p.plate(gate, 12.0, bicuspid.app.ink.PAPER)
-        p.frame(gate, 12.0, 2.0, dim(if is_open { bicuspid.app.ink.LINE } else { bicuspid.app.ink.BAD }, one.alpha), false)
-        for target in entry.targets {
-            let .Some(group) = s.group(target) else { continue }
-            let .Some(lane) = s.rect(.Group(target.clone())) else { continue }
-            // The side of the lane that is nearer to the entry.
-            let near = if lane.middle().y < level { lane.bottom() - 16.0 } else { lane.y + 16.0 }
-            let way = bicuspid.app.ink.Curve.level(fork, bicuspid.app.ink.pt(lane.x - 5.0, near))
-            if group.ready() > 0 {
-                let hue = s.hue(target)
+        p.frame(gate, 12.0, 2.0, dim(edge, s.shade(one.key, one.alpha)), false)
+        let is_turned = false
+        for turn in s.scene.turns {
+            if turn.entry != id { continue }
+            is_turned = true
+            if s.rect(.Group(turn.group.clone())) is .Some(lane) { p.curve(way(gate, lane), 3.0, dim(bicuspid.app.ink.BAD, 0.7 * one.alpha), 6.0) }
+        }
+        for target in targets {
+            let .Some(lane) = s.rect(.Group(target.group.clone())) else { continue }
+            let way = way(gate, lane)
+            if target.is_open {
+                // Grey as well, when neither it nor the group is at issue.
+                let hue = if s.is_aside(one.key) { s.tint(.Group(target.group.clone()), target.group) } else { s.hue(target.group) }
                 let below = dim(hue, 0.35 * one.alpha)
                 p.curve(way, 5.0, below, 0.0)
                 for t in s.stream(3, 1.6) {
@@ -217,24 +383,61 @@ fn gates(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
                 }
             }
         }
+        // Like the points of a railway.
+        if is_turned {
+            p.dot(start, 7.0, bicuspid.app.ink.PAPER)
+            p.ring(start, 7.0, 2.5, dim(color, one.alpha))
+            p.dot(start, 2.5, dim(color, one.alpha))
+        }
     }
+}
+
+/// Where an entry's ways to the groups part.
+fn fork(gate: bicuspid.app.flow.Rect) -> bicuspid.app.ink.Pt { bicuspid.app.ink.pt(gate.right() + 14.0, gate.middle().y) }
+
+fn way(gate: bicuspid.app.flow.Rect, lane: bicuspid.app.flow.Rect) -> bicuspid.app.ink.Curve {
+    // The side of the lane that is nearer to the entry.
+    let near = if lane.middle().y < gate.middle().y { lane.bottom() - 16.0 } else { lane.y + 16.0 }
+    bicuspid.app.ink.Curve.level(fork(gate), bicuspid.app.ink.pt(lane.x - 5.0, near))
 }
 
 fn lanes(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
     for one in s.boxes {
         let .Group(id) = one.key else { continue }
         let .Some(group) = s.group(id) else { continue }
+        let alpha = s.shade(one.key, one.alpha)
         if s.is_tile(id) {
-            p.plate(one.at, 8.0, bicuspid.app.ink.PAPER)
             let is_broken = group.pods.find_index({ pod => pod.state is .Problem }) is .Some(_)
-            p.frame(one.at, 8.0, 1.0, dim(if is_broken { bicuspid.app.ink.BAD } else { bicuspid.app.ink.LINE }, one.alpha), false)
+            let mark = s.tile_mark(group)
+            let edge = if is_broken { bicuspid.app.ink.BAD } else { match mark { .Some(mark) => mark_color(mark), .None => bicuspid.app.ink.LINE } }
+            p.plate(one.at, 8.0, bicuspid.app.ink.PAPER)
+            p.frame(one.at, 8.0, 1.0, dim(edge, alpha), mark is .Some(.Adds))
+            tile_lights(group, one.at, alpha, mut p)
         } else if group.role is .Serving {
-            let hue = s.hue(id)
-            p.plate(one.at, 12.0, dim(hue, 0.08 * one.alpha))
-            p.frame(one.at, 12.0, 2.0, dim(hue, one.alpha), false)
+            let hue = s.tint(one.key, id)
+            p.plate(one.at, 12.0, dim(hue, 0.08 * alpha))
+            p.frame(one.at, 12.0, 2.0, dim(hue, alpha), false)
         } else {
-            p.plate(one.at, 12.0, dim(bicuspid.app.ink.FILL, 0.35 * one.alpha))
-            p.frame(one.at, 12.0, 1.0, dim(bicuspid.app.ink.LINE, one.alpha), !(group.role is .Internal))
+            p.plate(one.at, 12.0, dim(bicuspid.app.ink.FILL, 0.35 * alpha))
+            p.frame(one.at, 12.0, 1.0, dim(bicuspid.app.ink.LINE, alpha), !(group.role is .Internal))
+        }
+    }
+}
+
+/// How many Pods a tile has a light for.
+const LIGHTS: u64 = 8
+
+/// A light for every Pod of a tile.
+fn tile_lights(group: bicuspid.scene.Group, at: bicuspid.app.flow.Rect, alpha: f32, mut p: bicuspid.app.pen.Pen) {
+    p.plate(bicuspid.app.flow.Rect.new(at.x + 8.0, at.middle().y - 16.0, 32.0, 32.0), 6.0, dim(bicuspid.app.ink.FILL, alpha))
+    for i in 0..std.num.min(group.pods.len(), LIGHTS) {
+        let middle = bicuspid.app.ink.pt(at.x + 51.0 + i.to_f32() * 10.0, at.middle().y + 9.0)
+        let state = group.pods[i].state
+        match state {
+            .Ready => p.dot(middle, 3.0, dim(bicuspid.app.ink.GOOD, alpha)),
+            // Left alone, like everything that is grey.
+            .Planned(.Keeps) => p.dot(middle, 3.0, dim(bicuspid.app.ink.FAINT, alpha)),
+            _ => p.ring(middle, 3.0, 1.0, dim(state_color(state), alpha)),
         }
     }
 }
@@ -245,21 +448,20 @@ fn corner(at: bicuspid.app.flow.Rect) -> f32 { if at.h < bicuspid.app.flow.WORDS
 fn inside(at: bicuspid.app.flow.Rect) -> bicuspid.app.flow.Rect { at.inset(if at.h < bicuspid.app.flow.WORDS { 2.0 } else { 3.0 }) }
 
 /// Every Pod as a vessel, as full as what is counted for it.
-fn vessels(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
-    let pods = pods(s)
+fn vessels(s: bicuspid.app.stage.Stage, pods: Vec<Shown>, mut p: bicuspid.app.pen.Pen) {
     let most = s.most()
     for one in pods {
         p.plate(one.at, corner(one.at), bicuspid.app.ink.PAPER)
         // Only whose it is, and of which version.
         if s.amount(one.group, one.pod) is .NotCounted {
-            let is_there = one.pod.state is .Ready | .Problem
-            p.plate(inside(one.at), corner(one.at) - 2.0, dim(pod_hue(s, one), (if is_there { 0.18 } else { 0.06 }) * one.alpha))
+            let is_there = !one.pod.state.is_coming() && !one.pod.state.is_leaving()
+            p.plate(inside(one.at), corner(one.at) - 2.0, dim(one.hue, (if is_there { 0.18 } else { 0.06 }) * one.alpha))
         }
     }
     for one in pods {
         let .Known(count) = s.amount(one.group, one.pod) else { continue }
         let strength: f32 = if one.pod.state.is_leaving() { 0.3 } else { 0.42 }
-        p.liquid(inside(one.at), count / most * 0.92, s.clock + one.at.x * 0.05, dim(pod_hue(s, one), strength * one.alpha))
+        p.liquid(inside(one.at), count / most * 0.92, s.beat() + one.at.x * 0.05, dim(one.hue, strength * one.alpha))
     }
     for one in pods {
         let is_unknown = s.amount(one.group, one.pod) is .Unknown
@@ -270,9 +472,16 @@ fn vessels(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
         for one in pods {
             let state = one.pod.state
             if (state.is_coming() || state.is_leaving()) != is_broken { continue }
-            let color = if state is .Ready | .Missing { bicuspid.app.ink.LINE } else { state_color(state) }
-            p.frame(one.at, corner(one.at), if state is .Ready { 1.0 } else { 2.0 }, dim(color, one.alpha), is_broken)
-            if state is .Problem {
+            let color = match (state, one.mark) {
+                (.Problem, _) => bicuspid.app.ink.BAD,
+                (_, .Some(mark)) => mark_color(mark),
+                (.Draining, _) => bicuspid.app.ink.WARN,
+                (.Starting, _) => bicuspid.app.ink.INFO,
+                _ => bicuspid.app.ink.LINE,
+            }
+            let is_quiet = one.mark is .None && state is .Ready | .Planned(_)
+            p.frame(one.at, corner(one.at), if is_quiet { 1.0 } else { 2.0 }, dim(color, one.alpha), is_broken)
+            if state is .Problem && !s.is_still {
                 let beat = std.f32.fract(s.clock * 1.2)
                 p.frame(one.at.inset(-beat * 9.0), 9.0 + beat * 9.0, 2.0, dim(bicuspid.app.ink.BAD, 1.0 - beat), false)
             }
@@ -281,9 +490,9 @@ fn vessels(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
 }
 
 /// The colour of its group, paler for a Pod of an earlier version.
-fn pod_hue(s: bicuspid.app.stage.Stage, one: Shown) -> u32 {
-    let hue = s.hue(one.group.id)
-    if one.pod.is_old { bicuspid.app.ink.mix(hue, bicuspid.app.ink.FAINT, 0.6) } else { hue }
+fn pod_hue(s: bicuspid.app.stage.Stage, group: bicuspid.scene.Group, pod: bicuspid.scene.Replica) -> u32 {
+    let hue = s.tint(.Pod(pod.name.clone()), group.id)
+    if pod.is_old { bicuspid.app.ink.mix(hue, bicuspid.app.ink.FAINT, 0.6) } else { hue }
 }
 
 /// How many clients a dot stands for.
@@ -316,8 +525,8 @@ fn clients(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
         upto += share / per
         while index < count && index.to_f32() < std.f32.round(upto) {
             let spot = bicuspid.app.ink.heap(index, count, radius - size - 5.0)
-            let sway = std.f32.sin(s.clock * 1.3 + index.to_f32()) * 0.8
-            p.dot(bicuspid.app.ink.pt(middle.x + spot.x + sway, middle.y + spot.y), size, s.hue(group.id))
+            let sway = if s.is_still { 0.0 } else { std.f32.sin(s.clock * 1.3 + index.to_f32()) * 0.8 }
+            p.dot(bicuspid.app.ink.pt(middle.x + spot.x + sway, middle.y + spot.y), size, s.tint(.Group(group.id.clone()), group.id))
             index += 1
         }
     }
@@ -374,7 +583,7 @@ fn chips(s: bicuspid.app.stage.Stage) -> Vec<Chip> {
     chips
 }
 
-fn floor(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
+fn floor(s: bicuspid.app.stage.Stage, lit: Vec<str>, mut p: bicuspid.app.pen.Pen) {
     let nodes = nodes(s)
     for one in s.boxes {
         let .Zone(name) = one.key else { continue }
@@ -386,18 +595,23 @@ fn floor(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
         let .Node(name) = one.key else { continue }
         let is_ready = nodes.find_index({ node => node.node == name && node.ready }) is .Some(_)
         p.plate(one.at, 7.0, bicuspid.app.ink.PAPER)
-        p.frame(one.at, 7.0, 1.0, dim(if is_ready { bicuspid.app.ink.LINE } else { bicuspid.app.ink.BAD }, one.alpha), false)
+        p.frame(one.at, 7.0, 1.0, dim(if is_ready { bicuspid.app.ink.LINE } else { bicuspid.app.ink.BAD }, s.shade(one.key, one.alpha)), false)
     }
     for chip in chips(s) {
         let .Some(group) = s.home(chip.pod) else { continue }
         for pod in group.pods {
             if pod.name != chip.pod { continue }
-            let hue = s.hue(group.id)
+            let key = bicuspid.scene.Key.Pod(pod.name.clone())
+            let hue = s.tint(key, group.id)
+            let alpha = std.f32.max(s.shade(key, 1.0), 0.4)
+            let mark = s.scene.mark(key)
             let is_moving = pod.state.is_coming() || pod.state.is_leaving()
-            let is_quiet = pod.state is .Ready
-            p.plate(chip.at, 5.0, dim(hue, if is_moving { 0.05 } else { 0.14 }))
-            p.frame(chip.at, 5.0, 1.0, if is_quiet { dim(hue, 0.45) } else { state_color(pod.state) }, is_moving)
-            if chip.at.w > 40.0 { p.plate(bicuspid.app.flow.Rect.new(chip.at.x, chip.at.y + 3.0, 3.0, chip.at.h - 6.0), 1.5, hue) }
+            let is_quiet = mark is .None && !is_moving && pod.problem is .None
+            let edge = match mark { .Some(mark) => mark_color(mark), .None => if is_quiet { hue } else { state_color(pod.state) } }
+            p.plate(chip.at, 5.0, dim(hue, (if is_moving { 0.05 } else { 0.14 }) * alpha))
+            p.frame(chip.at, 5.0, 1.0, dim(edge, (if is_quiet { 0.45 } else { 1.0 }) * alpha), is_moving)
+            if chip.at.w > 40.0 { p.plate(bicuspid.app.flow.Rect.new(chip.at.x, chip.at.y + 3.0, 3.0, chip.at.h - 6.0), 1.5, dim(hue, alpha)) }
+            if lit.contains(pod.name) { p.frame(chip.at.inset(-2.0), 7.0, 2.0, bicuspid.app.ink.FOCUS, false) }
         }
     }
 }
@@ -426,7 +640,7 @@ fn clients_label(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
 }
 
 /// A way in: what people type, what it is in the cluster, and its address.
-fn entry_label(entry: bicuspid.scene.Entry, one: bicuspid.app.stage.Spot, mut p: bicuspid.app.pen.Pen) {
+fn entry_label(s: bicuspid.app.stage.Stage, entry: bicuspid.scene.Entry, one: bicuspid.app.stage.Spot, mut p: bicuspid.app.pen.Pen) {
     let name = match entry.hosts.len() {
         0 => entry.id.name.clone(),
         1 => entry.hosts[0].clone(),
@@ -437,11 +651,12 @@ fn entry_label(entry: bicuspid.scene.Entry, one: bicuspid.app.stage.Spot, mut p:
     ], ",")
     let x = one.at.x + 10.0
     let wide = one.at.w - 20.0
+    let alpha = s.shade(one.key, one.alpha)
     let y = one.at.middle().y - if entry.addresses.is_empty() { 9.0 } else { 16.0 }
-    p.row(at(x + 22.0, y, wide - 22.0), 0.0, [bicuspid.app.pen.Word { text: move name, size: 12.0, face: ui.FACE_SEMIBOLD, color: dim(bicuspid.app.ink.TEXT, one.alpha), cut: .End }])
+    p.row(at(x + 22.0, y, wide - 22.0), 0.0, [bicuspid.app.pen.Word { text: move name, size: 12.0, face: ui.FACE_SEMIBOLD, color: dim(bicuspid.app.ink.TEXT, alpha), cut: .End }])
     for line in ["${entry.id.kind}:$ports", if entry.addresses.is_empty() { "" } else { entry.addresses[0].clone() }] {
         y += if line == "" { 0.0 } else { 18.0 }
-        if line != "" { p.row(at(x, y, wide), 0.0, [mono(line, one.alpha)]) }
+        if line != "" { p.row(at(x, y, wide), 0.0, [mono(line, alpha)]) }
     }
 }
 
@@ -449,9 +664,16 @@ fn mono(text: str, alpha: f32) -> bicuspid.app.pen.Word {
     bicuspid.app.pen.Word { text: text.clone(), size: 10.0, face: ui.FACE_MONO, color: dim(bicuspid.app.ink.FAINT, alpha), cut: .End }
 }
 
-/// The Pods of a group, as in `3/4 台`.
-fn standing(group: bicuspid.scene.Group) -> str {
-    if group.pods.is_empty() { "0 台" } else { "${group.ready()}/${group.wanted()} 台" }
+/// The Pods of a group, as in `3/4 台`, or how many there will be.
+pub fn standing(group: bicuspid.scene.Group) -> str {
+    let all = group.wanted()
+    if group.pods.is_empty() { return "0 台" }
+    if group.pods.find_index({ pod => pod.state is .Planned(_) }) is .None { return "${group.ready()}/$all 台" }
+    let now: u64 = 0
+    for pod in group.pods {
+        if !(pod.state is .Planned(.Starts)) { now += 1 }
+    }
+    if now == all { "$all 台" } else { "$now → $all 台" }
 }
 
 /// What the Pods of a group carry together. What that is stands below the
@@ -464,8 +686,9 @@ fn sum(group: bicuspid.scene.Group) -> str {
 fn lane_label(s: bicuspid.app.stage.Stage, group: bicuspid.scene.Group, one: bicuspid.app.stage.Spot, mut p: bicuspid.app.pen.Pen) {
     let x = one.at.x + 10.0
     let wide = one.at.w - 20.0
-    let ink = dim(bicuspid.app.ink.TEXT, one.alpha)
-    let faint = dim(bicuspid.app.ink.FAINT, one.alpha)
+    let alpha = s.shade(one.key, one.alpha)
+    let ink = dim(bicuspid.app.ink.TEXT, alpha)
+    let faint = dim(bicuspid.app.ink.FAINT, alpha)
     // Names differ in their last letters.
     let name = bicuspid.app.pen.Word { text: group.id.name.clone(), size: 14.0, face: ui.FACE_SEMIBOLD, color: ink, cut: .Start }
     p.split(at(x + 16.0, one.at.y + 14.5, wide - 16.0), 6.0, [move name, bicuspid.app.pen.Word { text: sum(group), size: 10.5, face: ui.FACE_SEMIBOLD, color: ink }])
@@ -480,38 +703,41 @@ fn lane_label(s: bicuspid.app.stage.Stage, group: bicuspid.scene.Group, one: bic
         text: role,
         size: 10.5,
         face: if serves { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },
-        color: if serves { dim(s.hue(group.id), one.alpha) } else { faint },
+        color: if serves { dim(s.tint(one.key, group.id), alpha) } else { faint },
     })
     p.split(at(x, one.at.y + 34.0, wide), 6.0, move words)
-    if group.pods.is_empty() {
+    if group.pods.is_empty() && !is_emptying(s, group.id) {
         p.row(at(x, one.at.y + bicuspid.app.flow.HEAD + 8.0, wide), 0.0, [bicuspid.app.pen.Word { text: "Pod はありません", size: 12.0, color: faint }])
     }
 }
 
+/// Whether the last Pods of a group are still on their way out.
+fn is_emptying(s: bicuspid.app.stage.Stage, id: bicuspid.Id) -> bool {
+    let .Some(old) = s.old.group(id) else { return false }
+    old.pods.find_index({ pod => s.rect(.Pod(pod.name.clone())) is .Some(_) }) is .Some(_)
+}
+
 /// A workload in small.
 fn tile_label(s: bicuspid.app.stage.Stage, group: bicuspid.scene.Group, one: bicuspid.app.stage.Spot, mut p: bicuspid.app.pen.Pen) {
-    let ink = dim(bicuspid.app.ink.TEXT, one.alpha)
-    let faint = dim(bicuspid.app.ink.FAINT, one.alpha)
-    let x = one.at.x + 26.0
-    let wide = one.at.w - 34.0
-    p.split(at(x, one.at.y + 15.0, wide), 6.0, [
-        bicuspid.app.pen.Word { text: group.id.name.clone(), size: 12.0, face: ui.FACE_SEMIBOLD, color: ink, cut: .Start },
-        bicuspid.app.pen.Word { text: sum(group), size: 10.0, color: ink },
-    ])
-    p.split(at(x, one.at.y + 33.0, wide), 6.0, [
-        bicuspid.app.pen.Word { text: group.tag.clone(), size: 10.0, face: ui.FACE_MONO, color: faint, cut: .End },
-        bicuspid.app.pen.Word { text: standing(group), size: 10.0, color: faint },
-    ])
+    let alpha = s.shade(one.key, one.alpha)
+    let x = one.at.x + 48.0
+    let wide = one.at.w - 56.0
+    p.row(at(x, one.at.middle().y - 8.0, wide), 0.0, [bicuspid.app.pen.Word { text: group.id.name.clone(), size: 12.0, color: dim(bicuspid.app.ink.TEXT, alpha), cut: .Start }])
+    let lights = std.num.min(group.pods.len(), LIGHTS).to_f32() * 10.0
+    let text = if group.role is .Stopped && group.pods.is_empty() { group.role.label() } else { standing(group) }
+    p.row(at(x + lights, one.at.middle().y + 9.0, wide - lights), 0.0, [bicuspid.app.pen.Word { text, size: 10.0, color: dim(bicuspid.app.ink.FAINT, alpha), cut: .End }])
 }
 
 /// What is counted for a Pod as a bare number, if it is counted at all.
 fn number(one: Shown) -> str {
-    if !one.group.is_measured { "" } else if one.pod.state is .Missing { "–" } else { match one.pod.load { .Some(count) => "$count", .None => "?" } }
+    if !one.group.is_measured { return "" }
+    if one.pod.state is .Missing || one.pod.state is .Planned(.Starts) { return "–" }
+    match one.pod.load { .Some(count) => "$count", .None => "?" }
 }
 
 /// What there is to say of a Pod that its sign does not.
 fn note(one: Shown) -> str {
-    if !(one.pod.state is .Ready) { return one.pod.state.label() }
+    if !(one.pod.state is .Ready) && !(one.pod.state is .Planned(.Keeps)) { return one.pod.state.label() }
     if one.group.pods.find_index({ pod => pod.is_old }) is .Some(_) { one.pod.tag.clone() } else { "" }
 }
 
@@ -628,7 +854,7 @@ fn floor_top(s: bicuspid.app.stage.Stage) -> f32 {
     top
 }
 
-fn signs(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
+fn signs(s: bicuspid.app.stage.Stage, pods: Vec<Shown>, mut p: bicuspid.app.pen.Pen) {
     if s.rect(.Clients) is .Some(circle) {
         let middle = circle.middle()
         p.icon(.Users, bicuspid.app.ink.pt((circle.right() + 24.0) / 2.0 - 27.0, circle.bottom() + 8.0), 14.0, bicuspid.app.ink.TEXT, 0.0)
@@ -641,7 +867,7 @@ fn signs(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
             .Entry(id) => {
                 let .Some(entry) = s.entry(id) else { continue }
                 let y = r.middle().y - if entry.addresses.is_empty() { 9.0 } else { 16.0 }
-                p.icon(if entry.is_outside { .Globe } else { .LogIn }, bicuspid.app.ink.pt(r.x + 10.0, y - 8.0), 16.0, dim(bicuspid.app.ink.TEXT, one.alpha), 0.0)
+                p.icon(if entry.is_outside { .Globe } else { .LogIn }, bicuspid.app.ink.pt(r.x + 10.0, y - 8.0), 16.0, dim(bicuspid.app.ink.TEXT, s.shade(one.key, one.alpha)), 0.0)
             },
             .Node(name) => {
                 if bicuspid.app.floor.Grain.of(s.to.fit) is .Bare { continue }
@@ -653,15 +879,43 @@ fn signs(s: bicuspid.app.stage.Stage, mut p: bicuspid.app.pen.Pen) {
     }
     let top = floor_top(s)
     if top < std.f32.MAX { p.icon(.MapPinned, bicuspid.app.ink.pt(8.0, top - 20.0), 14.0, bicuspid.app.ink.FAINT, 0.0) }
-    for one in pods(s) {
+    for one in pods {
         if one.at.h < bicuspid.app.flow.WORDS { continue }
-        let turn = if one.pod.state is .Starting { std.f32.fract(s.clock / 1.4) * 6.2831855 } else { 0.0 }
+        let turn = if one.pod.state is .Starting && !s.is_still { std.f32.fract(s.clock / 1.4) * 6.2831855 } else { 0.0 }
         p.icon(state_icon(one.pod.state), bicuspid.app.ink.pt(one.at.right() - 18.0, one.at.y + 4.0), 14.0, dim(state_color(one.pod.state), one.alpha), turn)
     }
     // What tells the groups apart.
     for one in s.boxes {
         let .Group(id) = one.key else { continue }
-        let y = if s.is_tile(id) { 10.0 } else { 9.5 }
-        p.plate(bicuspid.app.flow.Rect.new(one.at.x + 10.0, one.at.y + y, 10.0, 10.0), 4.0, dim(s.hue(id), one.alpha))
+        let alpha = s.shade(one.key, one.alpha)
+        if s.is_tile(id) {
+            p.icon(part(id.name), bicuspid.app.ink.pt(one.at.x + 16.0, one.at.middle().y - 8.0), 16.0, dim(bicuspid.app.ink.TEXT, alpha), 0.0)
+        } else {
+            p.plate(bicuspid.app.flow.Rect.new(one.at.x + 10.0, one.at.y + 9.5, 10.0, 10.0), 4.0, dim(s.tint(one.key, id), alpha))
+        }
+    }
+}
+
+fn has(name: str, words: Vec<str>) -> bool { words.any({ word => name.contains(word) }) }
+
+/// What a workload does, as far as its name says.
+pub fn part(name: str) -> bicuspid.app.icons.Icon {
+    if has(name, ["redis", "cache", "db", "sql", "store", "mongo", "qdrant"]) { return .Database }
+    if has(name, ["auth", "token", "vault"]) { return .ShieldCheck }
+    if has(name, ["bot", "agent"]) { return .Bot }
+    if has(name, ["record", "video", "media"]) { return .Clapperboard }
+    if has(name, ["gateway", "proxy", "nginx", "envoy"]) { return .Router }
+    if has(name, ["web", "front"]) { return .Monitor }
+    .Box
+}
+
+pub fn key_icon(key: bicuspid.scene.Key) -> bicuspid.app.icons.Icon {
+    match key {
+        .Clients => .Users,
+        .Entry(_) => .Globe,
+        .Group(id) => part(id.name),
+        .Pod(_) => .Container,
+        .Node(_) => .Server,
+        .Zone(_) => .MapPin,
     }
 }

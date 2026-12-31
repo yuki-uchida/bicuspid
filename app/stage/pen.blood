@@ -31,9 +31,27 @@ pub struct Word {
 /// right when `is_split`.
 struct Row { at: bicuspid.app.flow.Rect, words: Vec<Word>, gap: f32, is_split: bool, is_centred: bool }
 
+/// Where a tag stands: with its middle at a point, or above or below it.
+@derive(Copy, Eq)
+pub enum Side { Middle, Above, Below }
+
+/// Words in a frame of their own, which is as large as they need.
+pub struct Tag {
+    pub text: str
+    pub at: bicuspid.app.ink.Pt
+    pub side: Side = .Middle
+    pub size: f32 = 11.0
+    /// It has more than one line when it would be wider.
+    pub most: f32 = 230.0
+    pub edge: u32 = bicuspid.app.ink.LINE
+    pub face: u8 = ui.FACE_REGULAR
+    pub alpha: f32 = 1.0
+    pub icon: Option<bicuspid.app.icons.Icon> = .None
+}
+
 /// The window draws one kind after the other in each layer.
 @derive(Copy, Eq)
-enum Kind { Rects, Tris, Strokes, Rows }
+enum Kind { Rects, Tris, Strokes, Rows, Tags }
 
 struct Layer {
     kind: Kind
@@ -43,6 +61,7 @@ struct Layer {
     /// How many strokes the canvas makes of them at most.
     weight: u64 = 0
     rows: Vec<Row> = []
+    tags: Vec<Tag> = []
 }
 
 pub struct Pen { layers: Vec<Layer> = [] }
@@ -214,6 +233,40 @@ pub fn Pen.centred(mut p: Pen, at: bicuspid.app.flow.Rect, move word: Word) {
     p.layers[layer].rows.push(Row { at, words: [move word], gap: 0.0, is_split: false, is_centred: true })
 }
 
+pub fn Pen.tag(mut p: Pen, move tag: Tag) {
+    let layer = p.on(.Tags, 0)
+    p.layers[layer].tags.push(move tag)
+}
+
+/// Frames the words, once the window knows how long they are, and gives the
+/// place of its icon.
+fn Tag.show<Msg>(t: Tag, mut v: ui.View<Msg>, width: f32) -> Option<bicuspid.app.ink.Pt> {
+    let font = ui.Font { size_pt: t.size, face: t.face, explicit_face: true }
+    let (pad, line) = (t.size * 0.7, t.size * 1.4)
+    let before = if t.icon is .Some(_) { t.size + 5.0 } else { 0.0 }
+    let needed = v.measure_text(t.text, font) + 2.0
+    let room = std.f32.min(t.most, width - 4.0) - 2.0 * pad - before
+    // A word that is cut leaves room at the end of a line.
+    let lines = if needed <= room { 1.0 } else { std.f32.min(std.f32.ceil(needed * 1.06 / room), 4.0) }
+    let wide = std.f32.min(needed, room) + 2.0 * pad + before
+    let high = lines * line + pad * 0.6
+    let x = std.f32.clamp(t.at.x - wide / 2.0, 2.0, std.f32.max(width - wide - 2.0, 2.0))
+    let y = match t.side {
+        .Middle => t.at.y - high / 2.0,
+        .Above => std.f32.max(t.at.y - high, 2.0),
+        .Below => t.at.y,
+    }
+    let edge = bicuspid.app.ink.on_paper(t.edge, t.alpha)
+    v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, wide, high), fill: color(bicuspid.app.ink.RAISED), radius: std.f32.min(high / 2.0, 9.0), border_w: 1.0, border_color: color(edge) })
+    v.paint_text(t.text, ui.PaintText {
+        at: ui.Rect.new(x + pad + before, y + pad * 0.3, std.f32.min(needed, room) + 2.0, lines * line),
+        color: color(bicuspid.app.ink.on_paper(bicuspid.app.ink.TEXT, t.alpha)),
+        font: ui.Font { line_height: line, ..font },
+    })
+    if t.icon is .None { return .None }
+    .Some(bicuspid.app.ink.pt(x + pad, y + (high - t.size) / 2.0))
+}
+
 fn on(p: bicuspid.app.ink.Pt) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x, p.y) }
 
 fn Stroke.draw(s: Stroke, mut c: ui.canvas.Ctx) {
@@ -248,6 +301,11 @@ fn Word.within<Msg>(w: Word, mut v: ui.View<Msg>, room: f32) -> str {
     if w.cut is .Start { "…$kept" } else { "$kept…" }
 }
 
+/// The whole word when there is room for it, and else as much as fits.
+pub fn Word.up_to<Msg>(w: Word, mut v: ui.View<Msg>, room: f32) -> str {
+    if v.measure_text(w.text, w.font()) <= room { w.text.clone() } else { w.within(mut v, room) }
+}
+
 fn Row.show<Msg>(r: Row, mut v: ui.View<Msg>) {
     let widths: Vec<f32> = []
     let needed = r.gap * (r.words.len() - 1).to_f32()
@@ -275,11 +333,17 @@ fn Row.show<Msg>(r: Row, mut v: ui.View<Msg>) {
 }
 
 pub fn Pen.show<Msg>(p: Pen, mut v: ui.View<Msg>, width: f32, height: f32) {
+    // The icons of the tags, whose place is known only while they are drawn.
+    let signs = Pen {}
     for i in 0..p.layers.len() {
         let layer: view Layer = p.layers[i]
         v.stack_ix(i, ui.Box.fixed(width, height)) { mut v =>
             for one in layer.rects { v.paint_rect(one) }
             for row in layer.rows { row.show(mut v) }
+            for tag in layer.tags {
+                let place = tag.show(mut v, width)
+                if place is .Some(at) && tag.icon is .Some(icon) { signs.icon(icon, at, tag.size, tag.edge, 0.0) }
+            }
             v.tris(layer.tris[..])
             if layer.strokes.len() > 0 {
                 v.canvas("lines", ui.Size { w: width, h: height }) { mut c, _ =>
@@ -287,5 +351,8 @@ pub fn Pen.show<Msg>(p: Pen, mut v: ui.View<Msg>, width: f32, height: f32) {
                 }
             }
         }
+    }
+    if signs.layers.len() > 0 {
+        v.stack("signs", ui.Box.fixed(width, height)) { mut v => signs.show(mut v, width, height) }
     }
 }

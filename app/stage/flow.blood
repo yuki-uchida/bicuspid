@@ -216,15 +216,18 @@ fn beside(scene: bicuspid.scene.Scene, entry: bicuspid.scene.Entry, frame: Frame
 /// The densest arrangement that is needed for `room`, beginning with `fit`.
 pub fn arrange(scene: bicuspid.scene.Scene, width: f32, room: f32, fit: u64) -> Frame {
     let fit = std.num.min(fit, FITS.len() - 1)
-    let frame = lay(scene, width, room, fit)
+    let frame = lay(scene, width, room, fit, true)
     while frame.height > room && fit + 1 < FITS.len() {
         fit += 1
-        frame = lay(scene, width, room, fit)
+        frame = lay(scene, width, room, fit, true)
     }
     frame
 }
 
-fn lay(scene: bicuspid.scene.Scene, width: f32, room: f32, fit: u64) -> Frame {
+/// Only the groups and how one reaches them.
+pub fn brief(scene: bicuspid.scene.Scene, width: f32) -> Frame { lay(scene, width, 0.0, 3, false) }
+
+fn lay(scene: bicuspid.scene.Scene, width: f32, room: f32, fit: u64, has_floor: bool) -> Frame {
     let is_served = scene.groups.find_index({ group => group.role is .Serving }) is .Some(_)
     let is_open = scene.entries.len() > 0 || is_served
     let across = std.f32.clamp(width * 0.1, 72.0, 108.0)
@@ -251,7 +254,7 @@ fn lay(scene: bicuspid.scene.Scene, width: f32, room: f32, fit: u64) -> Frame {
     for one in tall { field = max(field, one) }
     field = max(field, step * gates.to_f32())
     if is_open { field = max(field, across + 60.0) }
-    let floor = bicuspid.app.floor.arrange(scene, width, bicuspid.app.floor.Grain.of(fit))
+    let floor = if has_floor { bicuspid.app.floor.arrange(scene, width, bicuspid.app.floor.Grain.of(fit)) } else { bicuspid.app.floor.Floor {} }
     let needed = TOP + field + 24.0 + floor.height
     // Airy when there is room for it, but one picture and not two.
     field += std.f32.clamp(room - needed, 0.0, 220.0)

@@ -1,0 +1,136 @@
+/// 現状: what runs right now, and where.
+namespace bicuspid.app
+
+/// An answer usually takes a second or two.
+const SLOW: u64 = 10
+
+/// How wide the text of a page may be.
+fn App.inner(a: App) -> f32 { a.wide() - 32.0 }
+
+fn App.has_infra(a: App, space: Space) -> bool {
+    space.infra is .Ready(_) || space.environment is .Some(environment) && environment.terraform is .Some(_)
+}
+
+fn App.now_sheet(a: App, space: Space) -> Sheet {
+    if space.watch is .None { return Sheet { has_body: true, more: if a.has_infra(space) { "インフラ" } else { "" } } }
+    Sheet { has_top: true, has_body: a.settings.look is .List, more: if a.has_infra(space) { "インフラ" } else { "" } }
+}
+
+fn App.now_top(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    a.lost(space, mut v)
+    let .Some(watch) = space.watch else { return }
+    prose(mut v, "summary", watch.scene().summary(), 14.0, bicuspid.app.ink.TEXT, ui.FACE_MEDIUM)
+    let live: view bicuspid.live.Live = watch.last
+    if live.load is .Some(load) && load.counts.reason() is .Some(reason) { alert(mut v, "unread-load", bicuspid.app.ink.WARN, "${load.name}を読めていません", reason.to_owned()) }
+    if live.nodes.reason() is .Some(reason) { alert(mut v, "unread-nodes", bicuspid.app.ink.WARN, "ノードを読めていません", reason.to_owned()) }
+}
+
+fn App.now_body(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let .Some(watch) = space.watch else { return a.waiting(space, mut v) }
+    let scene = watch.scene()
+    release_list(scene, space.tints, most_load(scene), a.inner(), mut v)
+    let has_others = scene.groups.find_index({ group => !scene.front.contains(group.id) }) is .Some(_)
+    let room = a.inner() - if has_others { 336.0 } else { 0.0 }
+    v.row("beside", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+        v.col("nodes", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v => places(scene, space.tints, room, mut v) }
+        if has_others { v.col("rest", ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug }) { mut v => others(scene, mut v) } }
+    }
+}
+
+/// Nothing has been read yet.
+fn App.waiting(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    if space.lost is .Some(_) {
+        a.lost(space, mut v)
+    } else if space.playback is .Some(_) {
+        muted(mut v, "nothing", "このファイルにはクラスタの状態が入っていません。「変更」を見てください。")
+    } else {
+        busy(mut v, "reading", "クラスタを読んでいます")
+    }
+}
+
+fn busy(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        ui.kit.spinner(mut v, "busy", 14.0, bicuspid.app.pen.color(bicuspid.app.ink.TEXT))
+        muted(mut v, "text", text)
+    }
+}
+
+/// Why the cluster cannot be read, and what to do about it.
+fn App.lost(a: App, space: Space, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let seen: Option<str> = match space.live() { .Some(live) => .Some(clock(live.taken_at)), .None => .None }
+    let .Some(reason) = space.lost else {
+        let .Some(since) = space.reading else { return }
+        let waited = (std.sys.Clock.now() - since) / 1000000000
+        if waited >= SLOW { alert(mut v, "slow", bicuspid.app.ink.WARN, "クラスタの応答を待っています（$waited 秒）", if seen is .Some(seen) { "下は $seen の状態です。" } else { "" }) }
+        return
+    }
+    let title = match seen {
+        .Some(seen) => "$seen を最後に、クラスタを読めていません。下はそのときの状態です",
+        .None => "クラスタを読めません",
+    }
+    alert(mut v, "lost", bicuspid.app.ink.BAD, title, reason)
+    button(mut v, "diagnose", Button { label: "原因を調べる", icon: .Some(.Search), is_small: true, is_busy: space.checks.is_busy() }, .Diagnose)
+    if space.checks is .Ready(checks) {
+        v.col("checks", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for i in 0..checks.len() {
+                let (color, text) = match checks[i].result { .Ok(text) => (bicuspid.app.ink.GOOD, text.clone()), .Err(text) => (bicuspid.app.ink.BAD, text.clone()) }
+                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    chip(mut v, "name", checks[i].name, color)
+                    prose(mut v, "text", text)
+                }
+            }
+        }
+    }
+}
+
+fn App.now_more(a: App, space: Space, mut v: ui.View<Msg>) {
+    card(mut v, "infra", { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.col("title", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                heading(mut v, "title", "インフラ")
+                muted(mut v, "note", "Terraform が最後に確認した状態です。いまの Google Cloud とは違う場合があります")
+            }
+            if space.environment is .Some(_) { button(mut v, "infra-again", Button { name: "インフラを読み直す", icon: .Some(.RefreshCw), tone: .Ghost, is_small: true, is_busy: space.infra.is_busy() }, .ReadInfra) }
+        }
+        match space.infra {
+            .Idle | .Busy => busy(mut v, "reading", "Terraform の状態を読んでいます"),
+            .Failed(reason) => alert(mut v, "infra-failed", bicuspid.app.ink.BAD, "Terraform の状態を読めません", reason),
+            .Ready(infra) => if infra.resources.is_empty() {
+                muted(mut v, "none", "リソースはありません")
+            } else if a.settings.look is .Picture {
+                a.estate(infra.sites, Sight {}, a.inner() - 32.0, mut v)
+            } else {
+                for area in AREAS { area_list(area, infra.resources, mut v) }
+            },
+        }
+    })
+}
+
+const AREAS: [bicuspid.tf.Area; 9] = [.Gke, .Network, .CloudRun, .ComputeEngine, .CloudSql, .BigQuery, .Storage, .Access, .Other]
+
+/// Everything of one part below its parent, when both are in it.
+fn area_list(area: bicuspid.tf.Area, all: Vec<bicuspid.tf.Resource>, mut v: ui.View<Msg>) {
+    let here: Vec<(str, bool, str, u64)> = []
+    for i in 0..all.len() {
+        if bicuspid.tf.Area.of(all[i].kind) != area { continue }
+        let above: Option<str> = match bicuspid.tf.parent(all[i], all) {
+            .Some(parent) => if bicuspid.tf.Area.of(parent.kind) == area { .Some(parent.address.clone()) } else { .None },
+            .None => .None,
+        }
+        let is_below = above is .Some(_)
+        here.push(((move above) ?? all[i].address.clone(), is_below, all[i].address.clone(), i))
+    }
+    if here.is_empty() { return }
+    here.sort()
+    v.col(area.label(), ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+        muted(mut v, "title", "${area.label()}（${here.len()}）")
+        for one in here {
+            let resource: view bicuspid.tf.Resource = all[one.3]
+            v.row_ix(one.3, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.row("name", ui.Box { w: .Fixed { pt: 260.0 }, h: .Hug, pad: ui.Insets { left: if one.1 { 24.0 } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => prose(mut v, "text", resource.name()) }
+                prose(mut v, "facts", std.text.join(resource.facts(), "・"))
+                say(mut v, "kind", resource.kind, 11.5, bicuspid.app.ink.FAINT, ui.FACE_MONO)
+            }
+        }
+    }
+}

@@ -1,0 +1,241 @@
+/// The scenes in words and tables, for those who read rather than look.
+namespace bicuspid.app
+
+fn most_load(scene: bicuspid.scene.Scene) -> u64 {
+    let most: u64 = 0
+    for group in scene.groups {
+        for pod in group.pods { most = std.num.max(most, pod.load ?? 0) }
+    }
+    most
+}
+
+/// How the counts of a list are shown: their name, and the longest bar.
+struct Scale { measure: str, most: u64 }
+
+/// The scene in words and tables. `most` is the longest bar of all lists that
+/// are to be compared.
+fn release_list(scene: bicuspid.scene.Scene, tints: bicuspid.app.ink.Tints, most: u64, wide: f32, mut v: ui.View<Msg>) {
+    v.col("release", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.RAISED)), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+        v.col("entries", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style }) { mut v =>
+            if scene.entries.is_empty() { say(mut v, "none", "外からの入口はありません") }
+            for i in 0..scene.entries.len() { entry_row(scene, i, mut v) }
+        }
+        let lanes = [i for i in 0..scene.groups.len() if scene.front.contains(scene.groups[i].id)]
+        let across = std.num.max(std.num.min(columns(wide, 220.0, 12.0), lanes.len()), 1)
+        let each = (wide - (across - 1).to_f32() * 12.0) / across.to_f32()
+        for row in 0..bicuspid.app.flow.parts(lanes.len(), across) {
+            v.row_at("lanes", row, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                for i in row * across..std.num.min((row + 1) * across, lanes.len()) {
+                    let group: view bicuspid.scene.Group = scene.groups[lanes[i]]
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Hug }) { mut v => group_card(scene, group, tints.of(group.id.name), most, each, mut v) }
+                }
+            }
+        }
+        if lanes.is_empty() {
+            v.col("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v => muted(mut v, "text", "動いているものはありません") }
+        }
+    }
+}
+
+/// A way in, and where it leads.
+fn entry_row(scene: bicuspid.scene.Scene, i: u64, mut v: ui.View<Msg>) {
+    let entry: view bicuspid.scene.Entry = scene.entries[i]
+    let left = [turn.group.name.clone() for turn in scene.turns if turn.entry == entry.id]
+    let goes = [id.name.clone() for id in entry.targets if scene.turns.find_index({ turn => turn.entry == entry.id && turn.group == id }) is .None]
+    let there = if goes.is_empty() { "ありません" } else { std.text.join(goes, ", ") }
+    let way = if left.is_empty() { "行き先: $there" } else { "行き先: ${std.text.join(left, ", ")} → $there" }
+    v.col_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            icon(mut v, "icon", .Globe, 14.0)
+            say(mut v, "id", "${entry.id}:${std.text.join(["$port" for port in entry.ports], ",")}")
+            say(mut v, "way", way, 12.0)
+        }
+        if entry.hosts.len() > 0 { say(mut v, "hosts", std.text.join(entry.hosts, ", "), 11.5, bicuspid.app.ink.TEXT, ui.FACE_MONO) }
+        if entry.addresses.len() > 0 { say(mut v, "addresses", external(entry.addresses), 11.5, bicuspid.app.ink.FAINT, ui.FACE_MONO) }
+    }
+}
+
+/// What to register in DNS.
+fn external(addresses: Vec<str>) -> str {
+    if addresses.is_empty() { "外部 IP はまだありません" } else { "外部 IP ${std.text.join(addresses, ", ")}" }
+}
+
+fn group_card(scene: bicuspid.scene.Scene, group: bicuspid.scene.Group, hue: u32, most: u64, wide: f32, mut v: ui.View<Msg>) {
+    let is_serving = group.role is .Serving
+    v.row("arrow", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+        if is_serving {
+            icon(mut v, "icon", .ArrowDown, 14.0, hue)
+            say(mut v, "text", "新しい接続", 11.5)
+        }
+    }
+    let fill = if is_serving { bicuspid.app.ink.on_paper(hue, 0.06) } else { bicuspid.app.ink.PAPER }
+    let style = v.style(framed(if is_serving { hue } else { bicuspid.app.ink.LINE }, fill, 12.0))
+    v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.rect("hue", ui.Box { style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(hue)), radius: 2.0 }), ..ui.Box.fixed(10.0, 10.0) })
+            prose(mut v, "name", group.id.name, 13.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+            chip(mut v, "role", group.role.label(), if is_serving { hue } else { bicuspid.app.ink.FAINT })
+        }
+        mono(mut v, "tag", group.tag, bicuspid.app.ink.FAINT)
+        let scale: Option<Scale> = if scene.measure is .Some(measure) && group.is_measured { .Some(Scale { measure: measure.clone(), most }) } else { .None }
+        for i in 0..group.pods.len() { pod_card(group.pods[i], i, hue, scale, wide - 26.0, mut v) }
+        if group.pods.is_empty() { muted(mut v, "empty", "Pod はありません") }
+    }
+}
+
+fn pod_card(pod: bicuspid.scene.Replica, i: u64, hue: u32, scale: Option<Scale>, wide: f32, mut v: ui.View<Msg>) {
+    let is_planned = pod.state is .Planned(_)
+    let edge = if pod.state is .Problem { bicuspid.app.ink.BAD } else { bicuspid.app.ink.LINE }
+    let style = v.style(framed(edge, if pod.state.is_leaving() { bicuspid.app.ink.RAISED } else { bicuspid.app.ink.PAPER }, 8.0))
+    v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 5.0, style }) { mut v =>
+        // Never cut short: names differ in their last letters.
+        mono(mut v, "name", pod.name)
+        v.row("state", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            if pod.state is .Starting | .Draining {
+                ui.kit.spinner(mut v, "busy", 12.0, bicuspid.app.pen.color(bicuspid.app.ink.INFO))
+                say(mut v, "state", pod.state.label(), 11.5)
+            } else {
+                chip(mut v, "state", pod.state.label(), bicuspid.app.picture.state_color(pod.state))
+            }
+            if pod.is_old { chip(mut v, "old", "前の版 ${pod.tag}", bicuspid.app.ink.FAINT) }
+        }
+        if scale is .Some(scale) && !(pod.state is .Missing || pod.state is .Planned(.Starts)) {
+            v.row("count", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                bar(mut v, std.f32.max(wide - 120.0, 40.0), pod.load, scale.most, bicuspid.app.ink.on_paper(hue, if pod.state.is_leaving() { 0.45 } else { 1.0 }))
+                say(mut v, "told", bicuspid.app.picture.told_count(scale.measure, pod.load), 11.5)
+            }
+        }
+        if pod.problem is .Some(problem) {
+            prose(mut v, "short", bicuspid.live.in_short(problem), 11.5, bicuspid.app.ink.BAD)
+            // The cluster repeats itself at length after the first lines.
+            prose(mut v, "problem", first_lines(problem, 240), 11.5, bicuspid.app.ink.FAINT)
+        }
+        if !is_planned || pod.node is .Some(_) { mono(mut v, "node", pod.node ?? "ノード未定", bicuspid.app.ink.FAINT) }
+        if pod.addresses is .Some(addresses) { mono(mut v, "external", external(addresses), bicuspid.app.ink.FAINT) }
+    }
+}
+
+/// As much of a long text as `most` bytes hold.
+fn first_lines(text: str, most: u64) -> str {
+    if text.len() <= most { text.clone() } else { "${text[..text.floor_char_boundary(most)]}…" }
+}
+
+/// A count nobody could read has no bar, and says so beside it.
+fn bar(mut v: ui.View<Msg>, wide: f32, count: Option<u64>, most: u64, rgb: u32) {
+    v.stack("bar", ui.Box.fixed(wide, 5.0)) { mut v =>
+        let p = bicuspid.app.pen.Pen {}
+        p.plate(bicuspid.app.flow.Rect.new(0.0, 0.0, wide, 5.0), 2.5, bicuspid.app.ink.FILL)
+        if count is .Some(count) && most > 0 { p.plate(bicuspid.app.flow.Rect.new(0.0, 0.0, wide * count.to_f32() / most.to_f32(), 5.0), 2.5, rgb) }
+        p.show(mut v, wide, 5.0)
+    }
+}
+
+/// The nodes, and what each holds.
+fn places(scene: bicuspid.scene.Scene, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) {
+    card(mut v, "places", { mut v =>
+        heading(mut v, "title", "ノード")
+        let .Some(all) = scene.nodes.known() else {
+            muted(mut v, "unread", "読めていません")
+            return
+        }
+        let free = all.fold(0u64) { n, place => if place.free { n + 1 } else { n } }
+        muted(mut v, "count", "${all.len()} ノード。このリリースの Pod がなく、置けるのは $free ノードです")
+        let across = columns(wide - 32.0, 210.0, 8.0)
+        for row in 0..bicuspid.app.flow.parts(all.len(), across) {
+            v.row_at("nodes", row, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for i in row * across..std.num.min((row + 1) * across, all.len()) {
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: 210.0 }, h: .Hug, gap: 5.0, style: v.style(framed(bicuspid.app.ink.LINE, bicuspid.app.ink.PAPER, 8.0)) }) { mut v => place(scene, all[i], tints, mut v) }
+                }
+            }
+        }
+    })
+}
+
+fn place(scene: bicuspid.scene.Scene, place: bicuspid.scene.Place, tints: bicuspid.app.ink.Tints, mut v: ui.View<Msg>) {
+    mono(mut v, "name", place.node)
+    if !place.ready {
+        chip(mut v, "what", "ノードが Ready ではない", bicuspid.app.ink.BAD)
+    } else if place.free {
+        chip(mut v, "what", "空き", bicuspid.app.ink.GOOD)
+    } else if place.pods.is_empty() {
+        chip(mut v, "what", "ほかの用途", bicuspid.app.ink.FAINT)
+    }
+    for i in 0..place.pods.len() {
+        let .Pod(name) = place.pods[i] else { continue }
+        for group in scene.groups {
+            for pod in group.pods {
+                if pod.name != name { continue }
+                let hue = if scene.front.contains(group.id) { tints.of(group.id.name) } else { bicuspid.app.ink.FAINT }
+                v.row_at("pod", i, ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    dot(mut v, "hue", hue, 6.0)
+                    prose(mut v, "name", name, 11.5)
+                }
+            }
+        }
+    }
+    let zone: Vec<str> = []
+    if place.pool is .Some(pool) { zone.push(pool.clone()) }
+    if place.zone is .Some(one) { zone.push(one.clone()) }
+    if zone.len() > 0 { muted(mut v, "zone", std.text.join(zone, " / "), 11.5) }
+}
+
+/// What the list of the lanes leaves out.
+fn others(scene: bicuspid.scene.Scene, mut v: ui.View<Msg>) {
+    card(mut v, "others", { mut v =>
+        heading(mut v, "title", "ほかのワークロード")
+        for i in 0..scene.groups.len() {
+            let group: view bicuspid.scene.Group = scene.groups[i]
+            if scene.front.contains(group.id) { continue }
+            let (ready, wanted) = (group.ready(), group.wanted())
+            let problem: Option<str> = .None
+            let restarts: u64 = 0
+            for pod in group.pods {
+                if problem is .None { problem = pod.problem.clone() }
+                restarts += pod.restarts
+            }
+            let color = if problem is .Some(_) { bicuspid.app.ink.BAD } else if ready >= wanted { bicuspid.app.ink.GOOD } else { bicuspid.app.ink.WARN }
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    prose(mut v, "name", group.id.name)
+                    chip(mut v, "count", "$ready / $wanted 台", color)
+                }
+                mono(mut v, "tag", group.tag, bicuspid.app.ink.FAINT)
+                if restarts > 0 { muted(mut v, "restarts", "再起動 $restarts 回", 12.0) }
+                if problem is .Some(problem) { prose(mut v, "problem", problem, 11.5, bicuspid.app.ink.BAD) }
+            }
+        }
+    })
+}
+
+/// The release now and afterwards, side by side.
+fn before_and_after(beats: Vec<bicuspid.scene.Beat>, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) {
+    let now = beats.find_index({ beat => beat.when is .Now })
+    let planned = beats.find_index({ beat => beat.when is .Difference })
+    // Bars of both lists share one scale.
+    let most: u64 = 0
+    for one in [now, planned] {
+        if one is .Some(at) { most = std.num.max(most, most_load(beats[at].scene)) }
+    }
+    let is_beside = wide >= 2.0 * 420.0 + 16.0
+    let each = if is_beside { (wide - 16.0) / 2.0 } else { wide }
+    if is_beside {
+        v.row("sides", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+            one_side(beats, now, "いま", tints, most, each, mut v)
+            one_side(beats, planned, "適用すると", tints, most, each, mut v)
+        }
+    } else {
+        one_side(beats, now, "いま", tints, most, each, mut v)
+        one_side(beats, planned, "適用すると", tints, most, each, mut v)
+    }
+}
+
+fn one_side(beats: Vec<bicuspid.scene.Beat>, at: Option<u64>, title: str, tints: bicuspid.app.ink.Tints, most: u64, wide: f32, mut v: ui.View<Msg>) {
+    v.col(title, ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 12.0 }) { mut v =>
+        muted(mut v, "title", title)
+        match at {
+            .Some(at) => release_list(beats[at].scene, tints, most, wide, mut v),
+            .None => muted(mut v, "unread", "現在の状態を読めていません"),
+        }
+    }
+}
