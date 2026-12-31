@@ -1,0 +1,374 @@
+/// The rules about the Pods themselves: which ones stop, and what the new ones
+/// run and read.
+namespace bicuspid.rules
+
+fn template_changes(c: Context, id: bicuspid.Id) -> Vec<str> {
+    let found: Vec<str> = []
+    for change in c.changes {
+        if change.id != id { continue }
+        for field in change.fields {
+            if !field.path.starts_with("spec.template") { continue }
+            let path = field.path.strip_prefix("spec.template.spec.") catch {
+                NotFound => field.path.strip_prefix("spec.template.") catch { NotFound => field.path.clone() }
+            }
+            found.push("$path: ${values(field)}")
+        }
+    }
+    found
+}
+
+/// How many Pods are left while new ones take over.
+fn left_over(new: bicuspid.topology.Workload) -> u64 {
+    match new.rollout {
+        .Recreate => 0,
+        .Rolling { unavailable, .. } => new.replicas - std.num.min(unavailable, new.replicas),
+        .OnDelete => new.replicas,
+    }
+}
+
+/// How new Pods of a workload take over while some old ones are left.
+fn steps(new: bicuspid.topology.Workload) -> str {
+    match new.rollout {
+        .Rolling { surge, unavailable } => {
+            if surge == 0 && unavailable == 1 { return "1 台ずつ止めては起動するので、終わるまで 1 台少ないままです。" }
+            if unavailable == 0 { return "新しい Pod を先に最大 $surge 台ずつ足し、Ready になった分だけ前の Pod を止めます。" }
+            "最大 $surge 台を足し、最大 $unavailable 台を止めながら進むので、途中で最低 ${left_over(new)} 台になります。"
+        }
+        .Recreate | .OnDelete => "",
+    }
+}
+
+fn replace(c: Context, mut report: bicuspid.assess.Report) {
+    let served = c.before.serving()
+    let has_gap = false
+    let is_quiet = true
+    for one in c.replaced() {
+        let old = one.old
+        let new = one.new
+        let name = new.id.name
+        let is_served = served.contains(old.id)
+        if is_served { is_quiet = false }
+        // One of a StatefulSet is always missing meanwhile.
+        let level: bicuspid.assess.Level = if is_served && new.is_stateful() { .Caution } else { .Note }
+        let title = "$name の ${old.replicas} 台が、順に入れ替わります"
+        let impact = "${steps(new)}止まる Pod の接続は切れ、つなぎ直すとほかの Pod が受けます。"
+        let action = "適用したら「ライブ」で、全台が新しくなるまで見届けます。"
+        if left_over(new) == 0 {
+            if is_served { has_gap = true }
+            let callers = c.callers(old.id)
+            let used_by = if is_served { "外からの接続"
+            } else if callers.is_empty() { "このサービス"
+            } else { "${join(callers)} からの呼び出し" }
+            let how = if old.replicas > 1 {
+                "前の Pod をすべて止めてから、新しい Pod を起動します。いまの接続はすべて切れ、"
+            } else {
+                "動いているのは 1 台だけです。いまの接続はすべて切れ、"
+            }
+            let end = if is_served || callers.len() > 0 { "失敗します" } else { "止まります" }
+            level = .Caution
+            title = "$name は、入れ替わる間は 1 台も動きません"
+            impact = "${how}新しい Pod が Ready になるまで、${used_by}は${end}。"
+            action = "使われていない時間に適用するか、台数を増やして 1 台ずつ入れ替わるようにします。"
+        }
+        if bicuspid.moq_wasm.impact(new) is .Some(known) {
+            if known.0 < level { level = known.0 }
+            impact.push(known.1)
+        }
+        report.add(level, bicuspid.assess.Said { title, impact, action, evidence: template_changes(c, old.id), source: DEPLOYMENTS })
+    }
+    if is_quiet && served.len() > 0 && !c.phase.cuts_connections() {
+        report.pass("外からの接続を受けている Pod は止まらない")
+    } else if !has_gap && c.phase is .Replace { .. } {
+        report.pass("入れ替わる間も、接続を受ける Pod が残る")
+    }
+    for one in c.kept() {
+        if !(one.new.rollout is .OnDelete) || bicuspid.json.is_same(one.old.template, one.new.template) { continue }
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "${one.new.id.name} は、適用しても入れ替わりません",
+            impact: "updateStrategy が OnDelete なので、だれかが Pod を消すまで前の内容で動き続けます。",
+            action: "適用した後に、Pod を 1 台ずつ消して入れ替えます。",
+            evidence: template_changes(c, one.old.id),
+            source: KUBERNETES,
+        })
+    }
+}
+
+fn stop(c: Context, mut report: bicuspid.assess.Report) {
+    for old in c.before.running() {
+        if c.after.is_running(old.id) { continue }
+        // `entry` tells of these.
+        if c.phase is .Cutover { from, .. } && from.contains(old.id) { continue }
+        let callers = c.callers(old.id)
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "${old.id.name} が止まります",
+            impact: if callers.is_empty() { "変更後は動きません。" } else { "変更後は動きません。呼び出す設定が ${join(callers)} に残っています。" },
+            action: "使っているものがないことを確かめます。",
+            evidence: ["${old.id}: ${old.replicas} 台 → 0 台"],
+        })
+    }
+}
+
+/// Without a probe, a Pod counts as Ready as soon as its program starts.
+fn readiness(c: Context, mut report: bicuspid.assess.Report) {
+    let is_new = false
+    let is_serious = false
+    let blind: Vec<str> = []
+    let lost: Vec<str> = []
+    for new in c.fresh() {
+        if !c.after.services.any({ service => service.targets.contains(new.id) }) { continue }
+        is_new = true
+        if new.has_readiness_probe() { continue }
+        blind.push(new.id.name.clone())
+        if c.after.serves(new.id) { is_serious = true }
+        if c.before.workload(new.id) is .Some(old) && old.has_readiness_probe() {
+            is_serious = true
+            lost.push("${new.id.name}: いまある readinessProbe がなくなります")
+        }
+    }
+    if !is_new { return }
+    if blind.is_empty() {
+        report.pass("新しい Pod は、準備ができてから接続を受ける（readinessProbe がある）")
+        return
+    }
+    let evidence: Vec<str> = ["対象: ${join(blind)}"]
+    evidence.append_move(move lost)
+    report.add(if is_serious { .Caution } else { .Note }, bicuspid.assess.Said {
+        title: "準備ができる前の Pod に、接続が届きます",
+        impact: "readinessProbe がないので、プログラムが始まった時点で Ready とみなされます。壊れた版でも、入れ替えは最後まで進みます。",
+        action: "readinessProbe を付けて、準備ができたことを Kubernetes に伝えます。",
+        evidence,
+        source: KUBERNETES,
+    })
+}
+
+/// Kubernetes does not restart a Pod because something it read has changed.
+fn stale_settings(c: Context, mut report: bicuspid.assess.Report) {
+    let kept = c.kept()
+    kept.retain { one => bicuspid.json.is_same(one.old.template, one.new.template) }
+    let stale: Vec<str> = []
+    for change in c.changes {
+        if change.id.kind != "ConfigMap" && change.id.kind != "Secret" || !(change.action is .Update) { continue }
+        if !change.fields.any({ field => field.path.starts_with("data") || field.path.starts_with("stringData") }) { continue }
+        let readers = [one.new.id.name.clone() for one in kept if one.new.uses().contains(change.id)]
+        if readers.len() > 0 { stale.push("${change.id} を読む ${join(readers)}") }
+    }
+    if stale.is_empty() { return }
+    report.add(.Caution, bicuspid.assess.Said {
+        title: "設定が変わっても、読んでいる Pod は入れ替わりません",
+        impact: "環境変数で読む Pod は、次に再起動するまで前の設定で動きます。ファイルで読む Pod には、しばらくして新しい内容が届きます。",
+        action: "すぐに効かせるなら、Pod の template に設定のチェックサムを入れるか、適用した後に kubectl rollout restart を行います。",
+        evidence: stale,
+        source: "Kubernetes ドキュメント「ConfigMaps」",
+    })
+}
+
+@derive(Eq)
+pub struct Autoscaled { pub id: bicuspid.Id, pub least: u64, pub most: u64 }
+
+/// The workloads whose number of Pods an autoscaler decides, with its limits.
+pub fn autoscaled(objects: bicuspid.Manifests) -> Vec<Autoscaled> {
+    let found: Vec<Autoscaled> = []
+    for scaler in objects.of_kind("HorizontalPodAutoscaler") {
+        let .Some(spec) = scaler.value.get_view("spec") else { continue }
+        let .Some(kind) = bicuspid.json.owned(spec, "scaleTargetRef/kind") else { continue }
+        let .Some(name) = bicuspid.json.owned(spec, "scaleTargetRef/name") else { continue }
+        let .Some(most) = bicuspid.json.number(spec, "maxReplicas") else { continue }
+        let id = bicuspid.Id { kind, name }
+        found.retain { one => one.id != id }
+        found.push(Autoscaled { id: move id, least: bicuspid.json.number(spec, "minReplicas") ?? 1, most })
+    }
+    found.sort_by { a, b => a.id.cmp(b.id) }
+    found
+}
+
+fn written_replicas(objects: bicuspid.Manifests, id: bicuspid.Id) -> Option<u64> {
+    let .Some(object) = objects.get(id.kind, id.name) else { return .None }
+    bicuspid.json.number(object, "spec/replicas")
+}
+
+fn autoscaler(c: Context, mut report: bicuspid.assess.Report) {
+    let reset: Vec<str> = []
+    if c.live() is .Some(live) {
+        for one in autoscaled(c.input.after) {
+            let .Some(count) = written_replicas(c.input.after, one.id) else { continue }
+            let .Some(now) = written_replicas(live.objects, one.id) else { continue }
+            if now != count { reset.push("${one.id.name}: いま $now 台 → $count 台") }
+        }
+    }
+    if reset.len() > 0 {
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "自動で増えた台数が、適用で values の台数に戻ります",
+            impact: "HorizontalPodAutoscaler が台数を決めていますが、チャートも replicas を書いています。適用した直後は Pod が減り、また増えるまで足りないことがあります。",
+            action: "自動で台数を決めるときは、チャートに replicas を書かないようにします。",
+            evidence: reset,
+            source: "Kubernetes ドキュメント「Horizontal Pod Autoscaling」",
+        })
+    }
+    let limits: Vec<str> = []
+    for change in c.changes {
+        if change.id.kind != "HorizontalPodAutoscaler" { continue }
+        for field in change.fields {
+            if field.path.starts_with("spec.") { limits.push(evidence(change.id, field)) }
+        }
+    }
+    if limits.len() > 0 {
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "自動で台数を決める条件が変わります",
+            impact: "上限を下げると、混んだときに足りなくなります。下限を下げると、空いている時間に Pod が減ります。",
+            action: "いまの台数と、混む時間の台数が、新しい範囲に入ることを確かめます。",
+            evidence: limits,
+        })
+    }
+}
+
+/// Tags that a registry points at another build from time to time.
+fn is_moving(tag: str) -> bool {
+    match tag {
+        "latest" | "main" | "master" | "stable" | "edge" | "nightly" | "dev" | "develop" => true,
+        _ => false,
+    }
+}
+
+fn image(c: Context, mut report: bicuspid.assess.Report) {
+    let fresh = c.fresh()
+    let moving: Vec<str> = []
+    for new in fresh {
+        for image in new.images() {
+            if is_moving(bicuspid.topology.image_tag(image)) { moving.push("${new.id.name}: $image") }
+        }
+    }
+    if moving.len() > 0 {
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "イメージのタグが、中身の変わるタグです",
+            impact: "再起動やノードの移動のたびに、違うビルドが動く可能性があります。",
+            action: "values のタグに、コミットの SHA かバージョンを指定します。",
+            evidence: moving,
+        })
+    } else if fresh.len() > 0 {
+        report.pass("新しく動く Pod のイメージは固定されている")
+    }
+    let .Prepare { workloads } = c.phase else { return }
+    for id in workloads {
+        let .Some(new) = c.after.workload(id) else { continue }
+        for old in c.before.running() {
+            // Others in the release may well run the same image.
+            if old.image != new.image || !c.before.serves(old.id) { continue }
+            report.add(.Caution, bicuspid.assess.Said {
+                title: "新しい ${id.name} のイメージが、今の ${old.id.name} と同じです",
+                impact: "切り替えても、動く版は変わりません。",
+                action: "更新が目的なら、${id.name} のタグを新しいものにします。",
+                evidence: [new.image.clone()],
+            })
+            break
+        }
+    }
+}
+
+fn is_image_name(image: str) -> bool {
+    let is_wrong = image.find_byte_from(0) { c => !std.text.is_ascii_alnum(c) && !(c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '-') }
+    if image == "" || is_wrong is .Some(_) { return false }
+    let tag = bicuspid.topology.image_tag(image)
+    tag != "" && (std.text.is_ascii_alnum(tag.byte(0)) || tag.byte(0) == '_')
+}
+
+fn image_name(c: Context, mut report: bicuspid.assess.Report) {
+    let wrong: Vec<str> = []
+    for one in c.input.after.all {
+        let pod = bicuspid.json.at(one.value, "spec/template/spec")
+        if pod is .None { pod = bicuspid.json.at(one.value, "spec/jobTemplate/spec/template/spec") }
+        let .Some(pod) = pod else { continue }
+        for list in ["initContainers", "containers"] {
+            for container in bicuspid.json.list(pod, list) {
+                let image = bicuspid.json.text_of(container, "image")
+                if !is_image_name(image) { wrong.push("${one.id}: $image") }
+            }
+        }
+    }
+    if wrong.is_empty() { return }
+    report.add(.Stop, bicuspid.assess.Said {
+        title: "イメージの名前が正しくありません",
+        impact: "Pod は InvalidImageName になり、起動しません。",
+        action: "values の tag を引用符で囲みます（例: tag: \"1234567\"）。数字だけのタグや 12e4567 のようなタグは、囲まないと数値として読まれ、別の文字に変わります。",
+        evidence: wrong,
+        source: KUBERNETES,
+    })
+}
+
+/// The name of the Secret that `reference` asks for under `key`, if it cannot
+/// do without. An empty value in the chart leaves an empty name.
+fn wanted(reference: Option<view std.json.Value>, key: str) -> Option<str> {
+    let .Some(reference) = reference else { return .None }
+    if !reference.is_object() || bicuspid.json.is_true(reference, "optional") { return .None }
+    .Some(bicuspid.json.text_of(reference, key))
+}
+
+/// The names of the Secrets a Pod asks for, one of them maybe more than once.
+fn asked_secrets(pod: std.json.Value) -> Vec<str> {
+    let found: Vec<Option<str>> = []
+    for volume in bicuspid.json.list(pod, "volumes") {
+        found.push(wanted(volume.get_view("secret"), "secretName"))
+        for source in bicuspid.json.list(volume, "projected/sources") { found.push(wanted(source.get_view("secret"), "name")) }
+    }
+    for list in ["initContainers", "containers"] {
+        for container in bicuspid.json.list(pod, list) {
+            for variable in bicuspid.json.list(container, "env") { found.push(wanted(bicuspid.json.at(variable, "valueFrom/secretKeyRef"), "name")) }
+            for source in bicuspid.json.list(container, "envFrom") { found.push(wanted(source.get_view("secretRef"), "name")) }
+        }
+    }
+    let names: Vec<str> = []
+    for name in found {
+        if name is .Some(name) { names.push(name.clone()) }
+    }
+    names
+}
+
+/// The Secrets the Pods cannot start without, each with who needs it.
+pub fn needed_secrets(after: bicuspid.Manifests) -> bicuspid.Named<Vec<bicuspid.Id>> {
+    let needed = bicuspid.Named<Vec<bicuspid.Id>> {}
+    for one in after.all {
+        if bicuspid.json.number(one.value, "spec/replicas") is .Some(0) { continue }
+        let .Some(pod) = bicuspid.json.at(one.value, "spec/template/spec") else { continue }
+        for name in bicuspid.distinct(asked_secrets(pod)) {
+            if after.get("Secret", name) is .Some(_) { continue }
+            let users: Vec<bicuspid.Id> = match needed.get(name) { .Some(users) => users.to_owned(), .None => [] }
+            users.push(one.id.clone())
+            needed.set(name, users)
+        }
+    }
+    needed
+}
+
+fn missing_secrets(c: Context, mut report: bicuspid.assess.Report) {
+    let needed = needed_secrets(c.input.after)
+    if needed.len() == 0 { return }
+    let missing: Vec<str> = []
+    for one in needed.all {
+        if c.input.secrets is .Known(existing) && existing.contains(one.0) { continue }
+        let name = if one.0 == "" { "名前が空の Secret" } else { "Secret/${one.0}" }
+        missing.push("$name（使うもの: ${join(["$user" for user in one.1])}）")
+    }
+    match c.input.secrets {
+        .Known(_) => {
+            if missing.is_empty() {
+                report.pass("必要な Secret はすべてクラスタにある")
+                return
+            }
+            report.add(.Stop, bicuspid.assess.Said {
+                title: "必要な Secret がクラスタにありません",
+                impact: "Pod が起動できません。1 台ずつ入れ替わるものは、最初の 1 台が止まったまま進まなくなります。",
+                action: "先に Secret を作るか、values の名前を直します。",
+                evidence: missing,
+                source: KUBERNETES,
+            })
+        }
+        .Unavailable(reason) => {
+            missing.push(reason.clone())
+            report.add(.Unknown, bicuspid.assess.Said {
+                title: "必要な Secret があるかを確かめていません",
+                impact: "ない場合、Pod が起動できません。",
+                action: "kubectl get secrets で、名前があることを確かめます。",
+                evidence: missing,
+            })
+        }
+    }
+}

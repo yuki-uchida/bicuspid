@@ -130,7 +130,7 @@ pub const LOAD_BALANCER_KINDS: [str; 3] = [
     "metadata.annotations.networking.gke.io/load-balancer-type",
 ]
 
-fn is_balancer_kind(path: str) -> bool {
+pub fn is_balancer_kind(path: str) -> bool {
     for one in LOAD_BALANCER_KINDS {
         if one == path { return true }
     }

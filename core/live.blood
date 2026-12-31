@@ -121,6 +121,31 @@ pub fn labels(v: Option<view std.json.Value>) -> bicuspid.Named<str> {
     found
 }
 
+/// What the usual problems of a Pod mean. The cluster's own words are long, so
+/// they stay with the Pod.
+pub fn in_short(problem: str) -> str {
+    let end = problem.find(":") ?? problem.len()
+    match problem[..end] {
+        "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName" => return "イメージを取得できません",
+        "CrashLoopBackOff" => return "起動してもすぐに終了し、再起動を繰り返しています",
+        "CreateContainerConfigError" => return "Secret か ConfigMap が足りず、起動できません",
+        "CreateContainerError" | "RunContainerError" => return "コンテナを起動できません",
+        _ => {}
+    }
+    if problem.contains("nodes are available") { return "置けるノードがありません" }
+    let text = ""
+    let count: u64 = 0
+    for c in problem.chars() {
+        if count == 80 {
+            text.push("…")
+            break
+        }
+        text.push_char(c)
+        count += 1
+    }
+    text
+}
+
 /// `cpu` and `memory` as Kubernetes writes them, such as `500m` and `2Gi`.
 pub fn quantity(text: str) -> Option<f64> {
     let digits = text.find_byte_from(0) { c => !std.text.is_ascii_digit(c) && c != '.' } ?? text.len()
@@ -139,6 +164,10 @@ pub fn quantity(text: str) -> Option<f64> {
     }
     let number = std.num.parse_f64(text[..digits]) catch { std.Malformed { .. } => return .None }
     .Some(number * factor)
+}
+
+impl std.Show for Resources {
+    fn show(x: Self, mut s: str) { s.push("CPU ${x.cpu_millis}m・メモリ ${x.memory / 1048576 + if x.memory % 1048576 > 0 { 1 } else { 0 }} MiB") }
 }
 
 pub fn Resources.holds(r: Resources, other: Resources) -> bool {
@@ -167,6 +196,15 @@ pub fn Pod.is_of(pod: Pod, id: bicuspid.Id) -> bool {
 /// Whether it runs what its workload asks for now.
 pub fn Pod.is_up_to_date(pod: Pod, workload: bicuspid.topology.Workload) -> bool {
     pod.is_current ?? (pod.image == workload.image)
+}
+
+/// The Pods of a workload that exist now, finished ones left out.
+pub fn Live.pods_of(live: Live, id: bicuspid.Id) -> Vec<view Pod> from { live } {
+    let found: Vec<view Pod> = []
+    for i in 0..live.pods.len() {
+        if live.pods.get_view(i) is .Some(pod) && pod.is_of(id) { found.push(pod) }
+    }
+    found
 }
 
 fn Live.counts(live: Live) -> Option<view bicuspid.Named<Count>> {

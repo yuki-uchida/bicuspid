@@ -287,7 +287,7 @@ fn Workload.open_ports(w: Workload) -> Vec<view std.json.Value> from { w } {
     found
 }
 
-fn as_number(text: str) -> Option<u64> {
+pub fn as_number(text: str) -> Option<u64> {
     let number = std.num.parse_u64(text) catch { _ => return .None }
     .Some(number)
 }
@@ -575,7 +575,7 @@ fn service(services: Vec<Service>, name: str) -> Option<view Service> {
     .None
 }
 
-fn Topology.is_running(t: Topology, id: bicuspid.Id) -> bool {
+pub fn Topology.is_running(t: Topology, id: bicuspid.Id) -> bool {
     t.workload(id) is .Some(workload) && workload.replicas > 0
 }
 

@@ -1,0 +1,95 @@
+/// What only the relays of moq-wasm run into. The changes and the cluster are
+/// those of rules_tests.blood.
+namespace bicuspid.rules
+
+test "what each change does to the relays" {
+    provide { std.sys.Host } {
+        assert unsaid([
+            ("prepared", "switch-only", "goaway", .Stop),
+            // Opening the address moves nobody, and spoils the next update.
+            ("steady", "steady-open", "open-address", .Caution),
+            ("single", "single-prepared", "redis", .Caution),
+            ("single-prepared", "single", "redis", .Caution),
+            // A bot type of the operator's own is found inside the ConfigMap's JSON.
+            ("prepared", "cutover-old-bot-url", "relay-url", .Stop),
+            ("steady", "prepared-same-host", "public-host", .Caution),
+            ("prepared-same-host", "cutover-no-host", "public-host", .Stop),
+            ("slow-drain", "slow-drain-cutover", "stop-time", .Caution),
+            ("steady", "self-signed", "certificate", .Stop),
+            ("self-signed", "self-signed", "certificate", .Caution),
+        ])? == ""
+        assert told([
+            ("steady-open", "steady", "open-address"),
+            ("steady", "prepared", "redis"),
+            ("prepared", "cutover", "relay-url"),
+        ])? == ""
+        // Moving only the shared address.
+        assert judge("prepared", "switch-only")?.verdict == .Stop
+    }
+}
+
+test "a relay URL left on the old group is stopped" {
+    provide { std.sys.Host } {
+        let evidence = said(judge("prepared-default-url", "cutover-default-url")?, "relay-url", .Stop)
+        assert evidence.contains("moqt-recorder") && evidence.contains("moqt-ingest-gateway")
+    }
+}
+
+test "an affinity change is only right with the drain" {
+    provide { std.sys.Host } {
+        for (before, after, level) in [("steady", "prepared", bicuspid.assess.Level.Stop), ("prepared", "cutover", bicuspid.assess.Level.Note)] {
+            let t = trial(before, after)?
+            let live = healthy(before)?
+            live.objects = replaced(live.objects, r#""ClientIP""#, r#""None""#)?
+            t.live = .Known(live)
+            assert said(assessed(t), "affinity", level) != ""
+        }
+        // A chart that drops it.
+        let t = trial("steady", "steady")?
+        t.after = replaced(t.after, r#""ClientIP""#, r#""None""#)?
+        assert said(assessed(t), "affinity", .Stop) != ""
+    }
+}
+
+test "DNS and certificates of the target" {
+    provide { std.sys.Host } {
+        let t = trial("prepared", "cutover")?
+        let right = t.endpoints.clone()
+        t.endpoints.set("relay-next-0.example.com:443", .Known(bicuspid.live.Endpoint { addresses: ["198.51.100.1"], tls: .Known(bicuspid.live.Trusted {}) }))
+        assert said(assessed(t), "endpoint", .Stop) != ""
+        t.endpoints = move right
+        assert is_silent(assessed(t), "endpoint")
+        t.endpoints.set("relay-next-2.example.com:443", .Known(bicuspid.live.Endpoint { addresses: ["203.0.113.22"], tls: .Unavailable("証明書にこの名前がありません") }))
+        assert said(assessed(t), "endpoint", .Stop) != ""
+        t.endpoints = bicuspid.Named.new()
+        assert said(assessed(t), "endpoint", .Unknown) != ""
+    }
+}
+
+/// Relays that restart one after another send their clients to these names.
+test "the names of restarting relays are checked" {
+    provide { std.sys.Host } {
+        let t = trial("steady", "serving-new-name")?
+        t.endpoints = right_endpoints("relay-", ".example.com", 10)
+        assert said(assessed(t), "endpoint", .Unknown) != ""
+        t.endpoints = right_endpoints("relay-", ".new.example.net", 10)
+        assert is_silent(assessed(t), "endpoint")
+        for ordinal in 0..3 { t.endpoints.set("relay-$ordinal.new.example.net:443", .Unavailable("DNS に登録がありません")) }
+        assert said(assessed(t), "endpoint", .Stop) != ""
+        let t = trial("steady", "in-place-image")?
+        t.endpoints = right_endpoints("relay-", ".example.com", 10)
+        assert is_silent(assessed(t), "endpoint")
+    }
+}
+
+test "what the others ask about the relays" {
+    provide { std.sys.Host } {
+        let before = bicuspid.topology.Topology.of(manifests("prepared")?, .None)
+        let after = bicuspid.topology.Topology.of(manifests("cutover")?, .None)
+        assert bicuspid.moq_wasm.hosts_to_probe(before, after) == ["relay-next-0.example.com:443", "relay-next-1.example.com:443", "relay-next-2.example.com:443"]
+        assert bicuspid.moq_wasm.hosts_to_probe(before, before).is_empty()
+        for one in before.workloads {
+            assert bicuspid.moq_wasm.drain_secs(one).is_some() == one.is_stateful()
+        }
+    }
+}

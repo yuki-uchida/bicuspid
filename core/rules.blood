@@ -1,6 +1,11 @@
-/// What stands against a change, one rule at a time.
+/// The checks that hold for any chart. Each one is a function in `run` and
+/// rests on something Kubernetes or Helm defines.
 namespace bicuspid.rules
 
+const KUBERNETES: str = "Kubernetes API の仕様"
+const DEPLOYMENTS: str = "Kubernetes ドキュメント「Deployments」"
+
+@derive(Copy)
 pub struct Context {
     pub input: view bicuspid.assess.Input
     pub before: view bicuspid.topology.Topology
@@ -10,24 +15,398 @@ pub struct Context {
 }
 
 pub fn run(c: Context) -> bicuspid.assess.Report {
-    // PORT
-    let _ = c.changes.len()
-    bicuspid.assess.Report {}
+    let rules: [(str, fn(Context, mut bicuspid.assess.Report) -> ()); 27] = [
+        ("live", live_is_readable),
+        ("stale-plan", stale_plan),
+        ("release-status", release_status),
+        ("drift", drift),
+        ("health", health),
+        ("rejected-update", rejected_update),
+        ("data-loss", data_loss),
+        ("entry", entry),
+        ("entry-gap", entry_gap),
+        ("addresses", addresses),
+        ("early-connections", early_connections),
+        ("target-ready", target_ready),
+        ("replace", replace),
+        ("stop", stop),
+        ("readiness", readiness),
+        ("stale-settings", stale_settings),
+        ("nodes", nodes),
+        ("new-demands", new_demands),
+        ("placement", placement),
+        ("capacity", capacity),
+        ("autoscaler", autoscaler),
+        ("image", image),
+        ("image-name", image_name),
+        ("load", load),
+        ("hooks", hooks),
+        ("missing-secrets", missing_secrets),
+        ("unexplained", unexplained),
+    ]
+    let report = bicuspid.assess.Report {}
+    for rule in rules {
+        report.rule = rule.0.clone()
+        let check = rule.1
+        check(c, mut report)
+    }
+    bicuspid.moq_wasm.run(c, mut report)
+    report
 }
 
-@derive(Eq)
-pub struct Autoscaled { pub id: bicuspid.Id, pub least: u64, pub most: u64 }
+pub fn Context.live(c: Context) -> Option<view bicuspid.live.Live> { c.input.live.known() }
 
-/// The workloads whose number of Pods an autoscaler decides, with its limits.
-pub fn autoscaled(objects: bicuspid.Manifests) -> Vec<Autoscaled> {
-    // PORT
-    let _ = objects.is_empty()
-    []
+/// The workloads an address turns to.
+fn Context.targets(c: Context) -> Vec<view bicuspid.topology.Workload> from { c } {
+    let found: Vec<view bicuspid.topology.Workload> = []
+    if c.phase is .Cutover { to, .. } | .Switch { to, .. } {
+        for id in to {
+            if c.after.workload(id) is .Some(one) { found.push(one) }
+        }
+    }
+    found
 }
 
-/// The Secrets the Pods cannot start without, each with who needs it.
-pub fn needed_secrets(after: bicuspid.Manifests) -> bicuspid.Named<Vec<bicuspid.Id>> {
-    // PORT
-    let _ = after.is_empty()
-    bicuspid.Named<Vec<bicuspid.Id>> {}
+/// A workload before and after.
+@derive(Copy)
+pub struct Kept { pub old: view bicuspid.topology.Workload, pub new: view bicuspid.topology.Workload }
+
+/// Workloads that run before and after.
+pub fn Context.kept(c: Context) -> Vec<Kept> from { c } {
+    let found: Vec<Kept> = []
+    for old in c.before.running() {
+        if c.after.workload(old.id) is .Some(new) && new.replicas > 0 { found.push(Kept { old, new }) }
+    }
+    found
+}
+
+/// Those of them that get new Pods.
+fn Context.replaced(c: Context) -> Vec<Kept> from { c } {
+    let found: Vec<Kept> = []
+    for one in c.kept() {
+        if bicuspid.phase.is_replaced(one.old, one.new) { found.push(one) }
+    }
+    found
+}
+
+fn Context.started(c: Context) -> Vec<view bicuspid.topology.Workload> from { c } {
+    let found: Vec<view bicuspid.topology.Workload> = []
+    for new in c.after.running() {
+        if !c.before.is_running(new.id) { found.push(new) }
+    }
+    found
+}
+
+/// The workloads that get new Pods, those that start included.
+fn Context.fresh(c: Context) -> Vec<view bicuspid.topology.Workload> from { c } {
+    let found: Vec<view bicuspid.topology.Workload> = []
+    for one in c.replaced() { found.push(one.new) }
+    for new in c.started() { found.push(new) }
+    found
+}
+
+/// The running workloads whose settings name `id`.
+fn Context.callers(c: Context, id: bicuspid.Id) -> Vec<str> {
+    let found: Vec<str> = []
+    for call in c.before.calls {
+        if call.from == id || !c.after.is_running(call.from) { continue }
+        if c.before.service(call.service) is .Some(service) && service.targets.contains(id) { found.push(call.from.name.clone()) }
+    }
+    bicuspid.distinct(move found)
+}
+
+pub fn join(names: Vec<str>) -> str { std.text.join(names, "・") }
+
+fn evidence(target: bicuspid.Id, field: bicuspid.diff.FieldChange) -> str { "$target: ${field.path} ${values(field)}" }
+
+fn values(field: bicuspid.diff.FieldChange) -> str { "${field.before ?? "なし"} → ${field.after ?? "なし"}" }
+
+fn live_is_readable(c: Context, mut report: bicuspid.assess.Report) {
+    if c.input.live.reason() is .Some(reason) {
+        report.add(.Unknown, bicuspid.assess.Said {
+            title: "クラスタの現状を読めていません",
+            impact: "Pod が動いているか、ノードに空きがあるかを確かめていません。",
+            action: "クラスタに接続して確認し直します。つながらない場合は bicuspid doctor で原因を調べます。",
+            evidence: [reason.to_owned()],
+        })
+    }
+}
+
+fn stale_plan(c: Context, mut report: bicuspid.assess.Report) {
+    if c.input.plan_is_latest is .Some(latest) { bicuspid.assess.plan_state(latest, mut report) }
+}
+
+fn release_status(c: Context, mut report: bicuspid.assess.Report) {
+    let .Some(live) = c.live() else { return }
+    let release = live.release
+    let state = "revision ${release.revision} の状態: ${release.status}"
+    match release.status {
+        "deployed" | "superseded" | "not-installed" => report.pass("Helm のリリースは処理中でも失敗中でもない"),
+        status if status.starts_with("pending") => report.add(.Stop, bicuspid.assess.Said {
+            title: "ほかの Helm 操作が終わっていません",
+            impact: "helm upgrade は「another operation is in progress」で失敗します。",
+            action: "だれかが適用中でないか確認します。中断されたものなら helm history で状態を調べ、helm rollback で戻します。",
+            evidence: [state],
+            source: "Helm のリリース状態",
+        }),
+        _ => {
+            let evidence: Vec<str> = [state]
+            if release.description is .Some(description) { evidence.push(description.clone()) }
+            report.add(.Caution, bicuspid.assess.Said {
+                title: "前回の Helm 操作が成功していません",
+                impact: "クラスタに前回の変更が一部だけ残っている可能性があります。",
+                action: "「差分」の変更前は失敗した revision の内容です。クラスタの実際の状態と合っているか確認します。",
+                evidence,
+                source: "Helm のリリース状態",
+            })
+        }
+    }
+}
+
+/// The image of each container, by its name.
+fn images(object: std.json.Value) -> bicuspid.Named<str> {
+    let found = bicuspid.Named<str> {}
+    for list in ["spec/template/spec/initContainers", "spec/template/spec/containers"] {
+        for one in bicuspid.json.list(object, list) {
+            if bicuspid.json.owned(one, "name") is .Some(name) && bicuspid.json.owned(one, "image") is .Some(image) { found.set(name, image) }
+        }
+    }
+    found
+}
+
+/// Someone changed the cluster without Helm, and the upgrade may undo it.
+fn drift(c: Context, mut report: bicuspid.assess.Report) {
+    let .Some(live) = c.live() else { return }
+    let scaled = autoscaled(c.input.before)
+    let differences: Vec<str> = []
+    for recorded in c.input.before.all {
+        let id = recorded.id
+        let settings: Vec<(str, str)> = match id.kind {
+            "StatefulSet" | "Deployment" => [("台数", "spec/replicas")],
+            "DaemonSet" => [],
+            "Service" => [("行き先", "spec/selector"), ("sessionAffinity", "spec/sessionAffinity")],
+            _ => continue,
+        }
+        let .Some(actual) = live.objects.get(id.kind, id.name) else {
+            differences.push("$id: クラスタにありません")
+            continue
+        }
+        let runs = images(actual)
+        for one in images(recorded.value).all {
+            // One that the cluster adds by itself, such as a proxy, is not in the record.
+            let now = runs.get(one.0) ?? "なし"
+            if now != one.1 { differences.push("$id のイメージ（${one.0}）: Helm の記録 ${one.1} / 実際 $now") }
+        }
+        for setting in settings {
+            let old = bicuspid.json.at(recorded.value, setting.1)
+            let new = bicuspid.json.at(actual, setting.1)
+            // The API server fills in what the chart leaves out.
+            let is_default = old is .None && bicuspid.json.is(actual, setting.1, "None")
+            let is_counted = setting.0 == "台数" && (old is .None || scaled.any({ one => one.id == id }))
+            if !is_same(old, new) && !is_default && !is_counted {
+                differences.push("$id の${setting.0}: Helm の記録 ${show(old)} / 実際 ${show(new)}")
+            }
+        }
+    }
+    if differences.is_empty() {
+        report.pass("台数、イメージ、Service の行き先は Helm の記録どおり")
+        return
+    }
+    report.add(.Caution, bicuspid.assess.Said {
+        title: "クラスタが Helm の記録と違います",
+        impact: "Helm を通さない変更があります。適用すると上書きされるか、そのまま残ります。",
+        action: "だれが何のために変えたか確認し、必要な変更なら values に取り込みます。",
+        evidence: differences,
+    })
+}
+
+fn is_same(a: Option<view std.json.Value>, b: Option<view std.json.Value>) -> bool {
+    match (a, b) {
+        (.Some(a), .Some(b)) => bicuspid.json.is_same(a, b),
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+fn show(value: Option<view std.json.Value>) -> str {
+    let .Some(value) = value else { return "なし" }
+    match value {
+        .Str { value: text } => text.clone(),
+        .Object { keys, values } => std.text.join(["${keys.get(i)}=${show(.Some(values.get(i)))}" for i in 0..keys.len()], ","),
+        _ => "$value",
+    }
+}
+
+/// What is broken before the change starts looks like its fault afterwards.
+fn health(c: Context, mut report: bicuspid.assess.Report) {
+    let .Some(live) = c.live() else { return }
+    let wrong: Vec<str> = []
+    for workload in c.before.running() {
+        let name = workload.id.name
+        let ready: u64 = 0
+        let is_turning = false
+        let reason = ""
+        for pod in live.pods_of(workload.id) {
+            if pod.terminating { continue }
+            if pod.ready { ready += 1 }
+            if pod.is_current is .Some(false) { is_turning = true }
+            if reason == "" && pod.problem is .Some(problem) { reason = "（${bicuspid.live.in_short(problem)}）" }
+        }
+        if ready < workload.replicas {
+            wrong.push("$name: ${workload.replicas} 台のうち $ready 台が Ready$reason")
+        } else if is_turning {
+            wrong.push("$name: 前の変更での入れ替えが終わっていない")
+        }
+    }
+    if wrong.is_empty() {
+        report.pass("いま動いているはずの Pod は、すべて Ready")
+        return
+    }
+    report.add(.Caution, bicuspid.assess.Said {
+        title: "変更の前から、そろっていない Pod があります",
+        impact: "このまま適用すると、この変更で起きたことと見分けがつかなくなります。",
+        action: "先に原因を調べて直すか、この変更で直るものだと確かめてから適用します。",
+        evidence: wrong,
+    })
+}
+
+fn rejected_update(c: Context, mut report: bicuspid.assess.Report) {
+    let rejected = [
+        "${change.id}: ${join([field.path.clone() for field in change.fields])}" for change in c.changes if change.effect is .Rejected
+    ]
+    if rejected.is_empty() {
+        report.pass("変更できない項目への変更はない")
+        return
+    }
+    report.add(.Stop, bicuspid.assess.Said {
+        title: "Kubernetes が受け付けない変更があります",
+        impact: "helm upgrade が途中で失敗し、一部だけ適用された状態になることがあります。",
+        action: "その項目を元に戻すか、別の名前で作ってから切り替えます。",
+        evidence: rejected,
+        source: KUBERNETES,
+    })
+}
+
+fn data_loss(c: Context, mut report: bicuspid.assess.Report) {
+    let lost = ["${change.id} を削除" for change in c.changes if change.effect is .DataDeleted]
+    if lost.is_empty() {
+        report.pass("データを持つボリュームは消えない")
+        return
+    }
+    report.add(.Stop, bicuspid.assess.Said {
+        title: "ボリュームの中のデータが消えます",
+        impact: "PersistentVolumeClaim が削除されます。多くの StorageClass では、ディスクも一緒に消えて戻せません。",
+        action: "データを退避するか、消してよいことを確かめてから、helm.sh/resource-policy: keep を付けるか別の手順で行います。",
+        evidence: lost,
+        source: KUBERNETES,
+    })
+}
+
+/// How much is cut off, when the team measures it.
+fn load(c: Context, mut report: bicuspid.assess.Report) {
+    let .Some(live) = c.live() else { return }
+    let .Some(measure) = live.load else { return }
+    let name = measure.name
+    let counts: Vec<(str, u64)> = []
+    // It may count only some of the programs.
+    let uncounted: Vec<bicuspid.Id> = []
+    let is_known = true
+    for id in c.before.serving() {
+        let .Some(old) = c.before.workload(id) else { continue }
+        let stops = match c.after.workload(id) {
+            .Some(new) => new.replicas < old.replicas || bicuspid.phase.is_replaced(old, new),
+            .None => true,
+        }
+        if !stops { continue }
+        if !live.is_measured(id) {
+            uncounted.push(id.clone())
+        } else if live.total_load(id) is .Some(count) {
+            counts.push((id.name.clone(), count))
+        } else {
+            is_known = false
+        }
+    }
+    if counts.is_empty() && uncounted.is_empty() && is_known { return }
+    let effect = if measure.is_rate { "Pod が止まるときに、処理の途中だった分は切れることがあります。" } else { "Pod が止まるたびに、その Pod の分が切れます。" }
+    if is_known && uncounted.is_empty() {
+        report.add(.Note, bicuspid.assess.Said {
+            title: "いま ${counts.fold(0) { n, one => n + one.1 }} ${name}あります",
+            impact: effect,
+            action: "少ない時間に適用します。",
+            evidence: ["${one.0}: ${one.1} $name" for one in counts],
+        })
+        return
+    }
+    let reason = if measure.counts.reason() is .Some(reason) { reason.to_owned()
+    } else if uncounted.is_empty() { "数を読めない Pod があります"
+    } else { "数がない: ${bicuspid.phase.list(uncounted)}" }
+    report.add(.Unknown, bicuspid.assess.Said {
+        title: "いまの${name}が分かりません",
+        impact: "影響を受ける数を示せません。$effect",
+        action: "少ない時間に適用します。",
+        evidence: [reason],
+    })
+}
+
+/// When Helm runs a hook in this change.
+fn moment(hook: str, is_first: bool) -> Option<str> {
+    match hook {
+        "pre-install" if is_first => .Some("適用の前"),
+        "pre-upgrade" if !is_first => .Some("適用の前"),
+        "post-install" if is_first => .Some("適用の後"),
+        "post-upgrade" if !is_first => .Some("適用の後"),
+        _ => .None,
+    }
+}
+
+/// Helm runs these around the change, and undoing the change does not undo
+/// what they did.
+fn hooks(c: Context, mut report: bicuspid.assess.Report) {
+    let runs: Vec<str> = []
+    for one in c.input.hooks.all {
+        if one.id.kind != "Job" && one.id.kind != "Pod" { continue }
+        let .Some(annotations) = bicuspid.json.at(one.value, "metadata/annotations") else { continue }
+        // The name of the annotation has a slash, so it is no path.
+        let .Some(hook) = annotations.get_view("helm.sh/hook") else { continue }
+        let .Some(names) = hook.as_str() else { continue }
+        for name in names.split(",") {
+            if moment(name.trim(), c.input.before.is_empty()) is .Some(when) {
+                runs.push("$when: ${one.id}")
+                break
+            }
+        }
+    }
+    if runs.is_empty() { return }
+    report.add(.Note, bicuspid.assess.Said {
+        title: "適用のときに、Helm のフックが動きます",
+        impact: "失敗すると適用も失敗します。データベースの移行などは、前の版に戻しても元には戻りません。",
+        action: "何をするフックかを確かめ、データを変えるものなら控えを取ってから適用します。",
+        evidence: runs,
+        source: "Helm ドキュメント「Chart Hooks」",
+    })
+}
+
+/// What no other rule looks at must not pass as harmless.
+fn unexplained(c: Context, mut report: bicuspid.assess.Report) {
+    let unknown: Vec<str> = []
+    for change in c.changes {
+        // Rejected as a whole, which `rejected-update` says.
+        if change.effect is .Rejected { continue }
+        if change.fields.is_empty() && change.effect is .Unexplained {
+            unknown.push("${change.id} を${if change.action is .Delete { "削除" } else { "作成" }}")
+        }
+        for field in change.fields {
+            if !bicuspid.diff.is_explained(change.id.kind, field.path) { unknown.push(evidence(change.id, field)) }
+        }
+    }
+    if unknown.is_empty() {
+        if c.changes.len() > 0 { report.pass("すべての変更の影響が分かっている") }
+        return
+    }
+    report.add(.Unknown, bicuspid.assess.Said {
+        title: "Bicuspid が影響を知らない変更があります",
+        impact: "止まるもの、つながらなくなるものがあるかどうかを判断できません。",
+        action: "それぞれの公式ドキュメントで、動いているものへの影響を確かめます。",
+        evidence: unknown,
+    })
 }
