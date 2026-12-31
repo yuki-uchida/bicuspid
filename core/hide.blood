@@ -175,7 +175,7 @@ fn member(key: str, mut value: std.json.Value, read: Members, salt: Salt) {
 }
 
 /// Changes every member of an object, or every item of a list, in its place.
-fn each(mut value: std.json.Value, change: (str, mut std.json.Value) -> ()) {
+pub fn each(mut value: std.json.Value, change: (str, mut std.json.Value) -> ()) {
     value = match move std.mem.replace(mut value, .Null) {
         .Object { keys, values } => {
             let changed: buf<std.json.Value> = std.buf.new()

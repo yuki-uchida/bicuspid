@@ -14,41 +14,87 @@ pub struct Site {
 pub struct Nodes {
     /// In each zone.
     pub each: u64
+    /// `.None` when the pool does not say how many it is in.
     pub zones: Option<u64>
 }
 
-/// The resources that sit in no other, each with what is in it.
+/// The resources that sit in no other, each with what is in it. Those before
+/// and after the plan are in one picture.
 pub fn estate(resources: Vec<bicuspid.tf.Resource>, changes: Vec<bicuspid.tf.Change>) -> Vec<Site> {
-    // PORT
-    let _ = resources.len() + changes.len()
-    []
+    let by_address = bicuspid.Named<bicuspid.tf.Change> {}
+    for change in changes { by_address.set(change.address, change.clone()) }
+    let known = Set.new<str>()
+    for one in resources { known.insert(one.address.clone()) }
+    let all = resources.clone()
+    for (address, change) in by_address.all {
+        if known.contains(address) { continue }
+        all.push(bicuspid.tf.Resource {
+            address: address.clone(),
+            kind: change.kind.clone(),
+            values: if change.action is .Delete { change.before.clone() } else { change.after.clone() },
+        })
+    }
+    let inside = Map.new<Option<str>, Vec<bicuspid.tf.Resource>>()
+    for one in all {
+        let within: Option<str> = match bicuspid.tf.parent(one, all) { .Some(parent) => .Some(parent.address.clone()), .None => .None }
+        inside.push_entry(move within, one.clone())
+    }
+    build(.None, mut inside, mut by_address)
+}
+
+fn build(within: Option<str>, mut inside: Map<Option<str>, Vec<bicuspid.tf.Resource>>, mut changes: bicuspid.Named<bicuspid.tf.Change>) -> Vec<Site> {
+    let sites: Vec<Site> = []
+    let here = inside.remove(within) ?? []
+    here.sort_by { a, b => bicuspid.tf.Area.of(a.kind).cmp(bicuspid.tf.Area.of(b.kind)).then(a.kind.cmp(b.kind)).then(a.address.cmp(b.address)) }
+    for resource in move here {
+        let change = changes.take(resource.address)
+        let parts = build(.Some(resource.address.clone()), mut inside, mut changes)
+        sites.push(Site { resource: move resource, change: move change, parts: move parts })
+    }
+    sites
 }
 
 /// Itself and everything in it.
 pub fn Site.all(s: Site) -> Vec<view Site> from { s } {
-    // PORT
-    let _ = s.parts.len()
-    []
+    let found: Vec<view Site> = [s]
+    for i in 0..s.parts.len() {
+        if s.parts.get_view(i) is .Some(part) { found.append_move(part.all()) }
+    }
+    found
 }
 
 /// Whether a finding rests on this resource. Its evidence begins with the
 /// address of what it is about.
 pub fn Site.is_in(s: Site, finding: bicuspid.assess.Finding) -> bool {
-    // PORT
-    finding.evidence.contains(s.resource.address)
+    finding.evidence.any { line => line.starts_with(s.resource.address) && !goes_on(line[s.resource.address.len()..]) }
+}
+
+/// Whether an address does not end where this begins.
+fn goes_on(rest: str) -> bool {
+    if rest.is_empty() { return false }
+    let c = rest.byte(0)
+    std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '['
 }
 
 /// The nodes of a pool now, and once the plan is applied. `.None` when there are
 /// none, or when the plan does not say.
 pub fn Site.nodes(s: Site) -> (Option<Nodes>, Option<Nodes>) {
-    // PORT
-    let _ = s.parts.len()
-    (.None, .None)
+    let now = nodes(s.resource.values)
+    let .Some(change) = s.change else { return (now, now) }
+    match change.action {
+        .Create => (.None, nodes(change.after)),
+        .Delete => (now, .None),
+        .Forget => (now, now),
+        .Update | .DeleteThenCreate | .CreateThenDelete | .Import => (now, nodes(change.after)),
+    }
 }
 
-pub fn Site.is_touched(s: Site) -> bool {
-    // PORT
-    s.change.is_some()
+fn nodes(pool: std.json.Value) -> Option<Nodes> {
+    let .Some(each) = bicuspid.json.number(pool, "node_count") else { return .None }
+    let zones = bicuspid.json.list(pool, "node_locations").len()
+    .Some(Nodes { each, zones: if zones > 0 { .Some(zones) } else { .None } })
 }
+
+pub fn Site.is_touched(s: Site) -> bool { s.change.is_some() || (s.parts.any { part => part.is_touched() }) }
 
 pub fn Nodes.all(n: Nodes) -> u64 { n.each * (n.zones ?? 1) }

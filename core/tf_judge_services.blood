@@ -1,0 +1,131 @@
+/// The rules about what Google runs: databases, VMs, Cloud Run and BigQuery.
+namespace bicuspid.tf.judge
+
+const SQL_SETTINGS: str = "Cloud SQL ドキュメント「About instance settings」"
+const RUN_ROLLOUTS: str = "Cloud Run ドキュメント「Rollbacks, gradual rollouts, and traffic migration」"
+
+fn has_no_backups(item: Item) -> bool { !bicuspid.json.is_true(item.change.after, "settings/0/backup_configuration/0/enabled") }
+
+fn cloud_sql(mut case: Case, mut report: bicuspid.assess.Report) {
+    let kinds = ["google_sql_database_instance"]
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "データベースのバージョンが変わります",
+        impact: "更新の間は接続できません。メジャーバージョンは元に戻せません。",
+        action: "控えを取り、複製したインスタンスで先に試します。",
+        evidence: case.fields(kinds, ["database_version"], .Restarted),
+        source: SQL_SETTINGS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "Cloud SQL が再起動し、その間は接続が切れます",
+        impact: "CPU とメモリの変更は Enterprise エディションで 60 秒未満、高可用性やプライベート IP の変更は数分止まります。",
+        action: "アプリが再接続することを確かめ、使われていない時間に行います。",
+        evidence: case.fields(kinds, [
+            "settings.tier", "settings.edition", "settings.availability_type", "settings.location_preference",
+            "settings.ip_configuration.private_network", "settings.backup_configuration.point_in_time_recovery_enabled",
+            "settings.backup_configuration.binary_log_enabled",
+        ], .Restarted),
+        source: SQL_SETTINGS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "データベースのフラグが変わります",
+        impact: "フラグによっては再起動が必要で、その間は接続が切れます。",
+        action: "Cloud SQL の「Configure database flags」の表で、再起動が要るかを確かめます。",
+        evidence: case.fields(kinds, ["settings.database_flags"], .Restarted),
+        source: SQL_SETTINGS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "Cloud SQL の自動バックアップが止まります",
+        impact: "以後に起きた事故からは、データを戻せなくなります。",
+        action: "ほかの方法で控えを取っていることを確かめます。",
+        evidence: case.fields_where(kinds, has_no_backups, ["settings.backup_configuration.enabled"], .Settings),
+        source: SQL_SETTINGS,
+    })
+    let _ = case.fields(kinds, [
+        "settings.backup_configuration.enabled", "settings.disk_autoresize", "settings.disk_autoresize_limit", "settings.disk_size",
+        "settings.insights_config", "settings.maintenance_window", "settings.user_labels", "settings.deletion_protection_enabled",
+    ], .Settings)
+}
+
+fn instance(mut case: Case, mut report: bicuspid.assess.Report) {
+    let kinds = ["google_compute_instance"]
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "VM が止まって、起動し直します",
+        impact: "その間、VM のサービスは使えません。固定していない外部 IP は変わります。",
+        action: "止まってよい時間に行います。",
+        evidence: case.fields(kinds, NEEDS_STOP, .Restarted),
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "VM のメタデータが変わります",
+        impact: "ssh-keys は VM に入れる人をすぐに変えます。startup-script とコンテナの宣言は、次の起動から効きます。",
+        action: "入れる人が意図したとおりか、次の起動で動くものが正しいかを確かめます。",
+        evidence: case.fields(kinds, ["metadata"], .Settings),
+        source: PROVIDER,
+    })
+    let _ = case.fields(kinds, ["allow_stopping_for_update"], .Settings)
+}
+
+fn is_held_at_none(item: Item) -> bool {
+    let after = item.change.after
+    bicuspid.json.is(after, "scaling/0/scaling_mode", "MANUAL") && bicuspid.json.number(after, "scaling/0/manual_instance_count") is .Some(0)
+}
+
+fn cloud_run(mut case: Case, mut report: bicuspid.assess.Report) {
+    let kinds = ["google_cloud_run_v2_service", "google_cloud_run_service"]
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "Cloud Run のサービスがなくなります",
+        impact: "このサービスへのリクエストは失敗します。作り直しなら、新しいものが動くまでの間です。",
+        action: "呼び出し元がないことを確かめます。",
+        evidence: case.whole(kinds, deletes, .Stopped),
+        source: PROVIDER,
+    })
+    say(mut report, .Note, bicuspid.assess.Said {
+        title: "Cloud Run の新しいリビジョンに切り替わります",
+        impact: "処理中のリクエストは最後まで処理されます。新しいリビジョンが起動しなければ、そこへは流れません。",
+        action: "適用した後に、新しいリビジョンが動いていることを確かめます。",
+        evidence: case.fields(kinds, ["template"], .Restarted),
+        source: RUN_ROLLOUTS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "Cloud Run のリビジョンごとの割合が変わります",
+        impact: "リクエストが流れる先が変わります。古いリビジョンに戻すときは、起動の確認は行われません。",
+        action: "流す先のリビジョンが今も動くことを確かめます。",
+        evidence: case.fields(kinds, ["traffic"], .Settings),
+        source: RUN_ROLLOUTS,
+    })
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "Cloud Run のインスタンスが 0 台に固定されます",
+        impact: "リクエストが来ても起動せず、すべて失敗します。",
+        action: "manual_instance_count を 1 以上にするか、scaling_mode を AUTOMATIC にします。",
+        evidence: case.fields_where(kinds, is_held_at_none, ["scaling"], .Stopped),
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "Cloud Run のインスタンス数の決まり方が変わります",
+        impact: "上限を下げると、混んだときにリクエストが待たされるか失敗します。",
+        action: "変更後の台数で、最も混む時間に足りることを確かめます。",
+        evidence: case.fields(kinds, ["scaling"], .Scaled),
+        source: PROVIDER,
+    })
+    let _ = case.fields(kinds, ["client", "client_version", "annotations"], .Settings)
+}
+
+fn bigquery(mut case: Case, mut report: bicuspid.assess.Report) {
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "BigQuery のデータの保存期間が変わります",
+        impact: "期限を短くすると、過ぎているデータが自動で消えます。",
+        action: "変更後の期限より古いデータが要らないことを確かめます。",
+        evidence: case.fields(["google_bigquery_table", "google_bigquery_dataset"], [
+            "expiration_time", "time_partitioning.expiration_ms", "default_table_expiration_ms", "default_partition_expiration_ms",
+            "max_time_travel_hours",
+        ], .DataDeleted),
+        source: PROVIDER,
+    })
+    say(mut report, .Note, bicuspid.assess.Said {
+        title: "BigQuery のテーブルやビューの定義が変わります",
+        impact: "今あるデータは残ります。足した列は、今ある行では空になります。",
+        action: "書き込む側と読む側が、変更後の定義で動くことを確かめます。",
+        evidence: case.fields(["google_bigquery_table"], ["schema", "view", "materialized_view"], .Settings),
+        source: PROVIDER,
+    })
+}

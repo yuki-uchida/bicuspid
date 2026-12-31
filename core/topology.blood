@@ -705,7 +705,7 @@ fn before(text: str, cut: str) -> view str {
 }
 
 /// What stands after the last `cut`, or everything.
-fn after(text: str, cut: str) -> view str {
+pub fn after(text: str, cut: str) -> view str {
     let end = text.rfind(cut) catch { NotFound => return text }
     text[end + cut.len()..]
 }

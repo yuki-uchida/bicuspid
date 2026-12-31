@@ -1,0 +1,191 @@
+namespace bicuspid.tf
+
+const NO_SALT: bicuspid.hide.Salt = bicuspid.hide.Salt {}
+
+pub fn fixture(name: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text("crates/core/tests/terraform/$name") catch { _ => assert false }
+}
+
+/// A value in YAML, which needs fewer quotes.
+pub fn value(text: str) -> std.json.Value {
+    let all = bicuspid.documents.yaml_values(text) catch { _ => assert false }
+    if all.is_empty() { .Null } else { all[0].clone() }
+}
+
+pub fn json(text: str) -> std.json.Value { std.json.Value.parse(text) catch { _ => assert false } }
+
+/// Sets what is at `path`. Only the last name of it may be new.
+pub fn put(mut into: std.json.Value, path: str, new: std.json.Value) {
+    let end = path.find("/") catch { NotFound => path.len() }
+    let name: str = path[..end].clone()
+    let rest: str = if end == path.len() { "" } else { path[end + 1..].clone() }
+    if into.is_object() && into.get_view(name) is .None { add_nulls(mut into, [name.clone()]) }
+    let index: u64 = 0
+    bicuspid.hide.each(mut into) { key, mut one =>
+        if key == name || key.is_empty() && "$index" == name {
+            if rest.is_empty() { one = new.clone() } else { put(mut one, rest, new) }
+        }
+        index += 1
+    }
+}
+
+/// The plan with only the change of `address`. An edit is a path in the change
+/// and its new value, where `=before/name` is what the change has there.
+pub fn only(address: str, edits: [(str, str)]) -> std.json.Value needs { std.sys.Fs } {
+    let plan = json(fixture("plan.json"))
+    let found: Vec<std.json.Value> = [change.to_owned() for change in bicuspid.json.list(plan, "resource_changes") if bicuspid.json.is(change, "address", address)]
+    assert found.len() == 1
+    for (path, text) in edits {
+        let new = value(text)
+        if text.starts_with("=") {
+            let .Some(there) = bicuspid.json.at(found[0], "change/${text[1..]}") else { assert false }
+            new = there.to_owned()
+        }
+        put(mut found[0], "change/$path", new)
+    }
+    put(mut plan, "resource_changes", json(std.json.encode(found)))
+    plan
+}
+
+/// One change of a resource that the fixture does not have.
+pub fn made_up(kind: str, actions: str, before: str, after: str) -> std.json.Value needs { std.sys.Fs } {
+    let plan = json(fixture("plan.json"))
+    put(mut plan, "resource_changes", value("[{address: $kind.x, mode: managed, type: $kind, name: x, change: {actions: [$actions], after_unknown: {}, before_sensitive: {}, after_sensitive: {}}}]"))
+    put(mut plan, "resource_changes/0/change/before", value(before))
+    put(mut plan, "resource_changes/0/change/after", value(after))
+    plan
+}
+
+/// With a salt, because a secret that changes shows only by its mark.
+pub fn parsed(plan: std.json.Value) -> Plan needs { std.sys.Random } {
+    Plan.parse(plan.encode(), bicuspid.hide.Salt.random()) catch { _ => assert false }
+}
+
+/// Two web Pods, never on one node, on `web-pool` and one API Pod on
+/// `service-pool`.
+const LIVE: str = r#"
+taken_at: '2026-12-30T00:00:00Z'
+release: {revision: 3, status: deployed}
+objects:
+- kind: Service
+  metadata: {name: web}
+  spec: {type: LoadBalancer, ports: [{port: 443}], selector: {app: web}}
+  status: {loadBalancer: {ingress: [{ip: 203.0.113.9}]}}
+- kind: StatefulSet
+  metadata: {name: web}
+  spec:
+    replicas: 2
+    template:
+      metadata: {labels: {app: web}}
+      spec:
+        affinity: {podAntiAffinity: {requiredDuringSchedulingIgnoredDuringExecution: [{topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app: web}}}]}}
+- kind: Deployment
+  metadata: {name: api}
+  spec: {replicas: 1, template: {metadata: {labels: {app: api}}}}
+pods:
+- {name: web-0, workload: {kind: StatefulSet, name: web}, node: n1, ready: true, terminating: false, image: 'x:1', restarts: 0, problem: null, uid: web-0, finished: false}
+- {name: web-1, workload: {kind: StatefulSet, name: web}, node: n2, ready: true, terminating: false, image: 'x:1', restarts: 0, problem: null, uid: web-1, finished: false}
+- {name: api-x, workload: {kind: Deployment, name: api}, node: n3, ready: true, terminating: false, image: 'x:1', restarts: 0, problem: null, uid: api-x, finished: false}
+nodes:
+  known:
+  - {name: n1, pool: web-pool, zone: null, ready: true, schedulable: true, labels: {}}
+  - {name: n2, pool: web-pool, zone: null, ready: true, schedulable: true, labels: {}}
+  - {name: n3, pool: service-pool, zone: null, ready: true, schedulable: true, labels: {}}
+load: {name: 接続, counts: {known: {web-0: {value: 12}, web-1: {value: 30}}}}
+"#
+
+pub fn live(edits: [(str, str)]) -> bicuspid.live.Live {
+    let live = value(LIVE)
+    for (path, text) in edits { put(mut live, path, value(text)) }
+    std.json.decode<bicuspid.live.Live>(live.encode()) catch { _ => assert false }
+}
+
+pub fn snapshot(plan: std.json.Value, move live: bicuspid.Fetched<bicuspid.live.Live>) -> Snapshot needs { std.sys.Random } {
+    let plan = parsed(plan)
+    Snapshot {
+        schema: SCHEMA,
+        taken_at: (plan.planned_at ?? assert false).plus_secs(300),
+        environment: "test",
+        title: "検証",
+        production: false,
+        settings: bicuspid.config.Terraform { dir: "/infra", plan: .None, log: .Some("/infra/apply.jsonl") },
+        digest: bicuspid.collect.InputDigest { path: "/infra/tfplan", sha256: "" },
+        plan: move plan,
+        live: move live,
+        is_latest: .Known(true),
+    }
+}
+
+test "indexes of blocks go and names stay" {
+    for (path, wanted) in [
+        ("node_config[0].spot", "node_config.spot"),
+        ("template[0].containers[0].env[TOKEN]", "template.containers.env[TOKEN]"),
+        ("name", "name"),
+    ] { assert without_indexes(path) == wanted }
+}
+
+test "instance keys go from an address" {
+    assert without_keys(r#"module.a["x].y"].google_b.c[0]"#) == "module.a.google_b.c"
+}
+
+test "something that is not a plan is refused" {
+    for (text, reason) in [
+        ("{}", ""),
+        (r#"{"format_version":"1.0","values":{}}"#, "plan ではありません"),
+        (r#"{"format_version":"2.0","resource_changes":[]}"#, ""),
+        (r#"{"format_version":"1.2","resource_changes":[{"address":"a.b","mode":"managed","change":{"actions":["melt"]}}]}"#, "melt"),
+    ] {
+        let trouble = (try Plan.parse(text, NO_SALT)).err() ?? assert false
+        assert trouble.why.contains(reason)
+    }
+}
+
+test "a plan is compared with the state it was made on" {
+    let (file, state) = provide { std.sys.Host } { (std.sys.Fs.read("crates/core/tests/terraform/small.tfplan")?, fixture("small.tfstate")) }
+    let planned_on = StateVersion.of_plan(file)?
+    assert planned_on == StateVersion.parse(state)?
+    for moved_on in [state.replace(r#""serial": 1"#, r#""serial": 2"#), state.replace(r#""lineage": ""#, r#""lineage": "0"#), ""] {
+        assert planned_on != StateVersion.parse(moved_on)?
+    }
+    for other in ["not a state", "{}"] { assert (try StateVersion.parse(other)) is .Err(_) }
+    assert (try StateVersion.of_plan(std.bytes.of_str("not a plan"))) is .Err(_)
+}
+
+fn command(plan: str, log: Option<str>) -> Result<str, bicuspid.Trouble> {
+    apply_command(bicuspid.config.Terraform { dir: "/infra", plan: .None, log: log.clone() }, plan)
+}
+
+test "a failed apply fails although it is logged" {
+    provide { std.sys.Host } {
+        let desk = std.test.TempDir.new()?
+        defer desk.close_quiet()
+        let log = "${desk.path()}/a folder/apply.jsonl"
+        let .Ok(command) = command("/infra/tfplan", .Some(log.clone())) else { assert false }
+        let shell = std.sys.command("bash")
+        shell.args = ["-c", "terraform() { echo \"$$*\"; return 3; }\n$command"]
+        let ended = try { std.sys.Process.run(shell)?.status } catch { std.sys.Nonzero { output } => output.status, _ => ? }
+        assert ended is .Code(3)
+        assert std.sys.Fs.read_text(log)? == "-chdir=/infra apply -json /infra/tfplan\n"
+    }
+}
+
+test "only a plan file can be applied" {
+    assert command("/infra/tfplan", .Some("/infra/apply.jsonl")) is .Ok(line) && line == "(set -o pipefail; mkdir -p /infra && terraform -chdir=/infra apply -json /infra/tfplan | tee /infra/apply.jsonl)"
+    assert command("/infra/tfplan", .None) is .Ok(line) && line == "terraform -chdir=/infra apply /infra/tfplan"
+    assert command("/infra/tfplan.json", .None) is .Err(_)
+}
+
+test "the state knows what sits in what" {
+    let resources = parse_state(provide { std.sys.Host } { fixture("state.json") }, NO_SALT)?
+    for (address, wanted) in [
+        ("google_container_node_pool.web", "google_container_cluster.shop"),
+        ("google_container_cluster.shop", "google_compute_subnetwork.web"),
+        ("google_bigquery_table.sessions", "google_bigquery_dataset.stats"),
+        ("google_compute_instance.bastion", "google_compute_subnetwork.web"),
+        ("google_storage_bucket.recordings", ""),
+    ] {
+        let at = resources.find_index({ one => one.address == address }) ?? assert false
+        let found = match parent(resources[at], resources) { .Some(one) => one.address.clone(), .None => "" }
+        assert found == wanted
+    }
+}

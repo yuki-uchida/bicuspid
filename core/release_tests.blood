@@ -1,0 +1,41 @@
+namespace bicuspid.release
+
+fn plan(after: str, unknown: str) -> str {
+    bicuspid.tf.value("{resource_changes: [{type: helm_release, change: {after: {name: other, namespace: shop}, after_unknown: {}}}, {type: helm_release, change: {after: $after, after_unknown: $unknown}}]}").encode()
+}
+
+test "everything Terraform passes to Helm is passed on" {
+    let after = "{name: shop, namespace: shop, chart: ../chart, values: ['a: 1', 'a: 2'], set: [{name: x, value: '1', type: string}], set_sensitive: [{name: auth.token, value: hunter2}], set_list: [{name: l, value: [p, q]}], reuse_values: false, postrender: null}"
+    provide { std.sys.Host } {
+        let inputs = inputs(plan(after, "{}"), "/infra", "shop", "shop")?
+        let folder = inputs.folder ?? assert false
+        defer remove(folder)
+        assert inputs.chart == "/infra/../chart"
+        assert std.sys.Fs.read_text(inputs.values[1])? == "a: 2"
+        assert inputs.set[0] == ("--set", "l={p,q}")
+        assert inputs.set[1] == ("--set-string", "x=1")
+        assert inputs.set[2].0 == "--set-file"
+        assert !inputs.set[2].1.contains("hunter2")
+        let secret = inputs.set[2].1.strip_prefix("auth.token=")?
+        assert std.sys.Fs.read_text(secret)? == "hunter2"
+        // Nobody else may look into it.
+        for path in [folder.clone(), secret.clone(), inputs.values[0].clone()] {
+            assert std.sys.Fs.stat(path)?.mode % 64 == 0
+        }
+    }
+}
+
+fn remove(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }
+
+test "what cannot be rendered faithfully is refused" {
+    for (after, unknown, reason) in [
+        ("{name: shop, namespace: shop, chart: ../chart, values: ['a: 1']}", "{values: [true]}", "適用後に決まる"),
+        ("{name: shop, namespace: shop, chart: ../chart, values: ['a: 1'], reuse_values: true}", "{}", "reuse_values"),
+        ("{name: shop, namespace: shop, chart: ../chart, values: ['a: 1'], repository: 'https://example.com'}", "{}", "リポジトリにあるチャート"),
+        ("null", "{}", "変更はありません"),
+        ("{name: shop, namespace: elsewhere, chart: ../chart, values: ['a: 1']}", "{}", "変更はありません"),
+    ] {
+        let trouble = provide { std.sys.Host } { (try inputs(plan(after, unknown), "/infra", "shop", "shop")).err() ?? assert false }
+        assert trouble.why.contains(reason)
+    }
+}

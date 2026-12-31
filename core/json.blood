@@ -1,10 +1,17 @@
 namespace bicuspid.json
 
-/// What stands under `path`, such as `spec/template`, or `.None`.
+/// What stands under `path`, such as `spec/template`, or `.None`. In a list a
+/// number says which: `settings/0/tier`.
 pub fn at(v: std.json.Value, path: str) -> Option<view std.json.Value> {
-    let end = path.find("/") catch { NotFound => return v.get_view(path) }
-    let .Some(inner) = v.get_view(path[..end]) else { return .None }
+    let end = path.find("/") catch { NotFound => return member(v, path) }
+    let .Some(inner) = member(v, path[..end]) else { return .None }
     at(inner, path[end + 1..])
+}
+
+fn member(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    if !v.is_array() { return v.get_view(key) }
+    let index = std.num.parse_u64(key) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    v.at_view(index)
 }
 
 /// The items of a list. What is no list has none.
