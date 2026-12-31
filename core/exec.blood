@@ -1,0 +1,59 @@
+/// Runs `kubectl`, `helm` and `terraform`. `Query` is the whole list of what
+/// Bicuspid ever runs, and nothing in it changes a cluster.
+namespace bicuspid.exec
+
+/// One release in one cluster. The context is always spelled out, so the
+/// current context of the kubeconfig never decides anything.
+pub struct Target { pub context: str, pub r#namespace: str, pub release: str }
+
+pub enum Query {
+    KubectlVersion,
+    /// The API server the context points at.
+    Server,
+    Workloads,
+    Pods,
+    /// Only the names: `kubectl -o name` keeps the content to itself.
+    SecretNames,
+    Nodes,
+    /// Whether the operator may do something, for `doctor`.
+    CanI { verb: str, resource: str },
+    /// A GET that the API server passes on to Prometheus. `service` is
+    /// `NAMESPACE/NAME:PORT`.
+    Prometheus { service: str, query: str },
+    /// The sessions of the relays of moq-wasm.
+    RelayRegistry { pod: str },
+    HelmVersion,
+    HelmStatus,
+    HelmManifest,
+    /// Renders the chart. `--dry-run=server` lets the chart's `lookup` read
+    /// Secrets it generated earlier; nothing is sent to be applied. `set` has
+    /// the flag and its value.
+    HelmTemplate { chart: str, values: Vec<str>, set: Vec<(str, str)> },
+    TerraformVersion,
+    /// `plan` is `.None` for the state.
+    TerraformShow { dir: str, plan: Option<str> },
+    /// The whole state, secrets included. `tf` keeps only its version.
+    TerraformState { dir: str },
+}
+
+/// Where the programs are, and how what they print is hidden.
+pub struct Tools { pub path: str, pub salt: bicuspid.hide.Salt }
+
+/// An app started from the Dock gets a bare PATH, so this asks the login
+/// shell, where kubectl's auth plugins are set up too.
+pub fn Tools.discover() -> Tools needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random } {
+    // PORT
+    Tools { path: std.sys.Env.var_non_empty("PATH") ?? "", salt: bicuspid.hide.Salt {} }
+}
+
+pub fn Tools.run(tools: Tools, target: Target, query: Query) -> str needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    let _ = target.release.len()
+    let _ = query is .Server
+    fail bicuspid.Trouble { why: tools.path.clone() }
+}
+
+/// Terraform reads its own directory, not a release in a cluster.
+pub fn Tools.terraform(tools: Tools, query: Query) -> str needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    tools.run(Target { context: "", r#namespace: "", release: "" }, query)?
+}

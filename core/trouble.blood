@@ -1,0 +1,14 @@
+/// Why something did not work, for the operator.
+namespace bicuspid
+
+pub struct Trouble { pub why: str }
+
+impl std.Show for Trouble {
+    fn show(x: Self, mut s: str) { s.push(x.why) }
+}
+
+/// What was being done stands before what went wrong.
+pub fn Trouble.during(t: Trouble, doing: str) -> Trouble { Trouble { why: "$doing: ${t.why}" } }
+
+/// Why a file cannot be used, with its path.
+pub fn Trouble.of_io(e: std.sys.IoError) -> Trouble { Trouble { why: "$e" } }

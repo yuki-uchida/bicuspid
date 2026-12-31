@@ -1,0 +1,43 @@
+/// How far `terraform apply -json` is, read from its log.
+namespace bicuspid.progress
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Outcome {
+    /// Nothing has begun.
+    Waiting,
+    Running,
+    Done,
+    /// What was done before the failure stays.
+    Failed,
+}
+
+@derive(Eq)
+pub struct ResourceStep { pub address: str, pub step: bicuspid.watch.Step }
+
+pub struct Progress {
+    /// In the order Terraform names them.
+    pub steps: Vec<ResourceStep>
+    pub events: Vec<bicuspid.watch.Event>
+    pub last_at: Option<bicuspid.Time>
+    pub outcome: Outcome
+}
+
+/// `text` is the log so far; its last line may still be half written.
+pub fn Progress.parse(text: str) -> Progress {
+    // PORT
+    let _ = text.len()
+    Progress { steps: [], events: [], last_at: .None, outcome: .Waiting }
+}
+
+pub fn Progress.state_of(p: Progress, address: str) -> Option<view bicuspid.watch.Step> {
+    for one in p.steps {
+        if one.address == address { return .Some(one.step) }
+    }
+    .None
+}
+
+/// Whether it should have said something by now.
+pub fn Progress.is_silent(p: Progress, now: bicuspid.Time) -> bool {
+    // PORT
+    p.steps.is_empty() && now.ns < 0
+}

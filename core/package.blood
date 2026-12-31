@@ -1,0 +1,5 @@
+/// What the command line and the app share. It opens no window.
+Package {
+    name: "bicuspid"
+    version: "0.1.0"
+}

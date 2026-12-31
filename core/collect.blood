@@ -1,0 +1,149 @@
+/// Reads one environment into the types the rest works on.
+namespace bicuspid.collect
+
+@derive(Eq, std.Json)
+pub struct Upgrade { pub chart: str, pub values: Vec<str>, pub set: Vec<str> = [] }
+
+@derive(Eq, std.Json)
+pub struct Planned { pub settings: bicuspid.config.Terraform, pub plan: str }
+
+/// What changes the release.
+@derive(Eq)
+pub enum Change {
+    /// `helm upgrade` with these.
+    Upgrade { with: Upgrade },
+    /// The `helm_release` in a Terraform plan.
+    Terraform { with: Planned },
+}
+
+/// `{"upgrade": …}` or `{"terraform": …}`.
+impl std.Json for Change {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Upgrade(with) => {
+                std.json.put(mut out, mut at, r#"{"upgrade":"#)
+                std.Json.to_json(with, mut out, mut at)
+            }
+            .Terraform(with) => {
+                std.json.put(mut out, mut at, r#"{"terraform":"#)
+                std.Json.to_json(with, mut out, mut at)
+            }
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let raw = std.json.raw_value_at(bytes, mut at, depth)?
+        let all = std.json.Cursor.new(raw)
+        if all.next_field()? is .Some(field) {
+            if field.key_eq("upgrade") { return .Upgrade(field.value.decode<Upgrade>()?) }
+            if field.key_eq("terraform") { return .Terraform(field.value.decode<Planned>()?) }
+        }
+        fail std.json.Bad { at: start, field: .None, expected: "upgrade or terraform", found: .Open }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "upgrade or terraform", found: .Missing }
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct Place {
+    pub environment: str
+    pub title: str
+    pub production: bool
+    pub context: str
+    pub server: str
+    pub r#namespace: str
+    pub release: str
+}
+
+@derive(Eq, std.Json)
+pub struct InputDigest { pub path: str, pub sha256: str }
+
+/// Everything one review rests on, with secrets already hidden. Saved to a file
+/// it gives the same verdict on another machine.
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    pub schema: u64
+    pub taken_at: bicuspid.Time
+    pub place: Place
+    pub change: Change
+    /// SHA-256 of the chart, the values files or the plan.
+    pub digests: Vec<InputDigest>
+    pub before: bicuspid.Manifests
+    pub after: bicuspid.Manifests
+    /// What Helm runs around the change.
+    pub hooks: bicuspid.Manifests = bicuspid.Manifests {}
+    pub live: bicuspid.Fetched<bicuspid.live.Live>
+    pub endpoints: bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>>
+    pub secrets: bicuspid.Fetched<Vec<str>> = bicuspid.Fetched.Unavailable("この確認には Secret の名前が入っていません")
+    /// The Terraform plan changes something besides the release.
+    pub plan_has_more: bool = false
+    pub plan_is_latest: Option<bicuspid.Fetched<bool>>
+}
+
+/// Where a review comes from. Only one that was read just now may lead to a
+/// command, because anyone may have edited a file.
+@derive(Copy, Eq)
+pub enum Origin { Cluster, File }
+
+const SCHEMA: u64 = 2
+
+pub fn Snapshot.parse(text: str) -> Snapshot fails { bicuspid.Trouble } {
+    let snapshot = std.json.decode<Snapshot>(text) catch {
+        e => fail bicuspid.Trouble { why: "スナップショットとして読めません: $e" }
+    }
+    if snapshot.schema != SCHEMA { fail bicuspid.Trouble { why: "このスナップショットは別のバージョンの Bicuspid で作られています" } }
+    snapshot
+}
+
+pub fn Snapshot.assess(s: Snapshot) -> bicuspid.assess.Assessment {
+    bicuspid.assess.assess(bicuspid.assess.Input {
+        before: s.before,
+        after: s.after,
+        live: s.live,
+        endpoints: s.endpoints,
+        hooks: s.hooks,
+        secrets: s.secrets,
+        plan_is_latest: match s.change {
+            .Upgrade(_) => .None,
+            .Terraform(_) => .Some(match s.plan_is_latest {
+                .Some(latest) => latest.clone(),
+                .None => bicuspid.Fetched.Unavailable("この確認では Terraform の状態と比べていません"),
+            }),
+        },
+    })
+}
+
+/// Why the review no longer describes what would be applied.
+pub fn Snapshot.outdated(s: Snapshot, now: bicuspid.live.Live) -> Option<str> {
+    let .Some(live) = s.live.known() else { return .None }
+    let then = live.release.revision
+    if then == now.release.revision { return .None }
+    .Some("確認した後に revision が $then から ${now.release.revision} に進みました")
+}
+
+pub fn Snapshot.review(s: Snapshot, origin: Origin) -> bicuspid.review.Review {
+    // PORT
+    let a = s.assess()
+    bicuspid.review.Review {
+        tool: .Helm,
+        title: "${s.place.title} の変更確認",
+        environment: s.place.environment.clone(),
+        production: s.place.production,
+        taken_at: s.taken_at,
+        verdict: a.verdict,
+        facts: [],
+        headline: a.phase.title(),
+        summary: a.phase.summary(),
+        next: bicuspid.review.next_step(a.verdict, a.phase.next_step()),
+        way_back: a.phase.way_back(),
+        findings: a.findings.clone(),
+        passed: a.passed.clone(),
+        pods: a.pods.clone(),
+        changes: [bicuspid.review.Row.of(one) for one in a.changes],
+        inputs: s.digests.clone(),
+        command: .Err(bicuspid.Trouble { why: if origin is .File { "" } else { "" } }),
+    }
+}

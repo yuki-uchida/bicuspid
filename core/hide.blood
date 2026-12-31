@@ -1,0 +1,12 @@
+/// What looks like a secret never leaves this file in the clear.
+namespace bicuspid.hide
+
+/// Random, new in every process, and never stored, so nobody can guess a value
+/// from its mark. Without one, every value has the same mark.
+pub struct Salt { bytes: Vec<u8> = [] }
+
+/// Hides what a Kubernetes object holds that looks like a secret.
+pub fn secrets(mut value: std.json.Value, salt: Salt) {
+    // PORT
+    let _ = value.is_null() && salt.bytes.is_empty()
+}

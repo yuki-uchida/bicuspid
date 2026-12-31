@@ -1,0 +1,178 @@
+/// A window that shows a recording: what runs, who talks to whom, and how it
+/// moves from one look to the next.
+namespace bicuspid.app
+
+@derive(Copy)
+enum Msg { Tick, Play, Step(i64), Size { w: f32, h: f32 } }
+
+struct App {
+    recording: Recording
+    at: u64 = 0
+    stage: bicuspid.app.stage.Stage
+    is_playing: bool = true
+    /// On the clock that only goes forward, in nanoseconds.
+    started: u64
+    /// When the present look came, in seconds since the start.
+    since: f32 = 0.0
+}
+
+/// Seconds that a look stays.
+const STAY: f32 = 2.4
+const WIDE: f32 = 1106.0
+const HIGH: f32 = 860.0
+const HEAD: f32 = 74.0
+const FOOT: f32 = 36.0
+
+fn App.is_over(a: App) -> bool { a.at + 1 >= a.recording.scenes.len() }
+
+fn App.go(mut a: App, to: u64) {
+    if to == a.at || to >= a.recording.scenes.len() { return }
+    a.at = to
+    a.since = a.stage.clock
+    a.stage.show(a.recording.scenes[to].clone())
+}
+
+/// From the first look, which nothing moves to: the way back never happened.
+fn App.rewind(mut a: App) {
+    let clock = a.stage.clock
+    a.at = 0
+    a.since = clock
+    a.stage = bicuspid.app.stage.Stage.of(a.recording.scenes[0].clone(), a.stage.width, a.stage.room)
+    a.stage.step(clock)
+}
+
+fn App.step(mut a: App, clock: f32) {
+    a.stage.step(clock)
+    if a.is_playing && clock - a.since > STAY {
+        a.is_playing = !a.is_over()
+        a.go(a.at + 1)
+    }
+}
+
+fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    match msg {
+        .Tick => {
+            a.step((std.sys.Clock.now() - a.started).to_f32() / 1000000000.0)
+            cmds.after(std.time.millis(33), .Tick)
+        },
+        .Play => {
+            if a.is_over() { a.rewind() }
+            a.is_playing = !a.is_playing
+        },
+        .Size { w, h } => a.stage.resize(w, h - HEAD - FOOT),
+        .Step(by) => {
+            a.is_playing = false
+            a.go(if by > 0 { a.at + 1 } else { std.num.max(a.at, 1) - 1 })
+        },
+    }
+}
+
+fn shell(_: App, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
+    shell.window(ui.app.MAIN, "Bicuspid", WIDE, HIGH)
+    shell.on_change { info => .Size { w: info.w, h: info.h } }
+}
+
+fn draw(a: App, mut v: ui.View<Msg>) {
+    let size = v.vp()
+    let room = size.h - HEAD - FOOT
+    v.col("window", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.PAPER)) }) }) { mut v =>
+        v.stack("head", ui.Box.fixed(size.w, HEAD)) { mut v => head(a, size.w).show(mut v, size.w, HEAD) }
+        v.stack("stage", ui.Box.fixed(size.w, room)) { mut v => bicuspid.app.picture.paint(a.stage).show(mut v, size.w, room) }
+        v.stack("foot", ui.Box.fixed(size.w, FOOT)) { mut v => foot(a.stage.scene).show(mut v, size.w, FOOT) }
+    }
+    v.key(.Char { ch: ' ' }, ui.Mods {}, .Play)
+    v.key(.Right, ui.Mods {}, .Step(1))
+    v.key(.Left, ui.Mods {}, .Step(-1))
+}
+
+/// Which look this is, and what the recording says beyond them.
+fn place(a: App) -> str {
+    let told: Vec<str> = []
+    let count = a.recording.scenes.len()
+    if a.recording.unread > 0 { told.push("読めなかった記録 ${a.recording.unread} 件") }
+    if a.at + 1 == count && a.recording.ended != "" { told.push("記録の終わり: ${a.recording.ended}") }
+    if !a.is_playing { told.push("停止中") }
+    told.push("${a.at + 1} / $count")
+    std.text.join(told, "・")
+}
+
+fn head(a: App, wide: f32) -> bicuspid.app.pen.Pen {
+    let p = bicuspid.app.pen.Pen {}
+    p.plate(bicuspid.app.flow.Rect.new(0.0, HEAD - 1.0, wide, 1.0), 0.0, bicuspid.app.ink.LINE)
+    p.split(bicuspid.app.flow.Rect.new(16.0, 10.0, wide - 32.0, 24.0), 12.0, [
+        bicuspid.app.pen.Word { text: a.recording.title.clone(), size: 17.0, face: ui.FACE_SEMIBOLD, cut: .End },
+        bicuspid.app.pen.Word { text: place(a), size: 12.0, color: if a.recording.unread > 0 { bicuspid.app.ink.WARN } else { bicuspid.app.ink.FAINT } },
+    ])
+    p.row(bicuspid.app.flow.Rect.new(16.0, 40.0, wide - 32.0, 24.0), 0.0, [bicuspid.app.pen.Word { text: a.stage.scene.summary(), size: 14.0, cut: .End }])
+    move p
+}
+
+/// How to read what is drawn, and what it does not say.
+fn foot(scene: bicuspid.scene.Scene) -> bicuspid.app.pen.Pen {
+    let p = bicuspid.app.pen.Pen {}
+    let words: Vec<bicuspid.app.pen.Word> = []
+    let told = ["動く点と矢印: 向きだけ", "細い線: 設定にある呼び出し先", "破線: まだない、または去っていく", "斜線: 読めなかった"]
+    if scene.measure is .Some(measure) { words.push(bicuspid.app.pen.Word { text: "帯の太さと水位: $measure", size: 10.5, color: bicuspid.app.ink.FAINT }) }
+    for text in told { words.push(bicuspid.app.pen.Word { text: text.clone(), size: 10.5, color: bicuspid.app.ink.FAINT }) }
+    p.row(bicuspid.app.flow.Rect.new(16.0, 8.0, 2000.0, 20.0), 20.0, move words)
+    move p
+}
+
+struct Recording {
+    title: str
+    scenes: Vec<bicuspid.scene.Scene> = []
+    /// Why it stops, if it says so.
+    ended: str = ""
+    /// Lines that no picture could be made of.
+    unread: u64 = 0
+}
+
+/// The looks of a recording. The first one is what was reviewed.
+fn read(path: str) -> Recording needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    let found = bicuspid.recording.Recording.parse(std.sys.Fs.read_text(path)?)?
+    let recording = Recording { title: path.clone(), ended: match found.ended { .Some(why) => why.clone(), .None => "" } }
+    if found.review is .Some(review) {
+        recording.title = review.place.title.clone()
+        if review.live is .Known(live) { recording.scenes.push(bicuspid.scene.Scene.now(live)) }
+    }
+    for state in found.states { recording.scenes.push(bicuspid.scene.Scene.now(state)) }
+    move recording
+}
+
+fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("bicuspid <記録.jsonl> [--at <秒>]\n")?
+    2
+}
+
+fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    let path = ""
+    // How many seconds it has been running when the window opens.
+    let ahead: Option<u64> = .Some(0)
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i].ends_with(".jsonl") { path = args[i].clone() }
+        if i > 0 && args[i - 1] == "--at" { ahead = try args[i].parse_u64() }
+    }
+    let .Some(ahead) = ahead else { return usage()? }
+    if path == "" { return usage()? }
+    let recording = read(path)?
+    if recording.scenes.is_empty() {
+        std.sys.Stdio.write_out("$path に、図にできる状態がありません\n")?
+        return 1
+    }
+    let app = App {
+        stage: bicuspid.app.stage.Stage.of(recording.scenes[0].clone(), WIDE, HIGH - HEAD - FOOT),
+        recording: move recording,
+        started: std.sys.Clock.now() - ahead * 1000000000,
+    }
+    for frame in 0..ahead * 30 { app.step(frame.to_f32() / 30.0) }
+    provide { ui.WindowHost } {
+        let window = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer window.close()
+        let is_ticking = false
+        while window.next(mut app, shell, { _, app, mut v => draw(app, mut v) }, on) {
+            if !is_ticking { is_ticking = window.send(mut app, ui.app.MAIN, .Tick, on) }
+        }
+    }
+    0
+}

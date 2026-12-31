@@ -1,0 +1,33 @@
+/// What stands against a change, one rule at a time.
+namespace bicuspid.rules
+
+pub struct Context {
+    pub input: view bicuspid.assess.Input
+    pub before: view bicuspid.topology.Topology
+    pub after: view bicuspid.topology.Topology
+    pub changes: view Vec<bicuspid.diff.ObjectChange>
+    pub phase: view bicuspid.phase.Phase
+}
+
+pub fn run(c: Context) -> bicuspid.assess.Report {
+    // PORT
+    let _ = c.changes.len()
+    bicuspid.assess.Report {}
+}
+
+@derive(Eq)
+pub struct Autoscaled { pub id: bicuspid.Id, pub least: u64, pub most: u64 }
+
+/// The workloads whose number of Pods an autoscaler decides, with its limits.
+pub fn autoscaled(objects: bicuspid.Manifests) -> Vec<Autoscaled> {
+    // PORT
+    let _ = objects.is_empty()
+    []
+}
+
+/// The Secrets the Pods cannot start without, each with who needs it.
+pub fn needed_secrets(after: bicuspid.Manifests) -> bicuspid.Named<Vec<bicuspid.Id>> {
+    // PORT
+    let _ = after.is_empty()
+    bicuspid.Named<Vec<bicuspid.Id>> {}
+}

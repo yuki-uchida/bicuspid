@@ -1,0 +1,76 @@
+/// A review of a change, whichever tool applies it. The app, the command line
+/// and the reports show nothing else.
+namespace bicuspid.review
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Tool { Helm, Terraform }
+
+@derive(Eq, std.Json)
+pub struct Row {
+    pub action: bicuspid.diff.Action
+    pub target: str
+    pub effect: bicuspid.diff.Effect
+    pub fields: Vec<bicuspid.diff.FieldChange>
+}
+
+/// What a fact is called, and the fact.
+@derive(Eq)
+pub struct Fact { pub name: str, pub text: str }
+
+pub struct Review {
+    pub tool: Tool
+    pub title: str
+    pub environment: str
+    pub production: bool
+    pub taken_at: bicuspid.Time
+    pub verdict: bicuspid.assess.Verdict
+    pub facts: Vec<Fact>
+    pub headline: str
+    pub summary: str
+    pub next: str
+    pub way_back: Option<str>
+    pub findings: Vec<bicuspid.assess.Finding>
+    pub passed: Vec<bicuspid.assess.Passed>
+    pub pods: Vec<bicuspid.assess.PodFate>
+    pub changes: Vec<Row>
+    pub inputs: Vec<bicuspid.collect.InputDigest>
+    /// Not shown on its own: `bicuspid.record.approve` hands it out. Or why this
+    /// review cannot lead to one.
+    pub command: Result<str, bicuspid.Trouble>
+}
+
+pub fn Review.count(r: Review, level: bicuspid.assess.Level) -> u64 {
+    r.findings.fold(0) { n, finding => if finding.level == level { n + 1 } else { n } }
+}
+
+pub fn Row.of(change: bicuspid.diff.ObjectChange) -> Row {
+    Row { action: change.action, target: "${change.id}", effect: change.effect, fields: change.fields.clone() }
+}
+
+/// What to do now. `usual` is for a change that may be applied.
+pub fn next_step(verdict: bicuspid.assess.Verdict, usual: str) -> str {
+    match verdict {
+        .Stop => "適用せずに、「停止」の項目を直して確認し直します。",
+        .NoChange => "適用するものはありません。",
+        .Review | .Clear => usual.clone(),
+    }
+}
+
+/// `changed` is whether there is anything to apply. If not, applying can still
+/// undo what somebody did by hand, but the other cautions are about what runs
+/// already.
+pub fn verdict(findings: Vec<bicuspid.assess.Finding>, changed: bool) -> bicuspid.assess.Verdict {
+    let worst: Option<bicuspid.assess.Level> = .None
+    for one in findings {
+        if !changed && one.level > bicuspid.assess.Level.Unknown && one.rule != "drift" { continue }
+        if worst is .None || worst is .Some(so_far) && one.level < so_far { worst = .Some(one.level) }
+    }
+    match worst {
+        .Some(level) => match level {
+            .Stop => .Stop,
+            .Unknown | .Caution => .Review,
+            .Note => .Clear,
+        },
+        .None => if changed { .Clear } else { .NoChange },
+    }
+}

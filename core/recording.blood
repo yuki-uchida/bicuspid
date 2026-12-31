@@ -1,0 +1,57 @@
+/// A watch in a file: what was reviewed, every look at the cluster, and the
+/// times nobody looked.
+namespace bicuspid.recording
+
+/// A time in which nobody looked, such as while the cluster did not answer.
+@derive(Eq, std.Json)
+pub struct Gap {
+    /// The last look before it.
+    pub since: bicuspid.Time
+    pub reason: str
+}
+
+/// The time before a state in which nobody looked.
+@derive(Eq)
+pub struct GapBefore { pub at: u64, pub gap: Gap }
+
+pub struct Recording {
+    pub review: Option<bicuspid.collect.Snapshot>
+    /// Never empty, oldest first.
+    pub states: Vec<bicuspid.live.Live>
+    /// By the index of the state, oldest first.
+    pub gaps: Vec<GapBefore>
+    /// Why it ends. `.None` when Bicuspid stopped in the middle, or when a line
+    /// cannot be read, and what follows it neither.
+    pub ended: Option<str>
+}
+
+pub fn Recording.parse(text: str) -> Recording fails { bicuspid.Trouble } {
+    let lines = text.lines_views()
+    if lines.is_empty() { fail bicuspid.Trouble { why: "記録が空です" } }
+    let recording = Recording {
+        review: std.json.decode<Option<bicuspid.collect.Snapshot>>(lines[0]) catch {
+            e => fail bicuspid.Trouble { why: "Bicuspid の記録として読めません: $e" }
+        },
+        states: [],
+        gaps: [],
+        ended: .None,
+    }
+    // The last line is cut off when the watch was killed.
+    let _ = try {
+        for line in lines[1..] {
+            let mark = std.json.Cursor.new(line)
+            if mark.get_field("gap")? is .Some(gap) {
+                let at = recording.states.len()
+                let is_new = recording.gaps.find_index({ one => one.at == at }) is .None
+                if is_new { recording.gaps.push(GapBefore { at, gap: gap.decode<Gap>()? }) }
+            } else if mark.get_field("ended")? is .Some(reason) {
+                recording.ended = .Some(reason.decode<str>()?)
+                break
+            } else {
+                recording.states.push(std.json.decode<bicuspid.live.Live>(line)?)
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    if recording.states.is_empty() { fail bicuspid.Trouble { why: "記録にクラスタの状態が入っていません" } }
+    recording
+}

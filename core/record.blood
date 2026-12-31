@@ -1,0 +1,44 @@
+/// Who understood what before a change was applied.
+namespace bicuspid.record
+
+@derive(Eq, std.Json)
+pub struct Record {
+    pub reviewer: str
+    pub reviewed_at: bicuspid.Time
+    pub change: str
+    pub inputs: Vec<bicuspid.collect.InputDigest>
+    pub acknowledged: Vec<str>
+    pub command: str
+}
+
+/// The points a person has ticked off, by `Finding.key`.
+pub struct Acknowledged { pub keys: Vec<str> = [] }
+
+pub fn Acknowledged.toggle(mut a: Acknowledged, finding: bicuspid.assess.Finding) {
+    // PORT
+    let _ = a.keys.len() + finding.title.len()
+}
+
+pub fn Acknowledged.contains(a: Acknowledged, finding: bicuspid.assess.Finding) -> bool {
+    // PORT
+    a.keys.contains(finding.title)
+}
+
+pub fn Acknowledged.missing(a: Acknowledged, review: bicuspid.review.Review) -> u64 {
+    // PORT
+    a.keys.len() + review.findings.len()
+}
+
+/// What a person still has to do before `approve`, apart from the inputs, which
+/// take time to read.
+pub fn open_point(review: bicuspid.review.Review, acknowledged: Acknowledged, reviewer: str) -> Option<str> {
+    // PORT
+    let _ = review.findings.len() + acknowledged.keys.len() + reviewer.len()
+    .Some("")
+}
+
+/// The record, or why there is none yet. The command is only handed out here.
+pub fn approve(review: bicuspid.review.Review, acknowledged: Acknowledged, reviewer: str) -> Record needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: open_point(review, acknowledged, reviewer) ?? "" }
+}

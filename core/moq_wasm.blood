@@ -1,0 +1,18 @@
+/// What only the relays of moq-wasm need. Nothing here speaks without their
+/// label, `moq-wasm.io/relay-group`.
+namespace bicuspid.moq_wasm
+
+/// How long a Pod waits for its clients to move. One that stops earlier has
+/// none left.
+pub fn drain_secs(workload: bicuspid.topology.Workload) -> Option<u64> {
+    // PORT
+    let _ = workload.replicas
+    .None
+}
+
+/// The names `probe` has to look at.
+pub fn hosts_to_probe(before: bicuspid.topology.Topology, after: bicuspid.topology.Topology) -> Vec<str> {
+    // PORT
+    let _ = before.workloads.len() + after.workloads.len()
+    []
+}

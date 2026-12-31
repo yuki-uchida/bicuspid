@@ -1,0 +1,141 @@
+namespace bicuspid
+
+/// The kind and the name of an object.
+@derive(Eq, Ord, Hash, std.Json)
+pub struct Id { pub kind: str, pub name: str }
+
+pub fn Id.new(kind: str, name: str) -> Id { Id { kind: kind.clone(), name: name.clone() } }
+
+impl std.Show for Id {
+    fn show(x: Self, mut s: str) {
+        s.push(x.kind)
+        s.push("/")
+        s.push(x.name)
+    }
+}
+
+/// Each of them once, in their order.
+pub fn distinct<T: std.Ord + std.Eq>(move xs: Vec<T>) -> Vec<T> {
+    xs.sort()
+    xs.dedup()
+    xs
+}
+
+/// Whether two of these, which `distinct` made, have none in common.
+pub fn are_apart<T: std.Eq>(a: Vec<T>, b: Vec<T>) -> bool {
+    for one in a {
+        if b.contains(one) { return false }
+    }
+    true
+}
+
+@derive(Eq)
+pub struct Object { pub id: Id, pub value: std.json.Value }
+
+/// The objects of one Helm release in one namespace, with secrets hidden, by
+/// kind and name. Every way in goes through `Manifests.of_values`.
+@derive(Eq)
+pub struct Manifests { pub all: Vec<Object> = [] }
+
+/// Kubernetes lists objects as people do, with the kind and the name inside.
+/// Of two with the same, the last one counts.
+pub fn Manifests.of_values(move values: Vec<std.json.Value>, salt: bicuspid.hide.Salt) -> Manifests {
+    let all: Vec<Object> = []
+    for value in move values {
+        let .Some(kind) = bicuspid.json.owned(value, "kind") else { continue }
+        let .Some(name) = bicuspid.json.owned(value, "metadata/name") else { continue }
+        bicuspid.hide.secrets(mut value, salt)
+        let id = Id { kind: move kind, name: move name }
+        if all.find_index({ one => one.id == id }) is .Some(at) { all[at].value = move value } else { all.push(Object { id: move id, value: move value }) }
+    }
+    all.sort_by { a, b => a.id.cmp(b.id) }
+    Manifests { all: move all }
+}
+
+pub fn Manifests.get(m: Manifests, kind: str, name: str) -> Option<view std.json.Value> {
+    for one in m.all {
+        if one.id.kind == kind && one.id.name == name { return .Some(one.value) }
+    }
+    .None
+}
+
+pub fn Manifests.of_kind(m: Manifests, kind: str) -> Vec<view Object> from { m } {
+    let found: Vec<view Object> = []
+    for i in 0..m.all.len() {
+        if m.all.get_view(i) is .Some(one) && one.id.kind == kind { found.push(one) }
+    }
+    found
+}
+
+pub fn Manifests.is_empty(m: Manifests) -> bool { m.all.is_empty() }
+
+/// Written as a list, because the kind and the name are inside. Reading a
+/// saved one goes through the same door as reading a cluster. Its secrets are
+/// marks already; one that somebody wrote into the file gets a mark that says
+/// nothing.
+impl std.Json for Manifests {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        for i in 0..x.all.len() {
+            if i > 0 { std.json.put(mut out, mut at, ",") }
+            std.Json.to_json(x.all[i].value, mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let values: Vec<std.json.Value> = std.Json.from_json_at(bytes, mut at, depth)?
+        Manifests.of_values(move values, bicuspid.hide.Salt {})
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a list of objects", found: .Missing }
+    }
+}
+
+/// Something Bicuspid asked for. What it could not read stays visible as such:
+/// a rule must handle `Unavailable`, and may never read it as "fine".
+@derive(Eq)
+pub enum Fetched<T> {
+    Known { value: T },
+    /// Why it is missing, for the operator.
+    Unavailable { reason: str },
+}
+
+pub fn Fetched.known<T>(f: Fetched<T>) -> Option<view T> {
+    match f { .Known(value) => .Some(value), .Unavailable(_) => .None }
+}
+
+pub fn Fetched.reason<T>(f: Fetched<T>) -> Option<view str> {
+    match f { .Known(_) => .None, .Unavailable(reason) => .Some(reason) }
+}
+
+/// `{"known": …}` or `{"unavailable": "…"}`.
+impl<T: std.Json> std.Json for Fetched<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Known(value) => {
+                std.json.put(mut out, mut at, r#"{"known":"#)
+                std.Json.to_json(value, mut out, mut at)
+            }
+            .Unavailable(reason) => {
+                std.json.put(mut out, mut at, r#"{"unavailable":"#)
+                std.Json.to_json(reason, mut out, mut at)
+            }
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let raw = std.json.raw_value_at(bytes, mut at, depth)?
+        let all = std.json.Cursor.new(raw)
+        if all.next_field()? is .Some(field) {
+            if field.key_eq("known") { return .Known(field.value.decode<T>()?) }
+            if field.key_eq("unavailable") { return .Unavailable(field.value.decode<str>()?) }
+        }
+        fail std.json.Bad { at: start, field: .None, expected: "known or unavailable", found: .Open }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "known or unavailable", found: .Missing }
+    }
+}

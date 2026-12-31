@@ -1,0 +1,15 @@
+/// The `helm_release` in a Terraform plan, as `helm template` can render it.
+namespace bicuspid.release
+
+/// What `helm template` needs to render what Terraform would apply. The files
+/// may hold secrets: they are only for the owner, and go with `folder`.
+pub struct Inputs {
+    pub chart: str
+    pub values: Vec<str>
+    /// The flag and its value.
+    pub set: Vec<(str, str)>
+    /// The plan changes something besides the release.
+    pub plan_has_more: bool
+    /// Where the values were written. Whoever has it removes it.
+    pub folder: Option<str>
+}

@@ -1,0 +1,123 @@
+/// Compares states of the cluster while a change is applied: what happened,
+/// how far the change is, and where the connections went.
+namespace bicuspid.watch
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum EventKind {
+    /// Someone applied something.
+    Change,
+    Progress,
+    Done,
+    Problem,
+}
+
+@derive(Eq, std.Json)
+pub struct Event { pub at: bicuspid.Time, pub kind: EventKind, pub text: str }
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum StepState {
+    Waiting,
+    Doing,
+    Done,
+    /// Over, but not the way it should have gone.
+    DoneBadly,
+    /// Cannot tell, which is not the same as done.
+    Unknown,
+    Problem,
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum StepKind {
+    Apply,
+    /// A change nobody reviewed.
+    Stranger,
+    Start,
+    Leave,
+    Stop,
+    Arrive,
+    /// One resource of Terraform.
+    Resource,
+}
+
+@derive(Eq, std.Json)
+pub struct Step { pub kind: StepKind, pub title: str, pub state: StepState, pub detail: str }
+
+/// What each workload carried at one moment, for the chart.
+@derive(Eq, std.Json)
+pub struct Sample { pub at: bicuspid.Time, pub groups: bicuspid.Named<u64> }
+
+/// Everything seen since the watch began. What a Pod carried cannot be read off
+/// the cluster once the Pod is gone.
+pub struct Watch {
+    pub last: bicuspid.live.Live
+    pub samples: Vec<Sample>
+    pub events: Vec<Event>
+    /// When nothing of the reviewed change was left to wait for. What the
+    /// cluster does after that is no longer the change.
+    pub finished_at: Option<bicuspid.Time>
+    /// The last look before that, when nobody looked for a while in between.
+    pub finished_since: Option<bicuspid.Time>
+    /// When the Pods were no longer as the change left them, for the first time.
+    pub disturbed_at: Option<bicuspid.Time>
+    /// From the last look before each to the first look after it.
+    pub gaps: Vec<(bicuspid.Time, bicuspid.Time)>
+    // PORT: what the methods below remember between two looks
+}
+
+pub fn Watch.new(move first: bicuspid.live.Live, review: Option<view bicuspid.collect.Snapshot>) -> Watch {
+    // PORT
+    let _ = review.is_some()
+    Watch { last: move first, samples: [], events: [], finished_at: .None, finished_since: .None, disturbed_at: .None, gaps: [] }
+}
+
+/// Takes another review as the one to watch, or none.
+pub fn Watch.expect(mut w: Watch, review: Option<view bicuspid.collect.Snapshot>) {
+    // PORT
+    let _ = review.is_some() && w.gaps.is_empty()
+}
+
+pub fn Watch.scene(w: Watch) -> bicuspid.scene.Scene { bicuspid.scene.Scene.now(w.last) }
+
+pub fn Watch.has_review(w: Watch) -> bool {
+    // PORT
+    w.gaps.is_empty() && false
+}
+
+/// The gap since the last look, when it is longer than `pause` explains.
+pub fn Watch.missed(w: Watch, now: bicuspid.Time, pause: i64) -> Option<bicuspid.recording.Gap> {
+    // PORT
+    let _ = now.secs_since(w.last.taken_at) > pause
+    .None
+}
+
+/// Nobody looked since then.
+pub fn Watch.lose(mut w: Watch, move gap: bicuspid.recording.Gap) {
+    // PORT
+    let _ = w.gaps.len() + gap.reason.len()
+}
+
+/// Whether the release holds what was reviewed. `.None` when nothing tells.
+pub fn Watch.is_as_reviewed(w: Watch) -> Option<bool> {
+    // PORT
+    let _ = w.gaps.len()
+    .None
+}
+
+/// Takes the next look in. The events it adds are at the end of `events`, and
+/// this is how many there are.
+pub fn Watch.push(mut w: Watch, move now: bicuspid.live.Live) -> u64 {
+    // PORT
+    w.last = move now
+    0
+}
+
+pub fn Watch.steps(w: Watch) -> Vec<Step> {
+    // PORT
+    let _ = w.gaps.len()
+    []
+}
+
+pub fn Watch.is_finished(w: Watch) -> bool {
+    // PORT
+    w.gaps.is_empty() && false
+}

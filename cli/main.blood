@@ -1,0 +1,4 @@
+/// `bicuspid`, the command line face of Bicuspid for terminals and CI.
+namespace bicuspid.cli
+
+pub fn main() needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bicuspid") }

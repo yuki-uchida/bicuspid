@@ -1,0 +1,243 @@
+/// What a change does to those who connect, and what stands against it.
+namespace bicuspid.assess
+
+pub struct Input {
+    /// What the last Helm revision applied. Empty before the first install.
+    pub before: view bicuspid.Manifests
+    pub after: view bicuspid.Manifests
+    pub live: view bicuspid.Fetched<bicuspid.live.Live>
+    /// The public `host:port` that clients will be sent to.
+    pub endpoints: view bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>>
+    /// What Helm runs around the change.
+    pub hooks: view bicuspid.Manifests
+    /// The names of the Secrets that exist, of those the Pods need.
+    pub secrets: view bicuspid.Fetched<Vec<str>>
+    /// Whether the Terraform plan was made on the state as it is now. `.None`
+    /// without a plan.
+    pub plan_is_latest: Option<bicuspid.Fetched<bool>>
+}
+
+@derive(Copy, Eq, Ord, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Level {
+    /// Applying this breaks something. Fix it first.
+    Stop,
+    /// Bicuspid could not check this, so a person has to.
+    Unknown,
+    /// Works as asked, with an effect the operator has to accept.
+    Caution,
+    /// Worth knowing.
+    Note,
+}
+
+pub const LEVELS: [Level; 4] = [.Stop, .Unknown, .Caution, .Note]
+
+pub fn Level.label(l: Level) -> str {
+    match l { .Stop => "停止", .Unknown => "未確認", .Caution => "注意", .Note => "参考" }
+}
+
+/// Whether a person has to tick this off before applying.
+pub fn Level.needs_ack(l: Level) -> bool { l is .Unknown | .Caution }
+
+@derive(Eq, std.Json)
+pub struct Finding {
+    pub rule: str
+    pub level: Level
+    pub title: str
+    /// What happens if this is applied.
+    pub impact: str
+    /// What to do about it.
+    pub action: str
+    /// The values and observations the finding rests on.
+    pub evidence: Vec<str>
+    /// Where this is documented.
+    pub source: Option<str>
+}
+
+/// Identifies a finding in a review record. The evidence is part of it, so an
+/// acknowledgement does not carry over to a different situation.
+pub fn Finding.key(f: Finding) -> str { "${f.rule}|${f.title}|${std.text.join(f.evidence, "|")}" }
+
+/// A check that ran and found nothing wrong.
+@derive(Eq, std.Json)
+pub struct Passed { pub rule: str, pub title: str }
+
+/// Collects what the rules of one review say.
+pub struct Report {
+    /// The rule that speaks now.
+    pub rule: str = ""
+    pub findings: Vec<Finding> = []
+    pub passed: Vec<Passed> = []
+}
+
+/// What a rule has to say about one thing. A finding that names no evidence or
+/// no document leaves those out.
+pub struct Said {
+    pub title: str
+    pub impact: str
+    pub action: str
+    pub evidence: Vec<str> = []
+    pub source: str = ""
+}
+
+pub fn Report.add(mut r: Report, level: Level, move said: Said) {
+    let Said { title, impact, action, evidence, source } = move said
+    r.findings.push(Finding {
+        rule: r.rule.clone(),
+        level,
+        title: move title,
+        impact: move impact,
+        action: move action,
+        evidence: move evidence,
+        source: if source == "" { .None } else { .Some(source) },
+    })
+}
+
+pub fn Report.pass(mut r: Report, title: str) { r.passed.push(Passed { rule: r.rule.clone(), title: title.clone() }) }
+
+/// Terraform refuses a plan as stale once anyone has applied something else.
+pub fn plan_state(latest: bicuspid.Fetched<bool>, mut report: Report) {
+    match latest {
+        .Known(is_latest) => if is_latest {
+            report.pass("plan は、いまの Terraform の状態から作られている")
+        } else {
+            report.add(.Stop, Said {
+                title: "この plan が前提にしている Terraform の状態は、いまの状態と違います",
+                impact: "ほかの人が適用したか、別の状態から plan を作っています。この確認は、いまのインフラとの比較になっていません。terraform apply は「Saved plan is stale」と出て失敗します。",
+                action: "terraform plan をやり直して、確認し直します。",
+            })
+        },
+        .Unavailable(reason) => report.add(.Unknown, Said {
+            title: "plan が、いまの Terraform の状態から作られたか分かりません",
+            impact: "plan の後にほかの適用があると、この確認はいまのインフラとの比較になっていません。",
+            action: "plan の後にだれも適用していないことを確かめます。分からなければ plan を作り直します。",
+            evidence: [reason.clone()],
+        }),
+    }
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Verdict {
+    /// Something would break.
+    Stop,
+    /// Applicable once a person has accepted every open point.
+    Review,
+    Clear,
+    /// Before and after are the same.
+    NoChange,
+}
+
+pub fn Verdict.label(v: Verdict) -> str {
+    match v {
+        .Stop => "適用しないでください",
+        .Review => "確認してから適用できます",
+        .Clear => "適用できます",
+        .NoChange => "変更はありません",
+    }
+}
+
+pub struct Assessment {
+    pub verdict: Verdict
+    pub phase: bicuspid.phase.Phase
+    pub findings: Vec<Finding>
+    pub passed: Vec<Passed>
+    pub changes: Vec<bicuspid.diff.ObjectChange>
+    pub pods: Vec<PodFate>
+}
+
+/// What happens to one Pod.
+@derive(Eq, std.Json)
+pub struct PodFate {
+    /// Its name, or what to call one that has none yet.
+    pub pod: str
+    pub workload: bicuspid.Id
+    pub fate: Fate
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Fate {
+    Keeps,
+    Starts,
+    Stops,
+    /// Stops, and a new one comes in its place.
+    Replaced,
+    /// Some of these stop, and Kubernetes decides which.
+    MayStop,
+}
+
+pub fn assess(input: Input) -> Assessment {
+    let live = input.live.known()
+    let before = bicuspid.topology.Topology.of(input.before, live)
+    let after = bicuspid.topology.Topology.of(input.after, live)
+    let changes = bicuspid.diff.diff(input.before, input.after)
+    let phase = bicuspid.phase.Phase.classify(before, after)
+    let Report { findings, passed, .. } = bicuspid.rules.run(bicuspid.rules.Context { input, before, after, changes, phase })
+    findings.sort_by { a, b => a.level.cmp(b.level) }
+    Assessment {
+        verdict: bicuspid.review.verdict(findings, changes.len() > 0),
+        pods: fates(before, after, live),
+        phase: move phase,
+        findings: move findings,
+        passed: move passed,
+        changes: move changes,
+    }
+}
+
+/// The Pods a workload has now, those that are missing included.
+fn pods_now(id: bicuspid.Id, replicas: u64, live: Option<view bicuspid.live.Live>) -> Vec<str> {
+    if id.kind == "StatefulSet" { return ["${id.name}-$ordinal" for ordinal in 0..replicas] }
+    let pods: Vec<(Option<bicuspid.Time>, str)> = []
+    if live is .Some(live) {
+        for pod in live.pods {
+            if pod.is_of(id) && !pod.terminating { pods.push((pod.created_at, pod.name.clone())) }
+        }
+    }
+    pods.sort()
+    let names = [pod.1.clone() for pod in pods]
+    for number in names.len() + 1..=replicas { names.push("${id.name} の Pod $number") }
+    names
+}
+
+fn fates(before: bicuspid.topology.Topology, after: bicuspid.topology.Topology, live: Option<view bicuspid.live.Live>) -> Vec<PodFate> {
+    let ids = [one.id.clone() for one in before.workloads]
+    for one in after.workloads { ids.push(one.id.clone()) }
+    let fates: Vec<PodFate> = []
+    for id in bicuspid.distinct(move ids) {
+        let old = before.workload(id)
+        let new = after.workload(id)
+        let now: Vec<str> = match old { .Some(old) => pods_now(id, old.replicas, live), .None => [] }
+        let count = now.len()
+        let wanted: u64 = match new { .Some(new) => new.replicas, .None => 0 }
+        let is_stateful = id.kind == "StatefulSet"
+        // The first Pod that is replaced.
+        let first = std.u64.MAX
+        if old is .Some(old) && new is .Some(new) && bicuspid.phase.is_replaced(old, new) {
+            first = if is_stateful { new.partition } else { 0 }
+        }
+        for index in 0..count {
+            let fate = if wanted == 0 { Fate.Stops
+            } else if index >= first && index < wanted { Fate.Replaced
+            } else if index < wanted && (is_stateful || count <= wanted) { Fate.Keeps
+            } else if is_stateful || first == 0 { Fate.Stops
+            } else { Fate.MayStop }
+            fates.push(PodFate { pod: now[index].clone(), workload: id.clone(), fate })
+        }
+        for number in count..wanted {
+            fates.push(PodFate {
+                pod: if is_stateful { "${id.name}-$number" } else { "${id.name} の新しい Pod ${number - count + 1}" },
+                workload: id.clone(),
+                fate: .Starts,
+            })
+        }
+    }
+    fates
+}
+
+pub fn Fate.label(f: Fate) -> str {
+    match f {
+        .Keeps => "そのまま",
+        .Starts => "起動",
+        .Stops => "停止",
+        .Replaced => "入れ替わる",
+        .MayStop => "どれかが止まる",
+    }
+}

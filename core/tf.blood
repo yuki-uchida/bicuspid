@@ -1,0 +1,115 @@
+/// What Terraform runs now, and what a plan changes.
+namespace bicuspid.tf
+
+/// One resource as Terraform last saw it, with secrets hidden.
+@derive(Eq, std.Json)
+pub struct Resource { pub address: str, pub kind: str, pub values: std.json.Value }
+
+@derive(Eq, std.Json)
+pub struct Change {
+    pub address: str
+    pub kind: str
+    pub action: PlannedAction
+    pub before: std.json.Value
+    /// Without what is only known after the apply; `unknown` marks that.
+    pub after: std.json.Value
+    pub unknown: std.json.Value
+    /// The fields that make Terraform replace instead of update.
+    pub replace_paths: Vec<str>
+    /// The arguments the configuration sets, sorted. The provider computes the
+    /// rest.
+    pub configured: Option<Vec<str>>
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum PlannedAction {
+    Create,
+    Update,
+    Delete,
+    /// The old one goes before the new one comes.
+    DeleteThenCreate,
+    CreateThenDelete,
+    /// Terraform stops managing it; the real thing stays.
+    Forget,
+    /// Terraform starts managing something that exists.
+    Import,
+}
+
+pub fn PlannedAction.replaces(a: PlannedAction) -> bool { a is .DeleteThenCreate | .CreateThenDelete }
+
+/// The real thing goes.
+pub fn PlannedAction.deletes(a: PlannedAction) -> bool { a is .Delete || a.replaces() }
+
+pub fn PlannedAction.shown(a: PlannedAction) -> bicuspid.diff.Action {
+    match a {
+        .Create => .Create,
+        .Update | .Import => .Update,
+        .Delete | .Forget => .Delete,
+        .DeleteThenCreate | .CreateThenDelete => .Replace,
+    }
+}
+
+/// `terraform show -json` of a plan.
+@derive(Eq, std.Json)
+pub struct Plan {
+    /// When `terraform plan` ran.
+    pub planned_at: Option<bicuspid.Time>
+    pub terraform_version: str
+    pub errored: bool
+    /// False with `-target` or deferred changes.
+    pub complete: bool
+    /// The resources before the change, refreshed by `terraform plan`.
+    pub resources: Vec<Resource>
+    pub changes: Vec<Change>
+    /// What was changed outside of Terraform since its last apply.
+    pub drift: Vec<Change>
+}
+
+/// The part of Google Cloud a resource belongs to, in the order of the map.
+@derive(Copy, Eq, Ord, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Area { Gke, Network, CloudRun, ComputeEngine, CloudSql, BigQuery, Storage, Access, Other }
+
+/// Everything a review of a plan rests on. Like `bicuspid.collect.Snapshot`, it
+/// holds no secret and gives the same verdict anywhere.
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    pub schema: u64
+    pub taken_at: bicuspid.Time
+    pub environment: str
+    pub title: str
+    pub production: bool
+    pub settings: bicuspid.config.Terraform
+    pub digest: bicuspid.collect.InputDigest
+    pub plan: Plan
+    /// The cluster the node pools and addresses of the plan are used by.
+    pub live: bicuspid.Fetched<bicuspid.live.Live>
+    /// Whether the plan was made on the state as it is now.
+    pub is_latest: bicuspid.Fetched<bool> = bicuspid.Fetched.Unavailable("この確認では Terraform の状態と比べていません")
+}
+
+const SCHEMA: u64 = 2
+
+pub fn Snapshot.parse(text: str) -> Snapshot fails { bicuspid.Trouble } {
+    let snapshot = std.json.decode<Snapshot>(text) catch {
+        e => fail bicuspid.Trouble { why: "Terraform の確認として読めません: $e" }
+    }
+    if snapshot.schema != SCHEMA { fail bicuspid.Trouble { why: "この確認は別のバージョンの Bicuspid で作られています" } }
+    snapshot
+}
+
+/// `terraform show -json` of the state.
+pub fn parse_state(text: str) -> Vec<Resource> fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: text.clone() }
+}
+
+pub fn Plan.parse(text: str) -> Plan fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: text.clone() }
+}
+
+pub fn Snapshot.review(s: Snapshot, origin: bicuspid.collect.Origin) -> bicuspid.review.Review fails { bicuspid.Trouble } {
+    // PORT
+    let _ = origin is .File
+    fail bicuspid.Trouble { why: s.title.clone() }
+}

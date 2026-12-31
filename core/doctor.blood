@@ -1,0 +1,6 @@
+/// What an operator needs before the first review: the programs, the right
+/// cluster, and the permissions.
+namespace bicuspid.doctor
+
+/// The version or the like, or what is wrong and what to do about it.
+pub struct Check { pub name: str, pub result: Result<str, str> }

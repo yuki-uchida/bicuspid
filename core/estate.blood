@@ -1,0 +1,25 @@
+/// The resources of Google Cloud as people picture them: node pools in their
+/// cluster, tables in their dataset.
+namespace bicuspid.estate
+
+/// A resource with everything that sits in it.
+pub struct Site {
+    pub resource: bicuspid.tf.Resource
+    /// What the plan does to it.
+    pub change: Option<bicuspid.tf.Change>
+    pub parts: Vec<Site>
+}
+
+@derive(Copy, Eq)
+pub struct Nodes {
+    /// In each zone.
+    pub each: u64
+    pub zones: Option<u64>
+}
+
+/// The resources that sit in no other, each with what is in it.
+pub fn estate(resources: Vec<bicuspid.tf.Resource>, changes: Vec<bicuspid.tf.Change>) -> Vec<Site> {
+    // PORT
+    let _ = resources.len() + changes.len()
+    []
+}

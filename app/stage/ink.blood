@@ -1,0 +1,134 @@
+/// The colours of the picture, and the lines in it. A colour is always what it
+/// looks like on what lies below, so nothing shines through.
+namespace bicuspid.app.ink
+
+pub const PAPER: u32 = 0x0a0a0a
+pub const TEXT: u32 = 0xfafafa
+pub const FAINT: u32 = 0xa3a3a3
+pub const LINE: u32 = 0x262626
+pub const FILL: u32 = 0x262626
+pub const GOOD: u32 = 0x4ade80
+pub const BAD: u32 = 0xf87171
+pub const WARN: u32 = 0xfacc15
+pub const INFO: u32 = 0x22d3ee
+pub const UNKNOWN: u32 = 0xc084fc
+
+/// `a` with a part of `b` over it.
+pub fn mix(a: u32, b: u32, part: f32) -> u32 {
+    let part = std.f32.clamp(part, 0.0, 1.0)
+    let mixed: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let from = ((a >> shift) & 255).to_f32()
+        let to = ((b >> shift) & 255).to_f32()
+        mixed |= std.f32.round(from + (to - from) * part).to_u32() << shift
+    }
+    mixed
+}
+
+pub fn on_paper(color: u32, part: f32) -> u32 { mix(PAPER, color, part) }
+
+/// Workloads that stand out have a hue of their own, and the last one is for
+/// all the others.
+const HUES: [u32; 4] = [0x338ced, 0x00a888, 0x9887ef, 0x94a3b8]
+const OTHERS: u64 = 3
+
+/// Which workload has which colour. Nobody should have to read `blue` in green.
+pub struct Tints { names: Vec<str> = [], hues: Vec<u64> = [] }
+
+fn wanted(name: str) -> Option<u64> {
+    for word in name.split("-") {
+        if word == "blue" { return .Some(0) }
+        if word == "green" { return .Some(1) }
+    }
+    .None
+}
+
+/// Whoever is seen first keeps its hue, whatever comes later.
+pub fn Tints.learn(mut t: Tints, names: Vec<str>) {
+    for has_wish in [true, false] {
+        for name in names {
+            let wish = wanted(name)
+            if (wish is .Some(_)) != has_wish || t.names.contains(name) { continue }
+            let hue = OTHERS
+            for free in 0..OTHERS {
+                if hue == OTHERS && !t.hues.contains(free) { hue = free }
+            }
+            if wish is .Some(own) && !t.hues.contains(own) { hue = own }
+            t.names.push(name.clone())
+            t.hues.push(hue)
+        }
+    }
+}
+
+pub fn Tints.of(t: Tints, name: str) -> u32 {
+    for i in 0..t.names.len() {
+        if t.names[i] == name { return HUES[t.hues[i]] }
+    }
+    HUES[OTHERS]
+}
+
+@derive(Copy)
+pub struct Pt { pub x: f32, pub y: f32 }
+
+pub fn pt(x: f32, y: f32) -> Pt { Pt { x, y } }
+
+/// A smooth line that leaves and arrives level, or upright.
+@derive(Copy)
+pub struct Curve { pub from: Pt, pub a: Pt, pub b: Pt, pub to: Pt }
+
+pub fn Curve.level(from: Pt, to: Pt) -> Curve {
+    let half = (to.x - from.x) / 2.0
+    Curve { from, a: pt(from.x + half, from.y), b: pt(to.x - half, to.y), to }
+}
+
+/// Like `level`, but at the height of its end as soon as it can be.
+pub fn Curve.soon(from: Pt, to: Pt) -> Curve {
+    let wide = to.x - from.x
+    Curve { from, a: pt(from.x + wide * 0.12, to.y), b: pt(from.x + wide * 0.5, to.y), to }
+}
+
+pub fn Curve.upright(from: Pt, to: Pt) -> Curve {
+    let half = (to.y - from.y) / 2.0
+    Curve { from, a: pt(from.x, from.y + half), b: pt(to.x, to.y - half), to }
+}
+
+pub fn Curve.at(c: Curve, t: f32) -> Pt {
+    let u = 1.0 - t
+    let p = u * u * u
+    let q = 3.0 * u * u * t
+    let r = 3.0 * u * t * t
+    let s = t * t * t
+    pt(p * c.from.x + q * c.a.x + r * c.b.x + s * c.to.x, p * c.from.y + q * c.a.y + r * c.b.y + s * c.to.y)
+}
+
+/// The direction from one point of it to another.
+pub fn Curve.angle(c: Curve, from: f32, to: f32) -> f32 {
+    let a = c.at(from)
+    let b = c.at(to)
+    std.f32.atan2(b.y - a.y, b.x - a.x)
+}
+
+/// Where the dots of a round heap go: evenly, whatever their number.
+pub fn heap(index: u64, count: u64, radius: f32) -> Pt {
+    let turn = index.to_f32() * 2.399963
+    let far = std.f32.sqrt((index.to_f32() + 0.5) / std.num.max(count, 1).to_f32()) * radius
+    pt(far * std.f32.cos(turn), far * std.f32.sin(turn))
+}
+
+test "a mix goes from one colour to the other" {
+    assert mix(0x000000, 0xffffff, 0.0) == 0x000000
+    assert mix(0x000000, 0xffffff, 0.5) == 0x808080
+    assert mix(0x102030, 0x405060, 1.0) == 0x405060
+}
+
+test "blue is blue, whoever came first" {
+    let tints = Tints {}
+    tints.learn(["api", "web-green", "web-blue", "cache", "db"])
+    assert tints.of("web-blue") == HUES[0]
+    assert tints.of("web-green") == HUES[1]
+    assert tints.of("api") == HUES[2]
+    assert tints.of("cache") == HUES[OTHERS]
+    tints.learn(["other-blue"])
+    assert tints.of("other-blue") == HUES[OTHERS]
+    assert tints.of("web-blue") == HUES[0]
+}

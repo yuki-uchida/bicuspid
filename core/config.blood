@@ -1,0 +1,56 @@
+/// `bicuspid.toml`: which release in which cluster an environment is.
+namespace bicuspid.config
+
+pub const FILE_NAME: str = "bicuspid.toml"
+
+@derive(Eq)
+pub struct Environment {
+    pub name: str
+    pub label: Option<str>
+    /// Shown in red, so nobody takes it for a test environment.
+    pub production: bool
+    pub context: str
+    /// The API server `context` has to point at.
+    pub server: Option<str>
+    pub r#namespace: str
+    pub release: str
+    pub chart: str
+    pub values: Vec<str>
+    pub load: Option<LoadSource>
+    pub terraform: Option<Terraform>
+}
+
+/// Where the number that says how much each Pod carries comes from.
+@derive(Eq)
+pub enum LoadSource {
+    /// A query to Prometheus through the API server, which needs
+    /// `services/proxy`. `name` is what the number counts, such as 接続;
+    /// `service` is `NAMESPACE/NAME:PORT`; the result of `query` has one number
+    /// for each label `pod`. With `rate` it is something that passes, such as
+    /// requests per second. Otherwise the Pod holds what is counted, such as
+    /// connections, until it stops.
+    Prometheus { name: str, service: str, query: str, rate: bool },
+    /// The relays of moq-wasm write their sessions into Redis. Read with
+    /// `redis-cli EVAL_RO` through `kubectl exec`, which needs `pods/exec`.
+    MoqWasm,
+}
+
+@derive(Eq, std.Json)
+pub struct Terraform {
+    /// The initialized working directory `terraform show` runs in.
+    pub dir: str
+    /// A plan of `terraform plan -out`, or its JSON.
+    pub plan: Option<str>
+    /// Where `terraform apply -json` is written while it runs.
+    pub log: Option<str>
+}
+
+pub struct Config {
+    /// The file it was read from.
+    pub path: str
+    pub environments: Vec<Environment>
+}
+
+pub fn Environment.title(e: Environment) -> str {
+    match e.label { .Some(label) => label.clone(), .None => e.name.clone() }
+}
