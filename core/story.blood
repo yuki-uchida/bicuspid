@@ -1,0 +1,280 @@
+namespace bicuspid.scene
+
+/// The change as a story: now, what it touches, right after it is applied, and
+/// once it has settled. The last two are what Bicuspid expects, not what it saw.
+pub fn story(review: bicuspid.collect.Snapshot) -> Vec<Beat> {
+    let live = review.live.known()
+    let before = bicuspid.topology.Topology.of(review.before, live)
+    let after = bicuspid.topology.Topology.of(review.after, live)
+    let overlay = planned(review, before, after)
+    let beats: Vec<Beat> = []
+    if live is .Some(live) {
+        let now = Scene.now(live)
+        now.front = [id.clone() for id in overlay.front if now.group(id) is .Some(_)]
+        // The settings the cluster does not list.
+        now.links = links(before)
+        beats.push(Beat { when: .Now, text: now.summary(), scene: move now })
+    }
+    let is_changed = overlay.marks.len() > 0 || overlay.elsewhere.len() > 0
+    let rest: Vec<Beat> = if is_changed { expected(overlay, before, after, live is .Some(_)) } else { [] }
+    for group in mut overlay.groups {
+        if before.workload(group.id) is .Some(old) && old.version() != group.tag { group.tag = "${old.version()} → ${group.tag}" }
+    }
+    beats.push(Beat {
+        when: .Difference,
+        text: if is_changed { "色の付いた所が変わります。灰色の所は変わりません。" } else { "変わる所はありません。" },
+        scene: move overlay,
+    })
+    beats.append_move(move rest)
+    beats
+}
+
+fn is_up(pod: Replica) -> bool { pod.state is .Ready || pod.state is .Planned(.Keeps | .MayStop) }
+
+/// `.None` when any of them is unknown.
+fn sum(loads: Vec<Option<u64>>) -> Option<u64> {
+    let sum: u64 = 0
+    for load in loads {
+        let .Some(load) = load else { return .None }
+        sum += load
+    }
+    .Some(sum)
+}
+
+fn Scene.add_up(mut s: Scene) {
+    for i in 0..s.groups.len() { s.groups[i].load = sum([pod.load for pod in s.groups[i].pods]) }
+}
+
+/// One that the change makes. Nobody is connected to it yet.
+fn fresh(group: Group, number: u64, state: State) -> Replica {
+    Replica { load: .Some(0), ..unseen("${group.id.name} の新しい Pod $number", group.id.name, state, group.tag) }
+}
+
+/// The Pods of a group right after the change is applied.
+fn at_once(group: Group, after: bicuspid.topology.Topology, is_known: bool) -> Vec<Replica> {
+    let is_stateful = group.id.kind == "StatefulSet"
+    let replaced = group.pods.count({ pod => pod.state is .Planned(.Replaced) })
+    let surge: u64 = 0
+    let to_stop: u64 = 0
+    if after.workload(group.id) is .Some(workload) {
+        match workload.rollout {
+            .Recreate => to_stop = replaced,
+            .Rolling { surge: more, unavailable } => {
+                surge = more
+                to_stop = unavailable
+            }
+            .OnDelete => {}
+        }
+    }
+    let pods = group.pods.clone()
+    for i in 0..pods.len() {
+        // A StatefulSet starts with the last one.
+        let at = if is_stateful { pods.len() - 1 - i } else { i }
+        match pods[at].state {
+            .Planned(.Starts) => pods[at].state = .Starting,
+            .Planned(.Stops) => pods[at].state = .Draining,
+            .Planned(.Replaced) => if to_stop > 0 {
+                to_stop -= 1
+                pods[at].state = .Draining
+            } else {
+                pods[at].is_old = true
+                pods[at].state = .Ready
+            },
+            // Nobody saw it run when the cluster could not be read.
+            .Planned(.Keeps) if is_known => pods[at].state = .Ready,
+            _ => {}
+        }
+        if pods[at].state is .Starting && pods[at].load is .None { pods[at].load = .Some(0) }
+    }
+    if !is_stateful {
+        for number in 1..=std.num.min(surge, replaced) { pods.push(fresh(group, number, .Starting)) }
+    }
+    pods
+}
+
+/// The Pods of a group at the end.
+fn at_last(group: Group, after: bicuspid.topology.Topology, is_known: bool) -> Vec<Replica> {
+    let wanted: u64 = match after.workload(group.id) { .Some(workload) => workload.replicas, .None => 0 }
+    let is_stateful = group.id.kind == "StatefulSet"
+    let settled: Vec<Replica> = []
+    let new: u64 = 0
+    let stay: u64 = 0
+    for pod in group.pods {
+        match pod.state {
+            .Planned(.Stops) => {}
+            .Planned(.Replaced) if is_stateful => settled.push(Replica {
+                // It may come back on another node.
+                node: .None,
+                load: .Some(0),
+                state: .Ready,
+                tag: group.tag.clone(),
+                ..pod.clone()
+            }),
+            .Planned(.Starts) if is_stateful => settled.push(Replica { load: .Some(0), state: .Ready, ..pod.clone() }),
+            .Planned(.Replaced | .Starts) => {
+                new += 1
+                settled.push(fresh(group, new, .Ready))
+            }
+            .Planned(.MayStop) => {
+                stay += 1
+                if stay <= wanted { settled.push(unseen("${group.id.name} の残る Pod $stay", group.id.name, .Ready, group.tag)) }
+            }
+            .Planned(.Keeps) if is_known => settled.push(Replica { state: .Ready, ..pod.clone() }),
+            _ => settled.push(pod.clone()),
+        }
+    }
+    settled
+}
+
+/// What was counted on the Pods of a workload that stop. `.None` when unknown.
+struct Moving { from: bicuspid.Id, load: Option<u64> }
+
+/// The two beats that nobody has seen yet.
+fn expected(overlay: Scene, before: bicuspid.topology.Topology, after: bicuspid.topology.Topology, is_known: bool) -> Vec<Beat> {
+    let first = Scene { marks: [], elsewhere: [], turns: [], links: links(after), ..overlay.clone() }
+    first.entries.retain { entry => after.entry(entry.id) is .Some(_) }
+    let last = first.clone()
+    let moving: Vec<Moving> = []
+    for i in 0..overlay.groups.len() {
+        let group: view Group = overlay.groups[i]
+        first.groups[i].pods = at_once(group, after, is_known)
+        last.groups[i].pods = at_last(group, after, is_known)
+        let loads = [pod.load for pod in group.pods if pod.state is .Draining || pod.state is .Planned(.Stops | .Replaced)]
+        if loads.len() > 0 && group.is_measured { moving.push(Moving { from: group.id.clone(), load: sum(loads) }) }
+    }
+    let is_lost = spread(mut last, moving, before, after)
+    first.add_up()
+    last.add_up()
+    [
+        Beat { when: .Applied, text: tell_at_once(first, overlay, before), scene: move first },
+        Beat { when: .Settled, text: tell_settled(last, overlay, moving, is_lost), scene: move last },
+    ]
+}
+
+/// What the change leaves broken.
+fn broken(s: Scene) -> str {
+    let count: u64 = 0
+    for group in s.groups { count += group.pods.count({ pod => pod.state is .Problem | .Missing }) }
+    if count > 0 { "いま動いていない $count 台には、この変更は触れません。" } else { "" }
+}
+
+/// The groups of which some Pods stop, and nobody can tell which.
+fn shrinking(overlay: Scene) -> str {
+    let text = ""
+    for group in overlay.groups {
+        if group.has(.MayStop) { text.push("${group.id.name} の ${group.pods.len()} 台のうちどれが止まるかは、Kubernetes が決めます。") }
+    }
+    text
+}
+
+fn Group.has(g: Group, fate: bicuspid.assess.Fate) -> bool { g.pods.any({ pod => pod.state is .Planned(own) && own == fate }) }
+
+/// What becomes of the connections of the Pods that stop.
+fn tell_leaving(s: Scene, served: Vec<bicuspid.Id>) -> str {
+    let count: u64 = 0
+    let carried: u64 = 0
+    for group in s.groups {
+        if !served.contains(group.id) { continue }
+        for pod in group.pods {
+            if !(pod.state is .Draining) { continue }
+            count += 1
+            carried += pod.load ?? 0
+        }
+    }
+    if s.measure is .Some(measure) && carried > 0 {
+        return "止まり始めた $count 台の $carried ${measure}は、${if s.is_rate { "ほかの Pod が受けます" } else { "つなぎ直しになります" }}。"
+    }
+    if count == 0 { return "" }
+    if s.is_rate { "止まり始めた $count 台の分は、ほかの Pod が受けます。" } else { "止まり始めた $count 台の接続は、つなぎ直しになります。" }
+}
+
+fn tell_at_once(s: Scene, overlay: Scene, before: bicuspid.topology.Topology) -> str {
+    let shut: Vec<bicuspid.Id> = []
+    for entry in s.entries {
+        let is_open = entry.targets.any({ id => s.group(id) is .Some(group) && group.pods.any(is_up) })
+        if !is_open { shut.push(entry.id.clone()) }
+    }
+    let served = before.serving()
+    let leaving = tell_leaving(s, served)
+    let is_touched = leaving != ""
+    let rest = ""
+    for i in 0..s.groups.len() {
+        let group: view Group = s.groups[i]
+        let planned: view Group = overlay.groups[i]
+        let is_served = served.contains(group.id)
+        if is_served && (planned.has(.Replaced) || planned.has(.MayStop)) { is_touched = true }
+        if planned.has(.Replaced) {
+            rest.push("${group.id.name} は、順に新しい Pod へ入れ替わっていきます。")
+            continue
+        }
+        let starting = group.pods.count({ pod => pod.state is .Starting })
+        if starting > 0 { rest.push("${group.id.name} の $starting 台が起動し始めます。") }
+        // The others were told above.
+        let draining = if is_served { 0 } else { group.pods.count({ pod => pod.state is .Draining }) }
+        if draining > 0 { rest.push("${group.id.name} の $draining 台が止まり始めます。") }
+    }
+    rest.push(shrinking(overlay))
+    let text = if shut.is_empty() { "" } else { "入口 ${bicuspid.phase.list(shut)} に、新しい接続を受けられる Pod がありません。" }
+    if !is_touched && served.len() > 0 { text.push("いま接続を受けている Pod には触れません。") }
+    text.push(leaving)
+    text.push(rest)
+    if text == "" { text.push("動いている Pod には触れません。") }
+    text.push(broken(s))
+    text
+}
+
+fn tell_settled(s: Scene, overlay: Scene, moving: Vec<Moving>, is_lost: bool) -> str {
+    let total = sum([one.load for one in moving])
+    let text = "新しい Pod が、すべて起動した後の図です。"
+    if is_lost {
+        text = "つなぎ直す先がなく、接続は切れたままになります。"
+    } else if s.measure is .Some(measure) {
+        match total {
+            .None => text = "いまの${measure}が分からないので、移った後の数も分かりません。",
+            .Some(total) => if total > 0 {
+                text = "${if s.is_rate { "" } else { "つなぎ直した" }}${measure}が、均等に分かれた場合の図です。実際の数はライブで確かめます。"
+            },
+        }
+    }
+    if moving.is_empty() && !is_lost {
+        let still = [turn.group.clone() for turn in overlay.turns if s.group(turn.group) is .Some(group) && group.pods.len() > 0]
+        if still.len() > 0 { text.push("いまの接続は、切れるまで ${bicuspid.phase.list(still)} に残ります。") }
+    }
+    text.push(broken(s))
+    text
+}
+
+/// Hands what the stopping Pods carried to those that take new connections.
+/// Whether some of it has nowhere to go.
+fn spread(mut s: Scene, moving: Vec<Moving>, before: bicuspid.topology.Topology, after: bicuspid.topology.Topology) -> bool {
+    let leads = bicuspid.topology.leads(before, after)
+    let is_lost = false
+    for one in moving {
+        let takers: Vec<bicuspid.Id> = []
+        for lead in leads {
+            if lead.old.contains(one.from) { takers.append_cloned(lead.new) }
+        }
+        if takers.is_empty() && after.serves(one.from) { takers.push(one.from.clone()) }
+        let count: u64 = 0
+        for group in s.groups {
+            if takers.contains(group.id) { count += group.pods.count(is_up) }
+        }
+        if count == 0 {
+            if one.load != Option<u64>.Some(0) { is_lost = true }
+            continue
+        }
+        let index: u64 = 0
+        for group in mut s.groups {
+            if !takers.contains(group.id) { continue }
+            for pod in mut group.pods {
+                if !is_up(pod) { continue }
+                pod.load = match (pod.load, one.load) {
+                    (.Some(own), .Some(load)) => .Some(own + load / count + (if index < load % count { 1 } else { 0 })),
+                    _ => .None,
+                }
+                index += 1
+            }
+        }
+    }
+    is_lost
+}

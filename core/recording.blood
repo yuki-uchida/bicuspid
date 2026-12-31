@@ -58,68 +58,167 @@ pub fn Recording.parse(text: str) -> Recording fails { bicuspid.Trouble } {
 
 /// What somebody knew who had watched it all.
 pub fn Recording.watch(r: Recording) -> bicuspid.watch.Watch {
-    // PORT
-    bicuspid.watch.Watch.new(r.states[0].clone(), .None)
+    let review: Option<view bicuspid.collect.Snapshot> = if r.review is .Some(it) { .Some(it) } else { .None }
+    let watch = bicuspid.watch.Watch.new(r.states[0].clone(), review)
+    for at in 1..r.states.len() { r.show(mut watch, at) }
+    watch
 }
 
 /// Moves a watch on to the state `at`.
 pub fn Recording.show(r: Recording, mut watch: bicuspid.watch.Watch, at: u64) {
-    // PORT
-    let _ = watch.push(r.states[at].clone())
+    for before in r.gaps {
+        if before.at == at { watch.lose(before.gap.clone()) }
+    }
+    if at < r.states.len() { let _ = watch.push(r.states[at].clone()) }
 }
 
 /// The file of the recording in the folder of an approved change.
 pub const FILE_NAME: str = "適用中の動き.jsonl"
 
+const ENDED: str = "{\"ended\":"
+
 /// The recording in this folder has no end, and nobody is writing it.
 pub fn is_unfinished(folder: str) -> bool needs { std.sys.Fs } {
-    // PORT
-    folder.is_empty()
+    try { !(has_end(folder)?) } catch { std.sys.IoError { .. } => false }
+}
+
+/// Or it may still get one, from whoever writes it.
+fn has_end(folder: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.path.join(folder, FILE_NAME), .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if is_locked(fd, .SharedNonBlocking) { return true }
+    let length = std.sys.Fs.stat_fd(fd)?.len
+    let from = length.saturating_sub(4096)
+    let tail = std.sys.Fs.read_exact_at(fd, from, length - from)?
+    let lines = std.bytes.trim_ascii_end(tail)
+    std.bytes.starts_with(lines[after_newline(lines)..], ENDED)
+}
+
+/// Where what stands after the last line break starts.
+fn after_newline(text: [u8]) -> u64 { if std.bytes.rfind_byte(text, 10) is .Some(at) { at + 1 } else { 0 } }
+
+/// Somebody else has the file. A disk that knows no locks has to do without.
+fn is_locked(fd: std.os.Fd, how: std.os.FlockMode) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lock(fd, how)?
+        false
+    } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
 }
 
 /// Writes every look for a minute after something happened, and then fewer and
 /// fewer. A watch that nobody ends grows by some megabytes a day, not by one a
 /// minute. `Recorder.finish` or `Recorder.leave` ends it.
-pub linear struct Recorder { path: str }
+pub linear struct Recorder {
+    fd: std.os.Fd
+    /// Where the next line goes.
+    at: u64
+    /// The last look, when it was left out.
+    skipped: Option<bicuspid.live.Live>
+    last: Option<Last>
+}
+
+/// When a look was written, and when something happened.
+@derive(Copy)
+struct Last { written: bicuspid.Time, happened: bicuspid.Time }
 
 /// Refuses to overwrite: a recording may be the only trace of an incident.
 pub fn Recorder.create(path: str, review: Option<view bicuspid.collect.Snapshot>) -> Recorder needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: "$path${review.is_some()}" }
+    let recorder = on(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) catch {
+        e => fail bicuspid.Trouble.of_io(e).during("$path に記録できません（すでにあるファイルには書きません）")
+    })?
+    errdefer shut(move recorder)
+    let line = if review is .Some(snapshot) { std.json.encode(snapshot) } else { "null" }
+    recorder.line(line)?
+    recorder
 }
 
 /// Goes on with the recording of a watch that Bicuspid did not end.
 pub fn Recorder.resume(folder: str) -> (Recorder, Recording) needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: folder.clone() }
+    let (recorder, text) = reopen(folder)?
+    errdefer shut(move recorder)
+    let recording = Recording.parse(text)?
+    (recorder, recording)
 }
 
 /// Ends the recording of a watch that Bicuspid did not end.
 pub fn close(folder: str, reason: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: "$folder$reason" }
+    let (recorder, _) = reopen(folder)?
+    (move recorder).finish(reason)?
+}
+
+fn reopen(folder: str) -> (Recorder, str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let path = std.path.join(folder, FILE_NAME)
+    let recorder = on(std.sys.Fs.open(path, .ReadWrite) catch {
+        e => fail bicuspid.Trouble.of_io(e).during("$path を開けません")
+    })?
+    errdefer shut(move recorder)
+    // Without the line it stopped in the middle of.
+    let bytes = std.sys.Fs.read_regular_bounded_fd(recorder.fd, std.sys.MAX_FILE_LEN) catch {
+        e => fail bicuspid.Trouble.of_io(e)
+    }
+    recorder.at = after_newline(bytes)
+    bytes.truncate(recorder.at)
+    std.sys.Fs.truncate(recorder.fd, recorder.at) catch { e => fail bicuspid.Trouble.of_io(e) }
+    let text = (move bytes).into_str() catch { e => fail bicuspid.Trouble { why: "記録を読めません: $e" } }
+    (recorder, text)
+}
+
+fn on(move fd: std.os.Fd) -> Recorder needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if is_locked(fd, .ExclusiveNonBlocking) { fail bicuspid.Trouble { why: "別の Bicuspid が、この記録に書いています" } }
+    Recorder { fd: move fd, at: 0, skipped: .None, last: .None }
 }
 
 pub fn Recorder.lose(mut r: Recorder, gap: Gap) needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: "${r.path}${gap.reason}" }
+    r.write_skipped()?
+    r.line("{\"gap\":${std.json.encode(gap)}}")?
 }
 
 /// `eventful` is whether anything happened since the last look.
 pub fn Recorder.add(mut r: Recorder, state: bicuspid.live.Live, eventful: bool) needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: "${r.path}${state.taken_at}$eventful" }
+    let now = state.taken_at
+    let last = Last { written: now, happened: now }
+    if r.last is .Some(before) && !eventful {
+        last = before
+    } else {
+        // What it looked like right before says what happened to the clients.
+        r.write_skipped()?
+    }
+    let pause = now.secs_since(last.written)
+    if pause > 0 && pause * 30 < now.secs_since(last.happened) {
+        r.skipped = .Some(state.clone())
+        return
+    }
+    r.skipped = .None
+    r.last = .Some(Last { written: now, happened: last.happened })
+    r.line(std.json.encode(state))?
 }
 
 /// Without this, the recording says that Bicuspid stopped in the middle.
 pub fn Recorder.finish(move r: Recorder, reason: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    let Recorder { path } = move r
-    fail bicuspid.Trouble { why: "$path$reason" }
+    defer shut(move r)
+    r.write_skipped()?
+    r.line("$ENDED${std.json.encode(reason)}}")?
 }
 
 /// Closes the file after the last look, whatever ended the watch.
 pub fn Recorder.leave(move r: Recorder) needs { std.sys.Fs } {
-    // PORT
-    let Recorder { path: _ } = move r
+    let _ = try r.write_skipped()
+    shut(move r)
+}
+
+fn shut(move r: Recorder) needs { std.sys.Fs } {
+    let Recorder { fd, .. } = move r
+    std.sys.Fs.close_quiet(move fd)
+}
+
+fn Recorder.write_skipped(mut r: Recorder) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    if r.skipped.take() is .Some(state) { r.line(std.json.encode(state))? }
+}
+
+fn Recorder.line(mut r: Recorder, value: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let written = std.sys.Fs.write_at(r.fd, r.at, "$value\n") catch {
+        e => fail bicuspid.Trouble.of_io(e).during("記録に書けません")
+    }
+    r.at += written
 }

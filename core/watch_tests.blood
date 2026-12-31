@@ -1,0 +1,335 @@
+namespace bicuspid.watch
+
+const MAIN: str = "moqt-relay"
+const NEXT: str = "moqt-relay-next"
+
+fn set(name: str) -> bicuspid.Id { bicuspid.Id.new("StatefulSet", name) }
+
+/// One of the recordings of real clusters.
+fn recorded(name: str) -> bicuspid.recording.Recording needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    bicuspid.recording.Recording.parse(std.sys.Fs.read_text("crates/core/tests/recordings/$name.jsonl")?)?
+}
+
+/// A watch at the first look of a recording.
+fn begun(recording: bicuspid.recording.Recording) -> Watch {
+    let review: Option<view bicuspid.collect.Snapshot> = if recording.review is .Some(it) { .Some(it) } else { .None }
+    Watch.new(recording.states[0].clone(), review)
+}
+
+fn step(w: Watch, title: str) -> Step fails { bicuspid.Trouble } {
+    for step in w.steps() {
+        if step.title.contains(title) { return step.clone() }
+    }
+    fail bicuspid.Trouble { why: "no step $title" }
+}
+
+/// The last look, `secs` later and changed.
+fn later(w: Watch, secs: i64, change: (mut bicuspid.live.Live) -> ()) -> bicuspid.live.Live {
+    let state = w.last.clone()
+    state.taken_at = state.taken_at.plus_secs(secs)
+    change(mut state)
+    state
+}
+
+const PULL: str = "ImagePullBackOff: Back-off pulling image \"ghcr.io/x/relay:1\": ErrImagePull: rpc error: code = NotFound"
+
+fn break_relay(mut state: bicuspid.live.Live) {
+    for pod in mut state.pods {
+        if pod.name == "moqt-relay-0" {
+            pod.ready = false
+            pod.problem = .Some(PULL)
+        }
+    }
+}
+
+/// The same counts, and nobody is left in them.
+fn empty(state: bicuspid.live.Live) -> bicuspid.live.Load {
+    let .Some(bicuspid.live.Load { name, is_rate, counts: .Known(counts) }) = state.load.clone() else {
+        return bicuspid.live.Load { name: "", counts: .Unavailable("no counts in the recording") }
+    }
+    for i in 0..counts.all.len() { counts.all[i].1.value = 0 }
+    bicuspid.live.Load { name, is_rate, counts: .Known(counts) }
+}
+
+/// Helm applied `content` as `revision`.
+fn applied(mut state: bicuspid.live.Live, revision: u64, content: str) {
+    state.release.revision = revision
+    state.release.content = .Some(content.clone())
+}
+
+test "clients that moved are told from clients that were cut off" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    assert !begun(recording).is_finished()
+    let moved = recording.watch()
+    assert moved.is_finished()
+    assert step(moved, "moqt-relay に移る")?.state == .Done
+    // One of the 21 stayed until the timeout; the other relay stopped early.
+    let left = step(moved, "moqt-relay-next のセッションが移動")?
+    assert left.state == .DoneBadly
+    assert left.detail.contains("直前に 1 セッション")
+    assert moved.events.any({ event => event.text == "moqt-relay-next-1 が停止（セッションはすべて移動済み）" })
+
+    let recording = provide { std.sys.Host } { recorded("cut-off")? }
+    assert !begun(recording).is_finished()
+    let cut_off = recording.watch()
+    assert step(cut_off, "moqt-relay のセッションが移動")?.detail.contains("直前に 21 セッション")
+    assert step(cut_off, "moqt-relay-next に移る")?.state == .Doing
+    assert !cut_off.is_finished()
+}
+
+test "without session counts nobody claims that clients moved" {
+    let recording = provide { std.sys.Host } { recorded("cut-off")? }
+    for state in mut recording.states {
+        state.load = .Some(bicuspid.live.Load { name: "セッション", counts: .Unavailable("権限がありません") })
+    }
+    let watch = recording.watch()
+    assert step(watch, "moqt-relay のセッションが移動")?.state == .Unknown
+    assert step(watch, "moqt-relay-next に移る")?.state == .Unknown
+    assert watch.is_finished()
+}
+
+test "trouble after the end is not taken for the change" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let watch = recording.watch()
+    let .Some(end) = watch.finished_at else { assert false }
+    // At night most clients leave on their own.
+    let _ = watch.push(later(watch, 3600, { mut state => state.load = .Some(empty(state)) }))
+    assert watch.is_finished()
+
+    let _ = watch.push(later(watch, 2, { mut state => break_relay(mut state) }))
+    assert !watch.is_finished()
+    assert watch.finished_at == .Some(end)
+    let .Some(disturbed) = watch.disturbed_at else { assert false }
+    assert disturbed > end
+    let ready = step(watch, "moqt-relay が全台 Ready")?
+    assert ready.state == .Problem
+    assert ready.detail == "moqt-relay-0: イメージを取得できません"
+
+    // It recovers, and that it happened stays.
+    let whole = recording.watch()
+    let _ = watch.push(later(watch, 30, { mut state => state.pods = whole.last.pods.clone() }))
+    assert watch.is_finished()
+    assert watch.disturbed_at == .Some(disturbed)
+}
+
+test "a change on top of the reviewed one is told from waiting for it" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let watch = recording.watch()
+    assert step(watch, "変更を適用")?.state == .Done
+    let _ = watch.push(later(watch, 2, { mut state => state.objects = recording.states[0].objects.clone() }))
+    assert !watch.is_finished()
+    assert step(watch, "変更を適用")?.state == .Problem
+    // Nor does the change look as if nobody had moved.
+    assert step(watch, "moqt-relay に移る")?.state == .Done
+}
+
+test "a revision nobody reviewed is not waiting" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let .Some(review) = recording.review else { assert false }
+    let reviewed = review.after.fingerprint()
+    let end = recording.states[recording.states.len() - 1].clone()
+    let watch = begun(recording)
+    let revision = watch.last.release.revision
+    assert step(watch, "変更を適用")?.state == .Waiting
+
+    let _ = watch.push(later(watch, 2, { mut state => applied(mut state, revision + 1, "x") }))
+    let apply = step(watch, "変更を適用")?
+    assert apply.state == .Problem
+    assert apply.detail.contains("確認した変更と違います")
+    assert watch.events[watch.events.len() - 1].kind == .Problem
+
+    // Then the reviewed one, which does not undo that.
+    let _ = watch.push(later(watch, 60, { mut state =>
+        state = bicuspid.live.Live { taken_at: state.taken_at, ..end.clone() }
+        applied(mut state, revision + 2, reviewed)
+    }))
+    assert step(watch, "変更を適用")?.state == .Done
+    let earlier = step(watch, "確認していない適用")?
+    assert earlier.state == .DoneBadly
+    assert earlier.detail.contains("${revision + 1}")
+
+    // The relays are as reviewed, and the rest of the release is not.
+    let _ = watch.push(later(watch, 2, { mut state => applied(mut state, revision + 3, "y") }))
+    assert step(watch, "変更を適用")?.state == .Problem
+}
+
+test "a slow answer is a time nobody looked" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let watch = recording.watch()
+    let since = watch.last.taken_at
+    assert watch.missed(since.plus_secs(11), 2) is .None
+    let .Some(gap) = watch.missed(since.plus_secs(27), 2) else { assert false }
+    assert gap.since == since
+    // The reason an error gave says more.
+    watch.lose(gap)
+    assert watch.missed(since.plus_secs(27), 2) is .None
+}
+
+/// Another Pod has taken the place of `moqt-relay-0`.
+fn with_new_pod(w: Watch, is_ready: bool) -> bicuspid.live.Live {
+    later(w, 2, { mut state =>
+        let now = state.taken_at
+        for pod in mut state.pods {
+            if pod.name == "moqt-relay-0" {
+                pod.created_at = .Some(now)
+                pod.ready = is_ready
+            }
+        }
+    })
+}
+
+// Redis keeps what the relay before it wrote until the new one registers.
+test "the count of an earlier Pod is not counted twice" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let watch = recording.watch()
+    let .Some(all) = watch.last.total_load(set(MAIN)) else { assert false }
+    let gone: u64 = 0
+    for pod in watch.last.pods {
+        if pod.name == "moqt-relay-0" && watch.last.load_of(pod) is .Some(count) { gone = count }
+    }
+    assert gone > 0
+    assert with_new_pod(watch, false).total_load(set(MAIN)) == .Some(all - gone)
+    // It runs, and has not said how many it has.
+    assert with_new_pod(watch, true).total_load(set(MAIN)) is .None
+}
+
+test "a problem is told once and in short" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let watch = recording.watch()
+    let known = watch.events.len()
+    let _ = watch.push(later(watch, 2, { mut state => break_relay(mut state) }))
+    // The two reasons take turns every few minutes.
+    for reason in ["ErrImagePull: rpc error", PULL] {
+        let _ = watch.push(later(watch, 60, { mut state =>
+            for pod in mut state.pods {
+                if pod.name == "moqt-relay-0" { pod.problem = .Some(reason.clone()) }
+            }
+        }))
+    }
+    let told = [event.text.clone() for event in watch.events[known..]]
+    assert told == ["moqt-relay-0 が Ready でなくなった", "moqt-relay-0: イメージを取得できません"]
+}
+
+/// How a new Pod ends that was seen `gap` seconds after the look before it.
+fn end_of_new_pod(recording: bicuspid.recording.Recording, is_ready: bool, gap: i64) -> Event {
+    let watch = recording.watch()
+    let _ = watch.push(later(watch, gap, { mut state =>
+        state.pods.push(bicuspid.live.Pod { name: "moqt-relay-next-7", uid: "new", workload: .Some(set(NEXT)), ready: is_ready, ..state.pods[0].clone() })
+    }))
+    let _ = watch.push(later(watch, 2, { mut state => state.pods.retain({ pod => pod.uid != "new" }) }))
+    watch.events[watch.events.len() - 1].clone()
+}
+
+test "a relay that never ran lost no clients" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let never = end_of_new_pod(recording, false, 2)
+    assert never.kind == .Progress
+    assert never.text.contains("一度も Ready になっていない")
+    // It may have run while nobody looked.
+    let unseen: [(bool, i64); 2] = [(true, 2), (false, 600)]
+    for (is_ready, gap) in unseen {
+        let event = end_of_new_pod(recording, is_ready, gap)
+        assert event.kind == .Problem
+        assert event.text.contains("不明")
+    }
+}
+
+test "a new change starts with an empty page" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let watch = recording.watch()
+    assert !watch.events.is_empty()
+    let .Some(review) = recording.review else { assert false }
+    watch.expect(.Some(review))
+    assert watch.events.is_empty()
+}
+
+/// The next look, in the watch and in its recording.
+fn look(mut w: Watch, mut recorder: bicuspid.recording.Recorder, change: (mut bicuspid.live.Live) -> ()) -> bicuspid.Time needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let is_eventful = w.push(later(w, 2, change)) > 0
+    recorder.add(w.last, is_eventful)?
+    w.last.taken_at
+}
+
+test "a watch nobody ends does not fill the disk" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("seen.jsonl")?
+        let watch = recorded("moved")?.watch()
+        watch.last.objects = bicuspid.Manifests {}
+        let quiet = watch.last.taken_at
+        let trouble = quiet
+        let last = quiet
+        {
+            let recorder = bicuspid.recording.Recorder.create(path, .None)?
+            defer (move recorder).leave()
+            recorder.add(watch.last, true)?
+            // Three hours, and then something happens.
+            for _ in 0..5401 { quiet = look(mut watch, mut recorder, { mut _ => {} })? }
+            trouble = look(mut watch, mut recorder, { mut state => break_relay(mut state) })?
+            for _ in 0..200 { last = look(mut watch, mut recorder, { mut _ => {} })? }
+        }
+
+        let seen = bicuspid.recording.Recording.parse(std.sys.Fs.read_text(path)?)?
+        assert seen.states.len() < 400
+        // The moment itself is complete, and so is the end.
+        let at = [state.taken_at for state in seen.states]
+        let .Some(index) = at.find_index({ one => one == trouble }) else { assert false }
+        assert at[index - 1] == quiet
+        assert at[index + 1] == trouble.plus_secs(2)
+        assert at[at.len() - 1] == last
+    }
+}
+
+// The relays went while Bicuspid was closed. All clients moved in time, and
+// nobody saw it.
+test "what happened in a gap is not guessed" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let last = recording.states.len() - 1
+    let seen: u64 = 0
+    for at in 0..recording.states.len() {
+        if recording.states[at].pods.count({ pod => pod.is_of(set(NEXT)) }) == 2 { seen = at }
+    }
+    let watch = begun(recording)
+    for state in recording.states[1..seen + 1] { let _ = watch.push(state.clone()) }
+    let since = watch.last.taken_at
+    watch.lose(bicuspid.recording.Gap { since, reason: "Bicuspid が動いていませんでした" })
+    let state = bicuspid.live.Live { taken_at: since.plus_secs(90), ..recording.states[last].clone() }
+    let known = watch.events.len()
+    let _ = watch.push(state)
+    let events = watch.events[known..].to_vec()
+    assert events.any({ event => event.text.contains("見ていない間に停止") })
+    assert !events.any({ event => event.text.contains("直前に") })
+    assert step(watch, "moqt-relay-next のセッションが移動")?.state == .Unknown
+    assert step(watch, "moqt-relay に移る")?.state == .Done
+    // It ended some time in between.
+    assert watch.finished_at == .Some(watch.last.taken_at)
+    assert watch.finished_since == .Some(since)
+}
+
+// The relays that run are Ready, but they are not those of the review.
+test "the relays of another change are not counted for this one" {
+    let watch = begun(provide { std.sys.Host } { recorded("moved")? })
+    let revision = watch.last.release.revision
+    let _ = watch.push(later(watch, 2, { mut state =>
+        applied(mut state, revision + 1, "x")
+        for pod in mut state.pods { pod.image = "relay:other" }
+    }))
+    let ready = step(watch, "moqt-relay が全台 Ready")?
+    assert ready.state == .Unknown
+    assert ready.detail.contains("比べられません")
+}
+
+// Helm applied `values/2-api.yaml`, `3-green.yaml` and `4-switch.yaml` of
+// `examples/shop` on a real cluster.
+test "the updates of a shop end as reviewed" {
+    for name in ["rolling", "green", "switch"] {
+        let watch = provide { std.sys.Host } { recorded(name)? }.watch()
+        assert watch.is_finished()
+        assert watch.steps().all({ step => step.state == .Done })
+        if name != "rolling" { continue }
+        // A request does not stay with a Pod, so nothing is left in one that stops.
+        assert watch.events.count({ event => event.text.ends_with("が停止") }) == 3
+        assert !watch.events.any({ event => event.text.contains("残っていた") })
+    }
+}

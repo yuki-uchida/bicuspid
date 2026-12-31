@@ -1,0 +1,140 @@
+/// What happened between two looks.
+namespace bicuspid.watch
+
+/// What a Pod that is gone still carried.
+@derive(Copy, Eq)
+enum Left {
+    /// It was never Ready, so it carried nothing.
+    NeverRan,
+    /// It had handed everything over.
+    Moved,
+    /// Its last count.
+    Count { load: u64 },
+    /// It went while nobody looked, so its last count says nothing.
+    Unseen,
+    Unknown,
+}
+
+/// A Pod whose load is counted and that is gone.
+@derive(Copy)
+struct Gone {
+    left: Left
+    /// It waits for its clients to move before it stops.
+    hands_over: bool
+}
+
+struct Look { live: view bicuspid.live.Live, topology: view bicuspid.topology.Topology }
+
+/// The events between two looks, and the times of both.
+struct Found { from: bicuspid.Time, to: bicuspid.Time, events: Vec<Event> = [] }
+
+/// The clock of the cluster may be off, but the order of the looks is not.
+fn Found.add(mut f: Found, kind: EventKind, at: Option<bicuspid.Time>, move text: str) {
+    let time = if at is .Some(at) && at > f.from && at < f.to { at } else { f.to }
+    f.events.push(Event { at: time, kind, text: move text })
+}
+
+/// `gone` is by Pod name.
+fn events(old: Look, new: Look, gone: bicuspid.Named<Gone>) -> Vec<Event> {
+    let found = Found { from: old.live.taken_at, to: new.live.taken_at }
+    let (was, is) = (old.live.release.clone(), new.live.release.clone())
+    if was.revision != is.revision {
+        let at: Option<bicuspid.Time> = match is.updated { .Some(updated) => bicuspid.Time.parse(updated), .None => .None }
+        found.add(.Change, at, "Helm が revision ${is.revision} を適用（${is.status}）")
+    } else if was.status != is.status {
+        found.add(if is.status == "failed" { .Problem } else { .Change }, .None, "Helm の状態が ${was.status} から ${is.status} へ")
+    }
+    for entry in new.topology.entries {
+        let .Some(before) = old.topology.entry(entry.id) else { continue }
+        let from = old.topology.behind(before)
+        let to = new.topology.behind(entry)
+        if from != to { found.add(.Change, .None, "入口 ${entry.id.name} の先が ${names(from)} から ${names(to)} へ") }
+    }
+    for workload in new.topology.workloads {
+        let had: u64 = match old.topology.workload(workload.id) { .Some(before) => before.replicas, .None => 0 }
+        if had != workload.replicas { found.add(.Change, .None, "${workload.id.name} の台数の指定が $had から ${workload.replicas} へ") }
+    }
+    pods_changed(old.live, new.live, mut found)
+    pods_gone(old.live, new.live, gone, mut found)
+    clients_moved(old.live, new.live, mut found)
+    let Found { events, .. } = move found
+    events.sort_by { a, b => a.at.cmp(b.at) }
+    events
+}
+
+fn names(ids: Vec<bicuspid.Id>) -> str { if ids.is_empty() { "なし" } else { bicuspid.phase.list(ids) } }
+
+/// By name. What a Job started ends on its own, so it is left out.
+fn watched(live: bicuspid.live.Live) -> bicuspid.Named<bicuspid.live.Pod> {
+    let found = bicuspid.Named<bicuspid.live.Pod> {}
+    for pod in live.pods {
+        if !pod.finished { found.set(pod.name, pod.clone()) }
+    }
+    found
+}
+
+fn pods_changed(before: bicuspid.live.Live, after: bicuspid.live.Live, mut found: Found) {
+    let old = watched(before)
+    for one in watched(after).all {
+        let name = one.0.clone()
+        let pod: view bicuspid.live.Pod = one.1
+        let was: Option<view bicuspid.live.Pod> = match old.get(name) { .Some(was) if was.uid == pod.uid => .Some(was), _ => .None }
+        if was is .Some(was) {
+            if !was.terminating && pod.terminating {
+                found.add(.Progress, pod.stopping_at, "$name が停止を開始")
+            } else if was.restarts < pod.restarts {
+                found.add(.Problem, .None, "$name のコンテナが再起動（${pod.restarts} 回目）")
+            }
+        } else {
+            found.add(.Progress, pod.created_at, "$name を作成（${bicuspid.topology.version(pod.image)}）")
+        }
+        let was_ready = was is .Some(was) && was.ready
+        if pod.ready && !was_ready {
+            found.add(.Done, pod.ready_at, "$name が Ready")
+        } else if was_ready && !pod.ready && !pod.terminating {
+            found.add(.Problem, .None, "$name が Ready でなくなった")
+        }
+        // `ErrImagePull` and `ImagePullBackOff` take turns for as long as it lasts.
+        if pod.problem is .Some(problem) {
+            let problem = bicuspid.live.in_short(problem)
+            let is_known = was is .Some(was) && was.problem is .Some(known) && bicuspid.live.in_short(known) == problem
+            if !is_known { found.add(.Problem, .None, "$name: $problem") }
+        }
+    }
+}
+
+fn pods_gone(before: bicuspid.live.Live, after: bicuspid.live.Live, gone: bicuspid.Named<Gone>, mut found: Found) {
+    let new = watched(after)
+    let measure = match after.load { .Some(load) => load.name.clone(), .None => "" }
+    for one in watched(before).all {
+        let name = one.0.clone()
+        if new.get(name) is .Some(now) && now.uid == one.1.uid { continue }
+        let .Some(gone) = gone.get(name) else {
+            found.add(.Progress, .None, "$name が停止")
+            continue
+        }
+        let worry = if gone.hands_over { EventKind.Problem } else { EventKind.Progress }
+        match gone.left {
+            .NeverRan => found.add(.Progress, .None, "$name を削除（一度も Ready になっていない）"),
+            .Moved => found.add(.Done, .None, "$name が停止（${measure}はすべて移動済み）"),
+            .Count(0) => found.add(.Done, .None, "$name が停止（直前の${measure}は 0）"),
+            .Count(load) => found.add(worry, .None, "$name が停止（直前に $load ${measure}が残っていた）"),
+            .Unseen => found.add(.Progress, .None, "$name が、見ていない間に停止（残っていた${measure}の数は不明）"),
+            .Unknown => found.add(worry, .None, "$name が停止（残っていた${measure}の数は不明）"),
+        }
+    }
+}
+
+fn clients_moved(before: bicuspid.live.Live, after: bicuspid.live.Live, mut found: Found) {
+    let .Some(old) = before.load else { return }
+    let .Some(new) = after.load else { return }
+    let .Known(was_all) = old.counts else { return }
+    let .Known(now_all) = new.counts else { return }
+    for one in now_all.all {
+        let (pod, now) = (one.0.clone(), one.1)
+        if !now.leaving { continue }
+        let .Some(was) = was_all.get(pod) else { continue }
+        if !was.leaving { found.add(.Progress, .None, "$pod が移動を促し始めた（${now.value} ${new.name}）") }
+        if was.value > 0 && now.value == 0 { found.add(.Done, .None, "$pod の${new.name}がすべて移動") }
+    }
+}

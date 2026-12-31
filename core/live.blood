@@ -121,6 +121,31 @@ pub fn labels(v: Option<view std.json.Value>) -> bicuspid.Named<str> {
     found
 }
 
+/// What the usual problems of a Pod mean. The cluster's own words are long, so
+/// they stay with the Pod.
+pub fn in_short(problem: str) -> str {
+    let end = problem.find(":") ?? problem.len()
+    match problem[..end] {
+        "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName" => return "イメージを取得できません",
+        "CrashLoopBackOff" => return "起動してもすぐに終了し、再起動を繰り返しています",
+        "CreateContainerConfigError" => return "Secret か ConfigMap が足りず、起動できません",
+        "CreateContainerError" | "RunContainerError" => return "コンテナを起動できません",
+        _ => {}
+    }
+    if problem.contains("nodes are available") { return "置けるノードがありません" }
+    let text = ""
+    let count: u64 = 0
+    for c in problem.chars() {
+        if count == 80 {
+            text.push("…")
+            break
+        }
+        text.push_char(c)
+        count += 1
+    }
+    text
+}
+
 /// `cpu` and `memory` as Kubernetes writes them, such as `500m` and `2Gi`.
 pub fn quantity(text: str) -> Option<f64> {
     let digits = text.find_byte_from(0) { c => !std.text.is_ascii_digit(c) && c != '.' } ?? text.len()
@@ -163,6 +188,9 @@ pub fn has_all(wanted: bicuspid.Named<str>, labels: bicuspid.Named<str>) -> bool
 pub fn Pod.is_of(pod: Pod, id: bicuspid.Id) -> bool {
     !pod.finished && pod.workload is .Some(own) && own == id
 }
+
+/// Waits for something it never got, so none of its containers has run.
+pub fn Pod.is_stuck(pod: Pod) -> bool { !pod.ready && pod.restarts == 0 && pod.problem is .Some(_) && !pod.finished }
 
 /// Whether it runs what its workload asks for now.
 pub fn Pod.is_up_to_date(pod: Pod, workload: bicuspid.topology.Workload) -> bool {
@@ -210,6 +238,15 @@ pub fn Live.total_load(live: Live, id: bicuspid.Id) -> Option<u64> {
         sum += load
     }
     .Some(sum)
+}
+
+/// The new Pods of a Deployment did not come up in time.
+pub fn Live.is_overdue(live: Live, id: bicuspid.Id) -> bool {
+    let .Some(object) = live.objects.get(id.kind, id.name) else { return false }
+    for condition in bicuspid.json.list(object, "status/conditions") {
+        if bicuspid.json.is(condition, "type", "Progressing") { return bicuspid.json.is(condition, "reason", "ProgressDeadlineExceeded") }
+    }
+    false
 }
 
 /// The external addresses of a Service or an Ingress.
