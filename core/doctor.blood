@@ -4,3 +4,99 @@ namespace bicuspid.doctor
 
 /// The version or the like, or what is wrong and what to do about it.
 pub struct Check { pub name: str, pub result: Result<str, str> }
+
+struct Permission { name: str, verb: str, resource: str, without: str }
+
+/// What reading a release takes.
+const NEEDED: [Permission; 8] = [
+    Permission { name: "リリースの読み取り（secrets）", verb: "list", resource: "secrets", without: "Helm がリリースの記録を読むのに使います" },
+    Permission { name: "Pod の読み取り", verb: "list", resource: "pods", without: "いま動いているものを読めません" },
+    Permission { name: "Deployment の読み取り", verb: "list", resource: "deployments.apps", without: "リリースの構成を読めません" },
+    Permission { name: "StatefulSet の読み取り", verb: "list", resource: "statefulsets.apps", without: "リリースの構成を読めません" },
+    Permission { name: "DaemonSet の読み取り", verb: "list", resource: "daemonsets.apps", without: "リリースの構成を読めません" },
+    Permission { name: "Service の読み取り", verb: "list", resource: "services", without: "接続がどの Pod に届くかを読めません" },
+    Permission { name: "Ingress の読み取り", verb: "list", resource: "ingresses.networking.k8s.io", without: "接続の入口を読めません" },
+    Permission { name: "ノードの読み取り", verb: "list", resource: "nodes", without: "ノードの空きは「未確認」になります" },
+]
+
+fn check(name: str, move result: Result<str, bicuspid.Trouble>) -> Check {
+    Check { name: name.clone(), result: match move result { .Ok(found) => .Ok(move found), .Err(e) => .Err(e.why) } }
+}
+
+fn exists(path: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => fail bicuspid.Trouble { why: "$path がありません" },
+    }
+    path.clone()
+}
+
+fn first_line(answer: Result<str, bicuspid.Trouble>) -> str fails { bicuspid.Trouble } {
+    let lines = bicuspid.reader.said(answer)?.lines()
+    if lines.is_empty() { "" } else { lines[0].trim().clone() }
+}
+
+fn version_of_kubectl(answer: Result<str, bicuspid.Trouble>) -> str fails { bicuspid.Trouble } {
+    let text = bicuspid.reader.said(answer)?
+    let value = std.json.Value.parse(text) catch { std.json.Bad { .. } => return "動作します" }
+    bicuspid.json.owned(value, "clientVersion/gitVersion") ?? "動作します"
+}
+
+/// What an operator needs before the first review, one after the other.
+pub fn bicuspid.reader.Reader.diagnose(r: bicuspid.reader.Reader) -> Vec<Check> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let environment = r.environment
+    let programs: Vec<bicuspid.exec.Query> = [.KubectlVersion, .HelmVersion]
+    if environment.terraform is .Some(_) { programs.push(.TerraformVersion) }
+    let versions = r.tools.run_all(r.target(), programs)
+    let checks: Vec<Check> = [
+        check("kubectl", try version_of_kubectl(versions[0])),
+        check("helm", try first_line(versions[1])),
+        check("チャート", try exists(environment.chart)),
+    ]
+    for path in environment.values { checks.push(check("values", try exists(path))) }
+    if environment.terraform is .Some(terraform) {
+        let found: Result<str, bicuspid.Trouble> = match versions[2] { .Ok(_) => try exists(terraform.dir), .Err(e) => .Err(e.clone()) }
+        checks.push(check("terraform", move found))
+    }
+    if environment.production && environment.server is .None {
+        checks.push(Check {
+            name: "本番の接続先の固定",
+            result: .Err("設定に server がありません。kubeconfig の ${environment.context} が別のクラスタを指していても気づけません。下の「接続先」が本番なら、その URL を server に書きます"),
+        })
+    }
+    let server = try r.server()
+    let is_reached = server is .Ok(_)
+    checks.push(check("接続先", move server))
+    if !is_reached { return checks }
+    let answers = r.tools.run_all(r.target(), [bicuspid.exec.Query.CanI { verb: one.verb.clone(), resource: one.resource.clone() } for one in NEEDED])
+    for i in 0..NEEDED.len() {
+        // `can-i` exits with 1 for "no", so an error is a "no" too.
+        checks.push(Check {
+            name: NEEDED[i].name,
+            result: match answers[i] {
+                .Ok(_) => .Ok("できます"),
+                .Err(e) => .Err("できません。${NEEDED[i].without}（${e.why.replace("\n", " ")}）"),
+            },
+        })
+    }
+    let live = try r.live()
+    // Asked for real: whether it may ask says nothing about the answer.
+    if live is .Ok(live) && live.load is .Some(load) { checks.push(count_check(live, load)) }
+    checks.push(check("リリース", match live {
+        .Ok(live) if live.release.revision == 0 => .Ok("${environment.release} はまだインストールされていません"),
+        .Ok(live) => .Ok("${environment.release} revision ${live.release.revision}（${live.release.status}）"),
+        .Err(e) => .Err(e.clone()),
+    }))
+    checks
+}
+
+fn count_check(live: bicuspid.live.Live, load: bicuspid.live.Load) -> Check {
+    let result: Result<str, str> = match load.counts {
+        .Known(counts) => {
+            let counted = [pod.name.clone() for pod in live.pods if counts.has(pod.name)].len()
+            if counted == 0 { .Err("答えは返りましたが、このリリースの Pod の数がありません。設定の query と、pod のラベルを確かめます") }
+            else { .Ok("$counted 台の Pod の数を読めました") }
+        },
+        .Unavailable(why) => .Err("読めません。図では「?」になります（$why）"),
+    }
+    Check { name: "Pod ごとの${load.name}", result }
+}

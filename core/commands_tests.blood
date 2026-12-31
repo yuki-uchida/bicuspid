@@ -1,0 +1,186 @@
+/// The command `approve` hands out, and when it refuses to.
+namespace bicuspid.record
+
+/// A chart and values that are files of this machine.
+fn furnish(desk: std.r#test.TempDir) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(desk.join("chart/a"))?
+    write(desk.join("chart/Chart.yaml"), "name: x")?
+    // These two sort differently as text and as paths.
+    write(desk.join("chart/a/b.yaml"), "a: 1")?
+    write(desk.join("chart/a.yaml"), "a: 1")?
+    write(desk.join("values.yaml"), "a: 1")?
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+/// A cutover with that chart and those values.
+fn snapshot(desk: std.r#test.TempDir, set: Vec<str>) -> bicuspid.collect.Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    let recording = bicuspid.recording.Recording.parse(std.sys.Fs.read_text("crates/core/tests/recordings/moved.jsonl")?)?
+    let .Some(snapshot) = recording.review.clone() else { fail bicuspid.Trouble { why: "no review" } }
+    let (chart, values) = (desk.join("chart")?, desk.join("values.yaml")?)
+    snapshot.digests = [bicuspid.collect.InputDigest.of(chart)?, bicuspid.collect.InputDigest.of(values)?]
+    snapshot.change = .Upgrade(bicuspid.collect.Upgrade { chart, values: [values], set: set.clone() })
+    snapshot
+}
+
+fn accept(review: bicuspid.review.Review) -> Record needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    let acknowledged = Acknowledged {}
+    for finding in review.findings { acknowledged.toggle(finding) }
+    approve(review, acknowledged, "運用 太郎")?
+}
+
+fn refused(review: bicuspid.review.Review) -> str needs { std.sys.Fs, std.sys.Clock } {
+    match (try accept(review)) { .Ok(record) => "approved: ${record.command}", .Err(e) => e.why }
+}
+
+test "an upgrade names everything that was reviewed" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let command = accept(snapshot(desk, ["relay.replicas=2"])?.review(.Cluster))?.command
+        let dir = desk.path()
+        assert command == "helm upgrade moqt '$dir/chart' --kube-context kind-bicuspid-e2e --kube-apiserver https://127.0.0.1:56112 --namespace moqt --reset-values --values '$dir/values.yaml' --set relay.replicas=2"
+    }
+}
+
+test "a first release is installed" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let first = snapshot(desk, [])?
+        let .Some(live) = first.live.known() else { std.test.fail_msg("the cluster is in the recording"); return }
+        let live = live.to_owned()
+        live.release.revision = 0
+        first.live = .Known(live)
+        let command = accept(first.review(.Cluster))?.command
+        assert command.starts_with("helm install moqt ")
+        assert !command.contains("--reset-values")
+    }
+}
+
+test "a secret that was not kept cannot be applied" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let review = snapshot(desk, ["auth.token=‹非表示›"])?.review(.Cluster)
+        let reason = open_point(review, Acknowledged {}, "") ?? ""
+        assert reason.contains("--set の秘密")
+        assert refused(review) == reason
+    }
+}
+
+/// Anyone may have edited the file, and its digests with it.
+test "a saved review is not applied" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let saved = std.json.encode(snapshot(desk, [])?)
+        assert refused(bicuspid.collect.Snapshot.parse(saved)?.review(.File)).contains("保存した確認")
+    }
+}
+
+test "a file that changed since is not applied" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let review = snapshot(desk, [])?.review(.Cluster)
+        write(desk.join("values.yaml"), "a: 2")?
+        assert refused(review).contains("values.yaml が変わりました")
+    }
+}
+
+/// What a shell says to the guarded command.
+fn run(sums: str, inputs: Vec<bicuspid.collect.InputDigest>) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, bicuspid.collect.guarded("echo applied", sums, inputs))
+    std.sys.Process.run_status(shell)?.stdout.clone()
+}
+
+/// The operator may wait an hour before they run it.
+test "the command refuses a file that changed since" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let sums = desk.join("it's.sha256")?
+        let inputs = snapshot(desk, [])?.digests
+        write(sums, bicuspid.collect.checksums(inputs)?)?
+        assert run(sums, inputs)? == "applied\n"
+        // Somebody only looked at the chart.
+        write(desk.join("chart/.DS_Store"), "x")?
+        assert run(sums, inputs)? == "applied\n"
+        write(desk.join("values.yaml"), "a: 2")?
+        let said = run(sums, inputs)?
+        assert said.contains("values.yaml: FAILED")
+        assert !said.contains("applied")
+        write(desk.join("values.yaml"), "a: 1")?
+        assert run(sums, inputs)? == "applied\n"
+        // A pull can add a file and change none.
+        write(desk.join("chart/new.yaml"), "a: 1")?
+        let said = run(sums, inputs)?
+        assert said.contains("FAILED")
+        assert !said.contains("applied")
+    }
+}
+
+fn is_stale(snapshot: bicuspid.collect.Snapshot) -> Option<bicuspid.assess.Level> needs { std.sys.Clock } {
+    let review = snapshot.review(.Cluster)
+    for finding in review.findings {
+        if finding.rule == "stale-plan" { return .Some(finding.level) }
+    }
+    .None
+}
+
+/// The plan would also apply what this review does not show.
+test "the release of a larger plan is not applied alone" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let plan = desk.join("tfplan")?
+        write(plan, "plan")?
+        let planned = snapshot(desk, [])?
+        planned.digests.push(bicuspid.collect.InputDigest.of(plan)?)
+        planned.change = .Terraform(bicuspid.collect.Planned {
+            settings: bicuspid.config.Terraform { dir: "/infra", plan: .None, log: .None },
+            plan: plan.clone(),
+        })
+        assert accept(planned.review(.Cluster))?.command == "terraform -chdir=/infra apply '$plan'"
+        // The plan is only as good as the state it was made on.
+        assert is_stale(planned) is .Some(.Unknown)
+        planned.plan_is_latest = .Some(.Known(true))
+        assert is_stale(planned) is .None
+        planned.plan_has_more = true
+        assert refused(planned.review(.Cluster)).contains("リリースのほかも変えます")
+        planned.plan_is_latest = .Some(.Known(false))
+        assert refused(planned.review(.Cluster)).contains("停止")
+    }
+}
+
+test "a record says who, when and what" {
+    provide { std.sys.Host } {
+        let desk = std.r#test.TempDir.with_prefix("a desk")?
+        defer std.r#test.TempDir.close_quiet(move desk)
+        furnish(desk)?
+        let review = snapshot(desk, [])?.review(.Cluster)
+        let record = accept(review)?
+        record.reviewed_at = bicuspid.Time.parse("2026-07-02T12:00:00Z") ?? bicuspid.Time { ns: 0 }
+        let wanted: Vec<str> = ["運用 太郎", "2026-07-0", bicuspid.report.VERSION, "helm upgrade moqt"]
+        for finding in review.findings {
+            if finding.level.needs_ack() { wanted.push(finding.title.clone()) }
+        }
+        for text in [bicuspid.report.markdown(review, .Some(record)), bicuspid.report.html(review, .Some(record))] {
+            let sections = text.split("確認の記録")
+            assert sections.len() > 1
+            assert [one.clone() for one in wanted if !sections[1].contains(one)].is_empty()
+        }
+    }
+}
