@@ -77,7 +77,7 @@ pub fn Release.not_installed() -> Release {
 }
 
 pub fn Release.parse_status(text: str, salt: bicuspid.hide.Salt) -> Release fails { bicuspid.Trouble } {
-    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "helm status の出力を読めません: $e" } }
+    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "helm status の出力を読めません: ${e.format()}" } }
     let .Some(revision) = bicuspid.json.number(value, "version") else {
         fail bicuspid.Trouble { why: "helm status に version がありません" }
     }
@@ -217,7 +217,7 @@ pub fn Resources.holds(r: Resources, other: Resources) -> bool {
 }
 
 pub fn Node.parse_list(text: str) -> Vec<Node> fails { bicuspid.Trouble } {
-    let list = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "kubectl get nodes の出力を読めません: $e" } }
+    let list = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "kubectl get nodes の出力を読めません: ${e.format()}" } }
     if !(list.get_view("items") is .Some(items) && items is .List(_)) {
         fail bicuspid.Trouble { why: "kubectl get nodes に items がありません" }
     }
@@ -369,7 +369,7 @@ pub fn Pod.is_up_to_date(pod: Pod, workload: bicuspid.topology.Workload) -> bool
 
 /// The counts in what Prometheus answers to a query, by the label `pod`.
 pub fn parse_prometheus(text: str) -> bicuspid.Named<Count> fails { bicuspid.Trouble } {
-    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "Prometheus の応答を読めません: $e" } }
+    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "Prometheus の応答を読めません: ${e.format()}" } }
     if !(bicuspid.json.at(value, "data/result") is .Some(result) && result is .List(_)) {
         fail bicuspid.Trouble {
             why: match bicuspid.json.text(value, "error") {
@@ -402,7 +402,7 @@ pub fn parse_prometheus(text: str) -> bicuspid.Named<Count> fails { bicuspid.Tro
 /// Parses what the read-only Redis script in `exec` prints: one JSON object
 /// per relay of moq-wasm, or an empty table.
 pub fn parse_registry(output: str) -> bicuspid.Named<Count> fails { bicuspid.Trouble } {
-    let value = std.json.Value.parse(output.trim()) catch { e => fail bicuspid.Trouble { why: "Redis の応答を読めません: $e" } }
+    let value = std.json.Value.parse(output.trim()) catch { e => fail bicuspid.Trouble { why: "Redis の応答を読めません: ${e.format()}" } }
     let counts = bicuspid.Named<Count> {}
     // Lua's cjson prints an empty table as `{}`.
     let .List(relays) = value else { return counts }

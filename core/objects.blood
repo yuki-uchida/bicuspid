@@ -77,7 +77,7 @@ pub fn Rendered.parse(text: str, salt: bicuspid.hide.Salt) -> Rendered fails { b
 
 /// `kubectl get -o json`, a `List` or a single object.
 pub fn Manifests.parse_kubectl(text: str, salt: bicuspid.hide.Salt) -> Manifests fails { bicuspid.Trouble } {
-    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "kubectl の出力を JSON として読めません: $e" } }
+    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "kubectl の出力を JSON として読めません: ${e.format()}" } }
     if value.get_view("items") is .Some(items) {
         let all: Vec<std.json.Value> = []
         for i in 0..items.len() {

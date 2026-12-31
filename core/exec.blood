@@ -194,7 +194,7 @@ fn run(commands: Vec<std.sys.Command>, salt: bicuspid.hide.Salt) -> Vec<Result<s
 }
 
 fn said(output: std.sys.BytesOutput, seconds: u64, salt: bicuspid.hide.Salt) -> str fails { bicuspid.Trouble } {
-    if output.spawn is .Some(e) { fail bicuspid.Trouble.of_file("起動できません", e) }
+    if output.spawn is .Some(e) { fail bicuspid.Trouble.of_io(e).during("起動できません") }
     if output.timed_out { fail bicuspid.Trouble { why: "$seconds 秒待っても応答がありません" } }
     if output.truncated { fail bicuspid.Trouble { why: "出力が多すぎて読み切れません" } }
     if !(output.status is .Code(0)) {

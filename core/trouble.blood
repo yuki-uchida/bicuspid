@@ -10,10 +10,7 @@ impl std.Show for Trouble {
 /// What was being done stands before what went wrong.
 pub fn Trouble.during(t: Trouble, doing: str) -> Trouble { Trouble { why: "$doing: ${t.why}" } }
 
-/// Why a file cannot be used, with its path.
-pub fn Trouble.of_io(e: std.sys.IoError) -> Trouble { Trouble { why: "$e" } }
-
-/// Why it did not work with a file that `doing` names already.
-pub fn Trouble.of_file(doing: str, e: std.sys.IoError) -> Trouble {
-    Trouble { why: "$doing: ${std.sys.IoError { path: "", kind: e.kind }}" }
+/// The reason alone: which file it was belongs to what was being done.
+pub fn Trouble.of_io(e: std.sys.IoError) -> Trouble {
+    Trouble { why: "${std.sys.IoError { path: "", kind: e.kind }}" }
 }

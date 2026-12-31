@@ -81,5 +81,11 @@ test "a mistake is shown at its place" {
             "TOML parse error at line 3, column 8\n  |\n3 | name = 1\n  |        ^\ninvalid type: integer `1`, expected a string\n"
         assert why(try parse("schema = 1\n[[environment]] # x\nname = \"a\"\n", "/")) ==
             "TOML parse error at line 2, column 1\n  |\n2 | [[environment]] # x\n  | ^^^^^^^^^^^^^^^\nmissing field `context`\n"
+        let one = "schema = 1\n[[environment]]\nname = \"a\"\ncontext = \"c\"\nnamespace = \"n\"\nrelease = \"r\"\nchart = \"chart\"\n"
+        assert why(try parse("$one  [environment.terraform] # x\n", "/")) ==
+            "TOML parse error at line 8, column 3\n  |\n8 |   [environment.terraform] # x\n  |   ^^^^^^^^^^^^^^^^^^^^^^^\nmissing field `dir`\n"
+        // As many marks as the word has bytes.
+        assert why(try parse("$one\"日本\" = 1\n", "/")) ==
+            "TOML parse error at line 8, column 1\n  |\n8 | \"日本\" = 1\n  | ^^^^^^^^\nunknown field `日本`, expected one of $known\n"
     }
 }

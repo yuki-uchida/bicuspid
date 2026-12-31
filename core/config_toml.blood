@@ -133,9 +133,11 @@ fn spots(text: str) -> Vec<Spot> {
             let is_last = i + 1 == section.addr.len()
             let name = section.header_keys[i].span
             let whole = toml.Span { start: section.header_indent_span.end, end: end_of_header(text, section) }
-            found.push(Spot { path: path.clone(), name, value: name })
-            if section.addr[i].aot_index is .Some(at) { path.push(.Item(at)) }
-            if is_last { found.push(Spot { path: path.clone(), name, value: whole }) }
+            found.push(Spot { path: path.clone(), name, value: if is_last { whole } else { name } })
+            if section.addr[i].aot_index is .Some(at) {
+                path.push(.Item(at))
+                if is_last { found.push(Spot { path: path.clone(), name, value: whole }) }
+            }
         }
         for item in section.items {
             if item is .Entry(entry) { spots_of(path, entry.keys, entry.value_span, entry.value, mut found) }
@@ -182,8 +184,7 @@ fn place_of(text: str, m: Mistake) -> toml.Span {
     toml.Span { start: 0, end: 0 }
 }
 
-/// In characters, as the carets below them.
-fn width(s: str) -> u64 {
+fn characters(s: str) -> u64 {
     let n: u64 = 0
     for _ in s.chars() { n += 1 }
     n
@@ -198,8 +199,9 @@ fn shown(text: str, place: toml.Span, what: str) -> str {
     let number = "${before.split("\n").len()}"
     let margin = " ".repeat(number.len())
     let end = std.num.min(place.end, start + line.len())
-    let column = width(text[start..place.start])
-    let carets = if end > place.start { width(text[place.start..end]) } else { 1 }
+    let column = characters(text[start..place.start])
+    // The column is in characters, but the library counts these in bytes.
+    let carets = if end > place.start { end - place.start } else { 1 }
     "TOML parse error at line $number, column ${column + 1}\n$margin |\n$number | $line\n$margin | ${" ".repeat(column)}${"^".repeat(carets)}\n$what\n"
 }
 

@@ -1,0 +1,141 @@
+namespace bicuspid.cli
+
+@derive(cli.Command)
+struct Watch {
+    @cli.Command(short: "e", help: "環境の名前。設定に 1 つしかなければ省略できます")
+    env: Option<str>
+    @cli.Command(help: "bicuspid check --save で保存した確認。進み具合も表示します")
+    review: Option<Path>
+    @cli.Command(help: "見た様子をファイルに記録する。アプリで再生できます")
+    save: Option<Path>
+    @cli.Command(help: "確認した変更が終わるか、この秒数が過ぎたら終わる")
+    timeout: Option<u64>
+}
+
+/// Seconds between two looks at the cluster.
+const PAUSE: i64 = 2
+
+@derive(Copy)
+enum Ending { Finished { is_doubtful: bool }, TimedOut }
+
+fn watch(config: bicuspid.config.Config, asked: Watch) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    let environment = config.environment(asked.env)?
+    let review: Option<bicuspid.collect.Snapshot> = .None
+    if asked.review is .Some(path) { review = .Some(open(path)?) }
+    if review is .Some(review) {
+        let place = review.place
+        if place.context != environment.context || place.r#namespace != environment.r#namespace || place.release != environment.release {
+            fail bicuspid.Trouble { why: "この確認は ${place.title} のものです。${environment.title()} には使えません" }
+        }
+    }
+    let tools = bicuspid.exec.Tools.discover()
+    let reader = bicuspid.reader.Reader { tools, environment }
+    let ending = recorded(reader, review, asked.save, asked.timeout)?
+    match ending {
+        .Finished { is_doubtful } => {
+            say("\n確認した変更が終わりました。${if is_doubtful { "上の「!」と「?」を確かめてください。" } else { "" }}\n")?
+            if is_doubtful { 3 } else { 0 }
+        },
+        .TimedOut if review is .Some(_) => fail bicuspid.Trouble { why: "時間内に終わりませんでした" },
+        .TimedOut => 0,
+    }
+}
+
+/// Follows the change, and writes down what it sees when there is a file for it.
+fn recorded(reader: bicuspid.reader.Reader, review: Option<bicuspid.collect.Snapshot>, file: Option<Path>, timeout: Option<u64>) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    let begun: Option<view bicuspid.collect.Snapshot> = match review { .Some(review) => .Some(review), .None => .None }
+    let recorder: Option<bicuspid.recording.Recorder> = match file {
+        .Some(path) => .Some(bicuspid.recording.Recorder.create(path.text, begun)?),
+        .None => .None,
+    }
+    let ending = follow(reader, review, mut recorder, timeout) catch {
+        bicuspid.Trouble { why } => {
+            leave(move recorder)
+            fail bicuspid.Trouble { why }
+        },
+        Left {} => {
+            leave(move recorder)
+            fail Left {}
+        },
+    }
+    let reason = match ending {
+        .Finished { .. } => "変更が終わったので、bicuspid watch が記録を終えました",
+        .TimedOut => "--timeout の時間が過ぎたので、bicuspid watch が記録を終えました",
+    }
+    if move recorder is .Some(r) { r.finish(reason)? }
+    ending
+}
+
+fn leave(move recorder: Option<bicuspid.recording.Recorder>) needs { std.sys.Fs } {
+    if move recorder is .Some(r) { r.leave() }
+}
+
+fn follow(reader: bicuspid.reader.Reader, review: Option<bicuspid.collect.Snapshot>, mut recorder: Option<bicuspid.recording.Recorder>, timeout: Option<u64>) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    let started = std.sys.Clock.now()
+    let first = reader.live()?
+    add(mut recorder, first, true)?
+    say(status(reader.environment.title(), first))?
+    let expected: Option<view bicuspid.collect.Snapshot> = match review { .Some(review) => .Some(review), .None => .None }
+    let watch = bicuspid.watch.Watch.new(move first, expected)
+    let shown: Vec<bicuspid.watch.Step> = []
+    let is_lost = false
+    loop {
+        let steps = watch.steps()
+        if steps != shown {
+            say("\n進み具合\n")?
+            for step in steps { say("  ${mark(step.state)} ${step.title}（${step.detail}）\n")? }
+            shown = move steps
+        }
+        if watch.is_finished() { return .Finished { is_doubtful: shown.any { step => !(step.state is .Done) } } }
+        if is_over(started, timeout) { return .TimedOut }
+        std.sys.Clock.sleep(std.time.seconds(PAUSE))
+        let now = reader.live() catch {
+            e => {
+                if is_lost { continue }
+                is_lost = true
+                let gap = bicuspid.recording.Gap { since: watch.last.taken_at, reason: e.why.clone() }
+                lose(mut recorder, gap)?
+                watch.lose(move gap)
+                say("クラスタを読めません。つながるまで続けます: ${e.why}\n")?
+                continue
+            }
+        }
+        if is_lost {
+            is_lost = false
+            say("再びつながりました\n")?
+        }
+        if watch.missed(now.taken_at, PAUSE) is .Some(gap) {
+            lose(mut recorder, gap)?
+            watch.lose(gap.clone())
+        }
+        let news = watch.push(move now)
+        for event in watch.events[watch.events.len() - news..] { say("${clock(event.at)}  ${event.text}\n")? }
+        add(mut recorder, watch.last, news > 0)?
+    }
+}
+
+fn add(mut recorder: Option<bicuspid.recording.Recorder>, state: bicuspid.live.Live, eventful: bool) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    match move recorder {
+        .Some(r) => {
+            let written = try r.add(state, eventful)
+            recorder = .Some(move r)
+            written?
+        },
+        .None => { recorder = .None },
+    }
+}
+
+fn lose(mut recorder: Option<bicuspid.recording.Recorder>, gap: bicuspid.recording.Gap) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    match move recorder {
+        .Some(r) => {
+            let written = try r.lose(gap)
+            recorder = .Some(move r)
+            written?
+        },
+        .None => { recorder = .None },
+    }
+}
+
+fn is_over(started: u64, limit: Option<u64>) -> bool needs { std.sys.Clock } {
+    limit is .Some(secs) && (std.sys.Clock.now() - started) / 1_000_000_000 >= secs
+}

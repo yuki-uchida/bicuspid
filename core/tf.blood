@@ -69,6 +69,8 @@ pub struct Plan {
 @derive(Copy, Eq, Ord, std.Json) @std.Json(rename_all: "snake_case")
 pub enum Area { Gke, Network, CloudRun, ComputeEngine, CloudSql, BigQuery, Storage, Access, Other }
 
+pub const AREAS: [Area; 9] = [.Gke, .Network, .CloudRun, .ComputeEngine, .CloudSql, .BigQuery, .Storage, .Access, .Other]
+
 /// Everything a review of a plan rests on. Like `bicuspid.collect.Snapshot`, it
 /// holds no secret and gives the same verdict anywhere.
 @derive(Eq, std.Json)
@@ -158,4 +160,36 @@ pub fn Snapshot.review(s: Snapshot, origin: bicuspid.collect.Origin) -> bicuspid
         inputs: [s.digest.clone()],
         command: apply_command(s.settings, s.digest.path),
     }
+}
+
+/// The name people gave it, or its address.
+pub fn Resource.name(r: Resource) -> str {
+    // PORT
+    r.address.clone()
+}
+
+/// What there is to know about it at a glance.
+pub fn Resource.facts(r: Resource) -> Vec<str> {
+    // PORT
+    let _ = r.kind.len()
+    []
+}
+
+pub fn Area.of(kind: str) -> Area {
+    // PORT
+    let _ = kind.len()
+    .Other
+}
+
+pub fn Area.label(a: Area) -> str {
+    // PORT
+    let _ = a is .Other
+    ""
+}
+
+/// The resource this one sits in.
+pub fn parent(resource: Resource, all: Vec<Resource>) -> Option<view Resource> from { all } {
+    // PORT
+    let _ = resource.address.len() + all.len()
+    .None
 }

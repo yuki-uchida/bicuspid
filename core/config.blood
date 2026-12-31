@@ -88,7 +88,7 @@ pub fn Environment.settings_of_terraform(e: Environment) -> Terraform fails { bi
 pub fn Config.load(path: str) -> Config needs { std.sys.Fs } fails { bicuspid.Trouble } {
     let opening = "設定ファイル $path を開けません"
     let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { path, kind } => fail bicuspid.Trouble.of_file(opening, std.sys.IoError { path, kind }),
+        std.sys.IoError { path, kind } => fail bicuspid.Trouble.of_io(std.sys.IoError { path, kind }).during(opening),
         std.Malformed { .. } => fail bicuspid.Trouble { why: "$opening: UTF-8 ではありません" },
     }
     let base = folder_of(absolute(path)?)
@@ -99,7 +99,7 @@ pub fn Config.load(path: str) -> Config needs { std.sys.Fs } fails { bicuspid.Tr
 /// Keeps `..`, which means something else behind a link.
 pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
     if path.starts_with("/") { return path.clone() }
-    let here = std.sys.Fs.resolve(".") catch { e => fail bicuspid.Trouble.of_file("今のフォルダが分かりません", e) }
+    let here = std.sys.Fs.resolve(".") catch { e => fail bicuspid.Trouble.of_io(e).during("今のフォルダが分かりません") }
     let start = 0
     while path[start..].starts_with("./") { start += 2 }
     let rest = path[start..].clone()
