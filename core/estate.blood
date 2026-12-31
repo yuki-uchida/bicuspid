@@ -23,3 +23,32 @@ pub fn estate(resources: Vec<bicuspid.tf.Resource>, changes: Vec<bicuspid.tf.Cha
     let _ = resources.len() + changes.len()
     []
 }
+
+/// Itself and everything in it.
+pub fn Site.all(s: Site) -> Vec<view Site> from { s } {
+    // PORT
+    let _ = s.parts.len()
+    []
+}
+
+/// Whether a finding rests on this resource. Its evidence begins with the
+/// address of what it is about.
+pub fn Site.is_in(s: Site, finding: bicuspid.assess.Finding) -> bool {
+    // PORT
+    finding.evidence.contains(s.resource.address)
+}
+
+/// The nodes of a pool now, and once the plan is applied. `.None` when there are
+/// none, or when the plan does not say.
+pub fn Site.nodes(s: Site) -> (Option<Nodes>, Option<Nodes>) {
+    // PORT
+    let _ = s.parts.len()
+    (.None, .None)
+}
+
+pub fn Site.is_touched(s: Site) -> bool {
+    // PORT
+    s.change.is_some()
+}
+
+pub fn Nodes.all(n: Nodes) -> u64 { n.each * (n.zones ?? 1) }

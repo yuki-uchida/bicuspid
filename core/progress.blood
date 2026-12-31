@@ -23,8 +23,9 @@ pub struct Progress {
 }
 
 /// `text` is the log so far; its last line may still be half written.
-pub fn Progress.parse(text: str) -> Progress {
+pub fn Progress.parse(text: str, salt: bicuspid.hide.Salt) -> Progress {
     // PORT
+    let _ = salt
     let _ = text.len()
     Progress { steps: [], events: [], last_at: .None, outcome: .Waiting }
 }

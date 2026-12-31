@@ -147,3 +147,46 @@ pub fn Snapshot.review(s: Snapshot, origin: Origin) -> bicuspid.review.Review {
         command: .Err(bicuspid.Trouble { why: if origin is .File { "" } else { "" } }),
     }
 }
+
+/// The digest of a file, or of every file below a folder with its path.
+pub fn InputDigest.of(path: str) -> InputDigest needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: path.clone() }
+}
+
+/// Single quotes keep `$(POD_INDEX)` and spaces as they are.
+pub fn quote(word: str) -> str {
+    // PORT
+    word.clone()
+}
+
+/// Which of the inputs is no longer what was reviewed.
+pub fn changed_input(inputs: Vec<InputDigest>) -> Option<str> needs { std.sys.Fs } {
+    // PORT
+    let _ = inputs.len()
+    .None
+}
+
+/// Every file of the inputs as `shasum -c` wants it, so that the command itself
+/// refuses to apply what nobody reviewed. The line of `-` is about the names in
+/// the folders, which `guarded` hands in.
+pub fn checksums(inputs: Vec<InputDigest>) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${inputs.len()}" }
+}
+
+/// `command`, behind a check of the inputs against the file `sums`.
+pub fn guarded(command: str, sums: str, inputs: Vec<InputDigest>) -> str needs { std.sys.Fs } {
+    // PORT
+    let _ = sums.len() + inputs.len()
+    command.clone()
+}
+
+/// `--set` can carry a secret, and takes several assignments, `a=1,b=2`, and
+/// lists, `a={1,2}`.
+pub fn hide_assignment(assignments: str, salt: bicuspid.hide.Salt) -> str {
+    // PORT
+    bicuspid.hide.text(assignments, salt)
+}
+
+pub const SAVED: str = "保存した確認からは適用できません。環境を選んで確認し直してください"

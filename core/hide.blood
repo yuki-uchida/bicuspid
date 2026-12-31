@@ -5,8 +5,44 @@ namespace bicuspid.hide
 /// from its mark. Without one, every value has the same mark.
 pub struct Salt { bytes: Vec<u8> = [] }
 
+pub fn Salt.random() -> Salt needs { std.sys.Random } {
+    // PORT
+    Salt {}
+}
+
 /// Hides what a Kubernetes object holds that looks like a secret.
 pub fn secrets(mut value: std.json.Value, salt: Salt) {
     // PORT
     let _ = value.is_null() && salt.bytes.is_empty()
+}
+
+/// Walks any JSON value and hides what looks like a secret.
+pub fn inside(mut value: std.json.Value, salt: Salt) {
+    // PORT
+    let _ = value.is_null() && salt.bytes.is_empty()
+}
+
+/// Hides a whole value, whatever it looks like.
+pub fn whole(mut value: std.json.Value, salt: Salt) {
+    // PORT
+    let _ = value.is_null() && salt.bytes.is_empty()
+}
+
+/// Hides what looks like a secret in a message, which may hold JSON or YAML.
+pub fn text(text: str, salt: Salt) -> str {
+    // PORT
+    let _ = salt.bytes.len()
+    text.clone()
+}
+
+/// Whether a value under this name is hidden. The name may be a path, as
+/// `--set` takes it.
+pub fn is_hidden(name: str) -> bool {
+    // PORT
+    name.is_empty()
+}
+
+pub fn is_sensitive_name(name: str) -> bool {
+    // PORT
+    name.is_empty()
 }

@@ -1,0 +1,46 @@
+/// Reads one environment: its cluster, and what a change would do to it.
+namespace bicuspid.reader
+
+pub struct Reader { pub tools: view bicuspid.exec.Tools, pub environment: view bicuspid.config.Environment }
+
+/// The API server behind the context, refused when it is not the one the
+/// configuration pins.
+pub fn Reader.server(r: Reader) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: r.environment.context.clone() }
+}
+
+pub fn Reader.live(r: Reader) -> bicuspid.live.Live needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: r.environment.context.clone() }
+}
+
+pub fn Reader.review(r: Reader, change: bicuspid.collect.Change) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } fails { bicuspid.Trouble } {
+    // PORT
+    let _ = change is .Upgrade(_)
+    fail bicuspid.Trouble { why: r.environment.context.clone() }
+}
+
+/// Reviews `plan`, or the plan of the configuration.
+pub fn Reader.review_plan(r: Reader, plan: Option<str>) -> bicuspid.tf.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${r.environment.context}${plan ?? ""}" }
+}
+
+/// The resources Terraform manages now.
+pub fn Reader.state(r: Reader) -> Vec<bicuspid.tf.Resource> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: r.environment.context.clone() }
+}
+
+/// The `helm_release` in `plan`, or in the plan of the configuration.
+pub fn change_of_plan(environment: bicuspid.config.Environment, plan: Option<str>) -> bicuspid.collect.Change fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${environment.name}${plan ?? ""}" }
+}
+
+/// What an operator needs before the first review, one after the other.
+pub fn Reader.diagnose(r: Reader) -> Vec<bicuspid.doctor.Check> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    // PORT
+    [bicuspid.doctor.Check { name: r.environment.context.clone(), result: .Err("") }]
+}

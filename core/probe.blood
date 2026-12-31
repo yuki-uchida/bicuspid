@@ -1,0 +1,9 @@
+/// Looks at a public name the way a client does: DNS, then TLS on the TCP port.
+/// What also speaks QUIC serves the same certificate there.
+namespace bicuspid.probe
+
+pub fn probe_all(hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process } {
+    // PORT
+    let _ = hosts.len()
+    bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> {}
+}

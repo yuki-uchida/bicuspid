@@ -98,18 +98,64 @@ pub fn Snapshot.parse(text: str) -> Snapshot fails { bicuspid.Trouble } {
 }
 
 /// `terraform show -json` of the state.
-pub fn parse_state(text: str) -> Vec<Resource> fails { bicuspid.Trouble } {
+pub fn parse_state(text: str, salt: bicuspid.hide.Salt) -> Vec<Resource> fails { bicuspid.Trouble } {
     // PORT
+    let _ = salt
     fail bicuspid.Trouble { why: text.clone() }
 }
 
-pub fn Plan.parse(text: str) -> Plan fails { bicuspid.Trouble } {
+pub fn Plan.parse(text: str, salt: bicuspid.hide.Salt) -> Plan fails { bicuspid.Trouble } {
     // PORT
+    let _ = salt
     fail bicuspid.Trouble { why: text.clone() }
 }
 
-pub fn Snapshot.review(s: Snapshot, origin: bicuspid.collect.Origin) -> bicuspid.review.Review fails { bicuspid.Trouble } {
+/// Which version of the state this is. Nothing else of it is kept, because a
+/// state has secrets in the clear.
+@derive(Eq)
+pub struct StateVersion { pub serial: u64 = 0, pub lineage: str = "" }
+
+/// Before the first apply there is no state, which is the empty text.
+pub fn StateVersion.parse(text: str) -> StateVersion fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${text.len()}" }
+}
+
+/// The version a plan file was made on: what `terraform apply` compares.
+pub fn StateVersion.of_plan(file: [u8]) -> StateVersion fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${file.len()}" }
+}
+
+/// Applies the reviewed plan file, never a new plan. Or why it cannot.
+pub fn apply_command(settings: bicuspid.config.Terraform, plan: str) -> Result<str, bicuspid.Trouble> {
+    // PORT
+    let _ = settings.dir.len()
+    .Err(bicuspid.Trouble { why: plan.clone() })
+}
+
+pub fn is_json(plan: str) -> bool { plan.ends_with(".json") }
+
+pub fn Snapshot.review(s: Snapshot, origin: bicuspid.collect.Origin) -> bicuspid.review.Review needs { std.sys.Clock } {
     // PORT
     let _ = origin is .File
-    fail bicuspid.Trouble { why: s.title.clone() }
+    bicuspid.review.Review {
+        tool: .Terraform,
+        title: "${s.title} の Terraform の確認",
+        environment: s.environment.clone(),
+        production: s.production,
+        taken_at: s.taken_at,
+        verdict: .Stop,
+        facts: [],
+        headline: "",
+        summary: "",
+        next: "",
+        way_back: .None,
+        findings: [],
+        passed: [],
+        pods: [],
+        changes: [],
+        inputs: [s.digest.clone()],
+        command: apply_command(s.settings, s.digest.path),
+    }
 }

@@ -55,3 +55,71 @@ pub fn Recording.parse(text: str) -> Recording fails { bicuspid.Trouble } {
     if recording.states.is_empty() { fail bicuspid.Trouble { why: "記録にクラスタの状態が入っていません" } }
     recording
 }
+
+/// What somebody knew who had watched it all.
+pub fn Recording.watch(r: Recording) -> bicuspid.watch.Watch {
+    // PORT
+    bicuspid.watch.Watch.new(r.states[0].clone(), .None)
+}
+
+/// Moves a watch on to the state `at`.
+pub fn Recording.show(r: Recording, mut watch: bicuspid.watch.Watch, at: u64) {
+    // PORT
+    let _ = watch.push(r.states[at].clone())
+}
+
+/// The file of the recording in the folder of an approved change.
+pub const FILE_NAME: str = "適用中の動き.jsonl"
+
+/// The recording in this folder has no end, and nobody is writing it.
+pub fn is_unfinished(folder: str) -> bool needs { std.sys.Fs } {
+    // PORT
+    folder.is_empty()
+}
+
+/// Writes every look for a minute after something happened, and then fewer and
+/// fewer. A watch that nobody ends grows by some megabytes a day, not by one a
+/// minute. `Recorder.finish` or `Recorder.leave` ends it.
+pub linear struct Recorder { path: str }
+
+/// Refuses to overwrite: a recording may be the only trace of an incident.
+pub fn Recorder.create(path: str, review: Option<view bicuspid.collect.Snapshot>) -> Recorder needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "$path${review.is_some()}" }
+}
+
+/// Goes on with the recording of a watch that Bicuspid did not end.
+pub fn Recorder.resume(folder: str) -> (Recorder, Recording) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: folder.clone() }
+}
+
+/// Ends the recording of a watch that Bicuspid did not end.
+pub fn close(folder: str, reason: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "$folder$reason" }
+}
+
+pub fn Recorder.lose(mut r: Recorder, gap: Gap) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${r.path}${gap.reason}" }
+}
+
+/// `eventful` is whether anything happened since the last look.
+pub fn Recorder.add(mut r: Recorder, state: bicuspid.live.Live, eventful: bool) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${r.path}${state.taken_at}$eventful" }
+}
+
+/// Without this, the recording says that Bicuspid stopped in the middle.
+pub fn Recorder.finish(move r: Recorder, reason: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    // PORT
+    let Recorder { path } = move r
+    fail bicuspid.Trouble { why: "$path$reason" }
+}
+
+/// Closes the file after the last look, whatever ended the watch.
+pub fn Recorder.leave(move r: Recorder) needs { std.sys.Fs } {
+    // PORT
+    let Recorder { path: _ } = move r
+}

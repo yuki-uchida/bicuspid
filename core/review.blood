@@ -74,3 +74,9 @@ pub fn verdict(findings: Vec<bicuspid.assess.Finding>, changed: bool) -> bicuspi
         .None => if changed { .Clear } else { .NoChange },
     }
 }
+
+/// With the offset, because a report is read in other places than it is made.
+pub fn time(at: bicuspid.Time) -> str needs { std.sys.Clock } {
+    // PORT
+    "$at"
+}

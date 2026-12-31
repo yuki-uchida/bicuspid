@@ -1,0 +1,69 @@
+/// Reads YAML into the values that JSON has.
+namespace bicuspid.documents
+
+fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value {
+    let text = doc.as_str(id) ?? ""
+    if !(doc.scalar_style(id) is .Plain) { return .Str { value: move text } }
+    if doc.is_null(id) { return .Null }
+    if doc.as_bool(id) is .Some(value) { return .Bool { value } }
+    if doc.as_u64(id) is .Some(value) { return std.json.Value.from_u64(value) }
+    if doc.as_i64(id) is .Some(value) { return std.json.Value.from_i64(value) }
+    if doc.as_f64(id) is .Some(value) { return std.json.Value.from_f64(value) }
+    .Str { value: move text }
+}
+
+/// The members that `<<` takes in: those of a map, or of each map in a list.
+fn merge(taken: std.json.Value, mut into: Vec<(str, std.json.Value)>) {
+    match taken {
+        .Object { keys, values } => for i in 0..keys.len() { into.push((keys.get(i).clone(), values.get(i).clone())) },
+        .List { items } => for i in 0..items.len() { merge(items.get(i), mut into) },
+        _ => {},
+    }
+}
+
+fn value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value {
+    match doc.kind(id) {
+        .Map => {
+            let members: Vec<(str, std.json.Value)> = []
+            let merged: Vec<(str, std.json.Value)> = []
+            // A key and its value follow each other.
+            let at = doc.first_child(id)
+            while at is .Some(key) {
+                let .Some(entry) = doc.next_child(id, key) else { break }
+                let name = doc.as_str(key) ?? ""
+                if name == "<<" && doc.scalar_style(key) is .Plain { merge(value(doc, entry), mut merged) } else { members.push((move name, value(doc, entry))) }
+                at = doc.next_child(id, entry)
+            }
+            // What the map says itself comes first, then the earlier of two merged.
+            for one in move merged {
+                if members.find_index({ own => own.0 == one.0 }) is .None { members.push(move one) }
+            }
+            bicuspid.json.object(move members)
+        },
+        .Seq => {
+            let items: buf<std.json.Value> = std.buf.new()
+            let at = doc.first_child(id)
+            while at is .Some(item) {
+                items.push(value(doc, item))
+                at = doc.next_child(id, item)
+            }
+            .List { items: move items }
+        },
+        .Scalar => scalar(doc, id),
+        .Alias => match doc.resolve(id) { .Some(meant) => value(doc, meant), .None => .Null },
+        .Doc => .Null,
+    }
+}
+
+/// Every document of a stream. An empty one is left out.
+pub fn yaml_values(text: str) -> Vec<std.json.Value> fails { bicuspid.Trouble } {
+    let doc = yaml.parse_all(text) catch { e => fail bicuspid.Trouble { why: "$e" } }
+    let found: Vec<std.json.Value> = []
+    for i in 0..doc.doc_count() {
+        if doc.doc_root(i) is .Some(root) {
+            let one = value(doc, root)
+            if !one.is_null() { found.push(move one) }
+        }
+    }
+    found
+}

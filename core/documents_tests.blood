@@ -1,0 +1,19 @@
+namespace bicuspid.documents
+
+fn json(text: str) -> str fails { bicuspid.Trouble } { std.json.encode(yaml_values(text)?) }
+
+test "YAML has the types of JSON" {
+    assert json("a: 1\nb: '1'\nc: true\nd: yes\ne: ~\nf: 1.5\ng: [x, {h: -2}]\n")? == r#"[{"a":1,"b":"1","c":true,"d":"yes","e":null,"f":1.5,"g":["x",{"h":-2}]}]"#
+}
+
+test "every document counts, and an empty one does not" {
+    assert json("---\n---\na: 1\n---\nb: |\n  x\n  y\n")? == r#"[{"a":1},{"b":"x\ny\n"}]"#
+}
+
+test "a map takes in another one, but keeps its own" {
+    assert json("a: &x {b: 1, e: 1}\nd:\n  <<: *x\n  e: 2\n")? == r#"[{"a":{"b":1,"e":1},"d":{"e":2,"b":1}}]"#
+}
+
+test "what is no YAML is said" {
+    assert (try yaml_values("a: [1")) is .Err(_)
+}

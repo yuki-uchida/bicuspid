@@ -1,18 +1,18 @@
 /// A review as text for a terminal, Markdown for a pull request, and HTML.
 namespace bicuspid.report
 
-pub fn text(review: bicuspid.review.Review) -> str {
+pub fn text(review: bicuspid.review.Review) -> str needs { std.sys.Clock } {
     // PORT
     review.title.clone()
 }
 
-pub fn markdown(review: bicuspid.review.Review, record: Option<view bicuspid.record.Record>) -> str {
+pub fn markdown(review: bicuspid.review.Review, record: Option<view bicuspid.record.Record>) -> str needs { std.sys.Clock } {
     // PORT
     let _ = record.is_some()
     review.title.clone()
 }
 
-pub fn html(review: bicuspid.review.Review, record: Option<view bicuspid.record.Record>) -> str {
+pub fn html(review: bicuspid.review.Review, record: Option<view bicuspid.record.Record>) -> str needs { std.sys.Clock } {
     // PORT
     let _ = record.is_some()
     review.title.clone()

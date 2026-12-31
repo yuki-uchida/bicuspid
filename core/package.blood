@@ -2,4 +2,5 @@
 Package {
     name: "bicuspid"
     version: "0.1.0"
+    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "toml", source: .Blood }, Dep { name: "zip", source: .Blood }]
 }

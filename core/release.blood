@@ -13,3 +13,10 @@ pub struct Inputs {
     /// Where the values were written. Whoever has it removes it.
     pub folder: Option<str>
 }
+
+/// `text` is `terraform show -json` of the plan that ran in `dir`.
+pub fn inputs(text: str, dir: str, name: str, r#namespace: str) -> Inputs needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { bicuspid.Trouble } {
+    // PORT
+    let _ = text.len() + dir.len() + r#namespace.len()
+    fail bicuspid.Trouble { why: name.clone() }
+}

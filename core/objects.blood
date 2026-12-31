@@ -52,6 +52,78 @@ pub fn Manifests.of_values(move values: Vec<std.json.Value>, salt: bicuspid.hide
     Manifests { all: move all }
 }
 
+fn documents(text: str) -> Vec<std.json.Value> fails { bicuspid.Trouble } {
+    bicuspid.documents.yaml_values(text) catch { e => fail e.during("マニフェストを YAML として読めません") }
+}
+
+/// The YAML stream that `helm get manifest` prints.
+pub fn Manifests.parse_yaml(text: str, salt: bicuspid.hide.Salt) -> Manifests fails { bicuspid.Trouble } {
+    Manifests.of_values(documents(text)?, salt)
+}
+
+/// What `helm template` prints.
+pub struct Rendered { pub release: Manifests, pub hooks: Manifests }
+
+pub fn Rendered.parse(text: str, salt: bicuspid.hide.Salt) -> Rendered fails { bicuspid.Trouble } {
+    let release: Vec<std.json.Value> = []
+    let hooks: Vec<std.json.Value> = []
+    let all = documents(text)?
+    for value in move all {
+        let is_hook = value.get_view("metadata") is .Some(metadata) && metadata.get_view("annotations") is .Some(all) && all.get_view("helm.sh/hook") is .Some(hook) && hook.is_str()
+        if is_hook { hooks.push(move value) } else { release.push(move value) }
+    }
+    Rendered { release: Manifests.of_values(move release, salt), hooks: Manifests.of_values(move hooks, salt) }
+}
+
+/// `kubectl get -o json`, a `List` or a single object.
+pub fn Manifests.parse_kubectl(text: str, salt: bicuspid.hide.Salt) -> Manifests fails { bicuspid.Trouble } {
+    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "kubectl の出力を JSON として読めません: $e" } }
+    if value.get_view("items") is .Some(items) {
+        let all: Vec<std.json.Value> = []
+        for i in 0..items.len() {
+            if items.at_view(i) is .Some(item) { all.push(item.to_owned()) }
+        }
+        return Manifests.of_values(move all, salt)
+    }
+    Manifests.of_values([move value], salt)
+}
+
+/// Without what Helm did not write for this release.
+pub fn Manifests.of_release(move m: Manifests, release: str) -> Manifests {
+    let kept: Vec<Object> = []
+    for one in move m.all {
+        let is_own = one.value.get_view("metadata") is .Some(metadata) && metadata.get_view("annotations") is .Some(all) && all.get_view("meta.helm.sh/release-name") is .Some(name) && name.as_str_view() is .Some(name) && name == release
+        if is_own { kept.push(move one) }
+    }
+    Manifests { all: move kept }
+}
+
+/// `text` without what stands between the marks of hidden values.
+fn without_marks(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let start = text.find_from("‹非表示:", at) catch { NotFound => break }
+        let end = text.find_from("›", start) catch { NotFound => break }
+        out.push(text[at..start])
+        at = end + "›".len()
+    }
+    out.push(text[at..])
+    out
+}
+
+/// The same for the same content, in every process. Hidden values count as
+/// equal, because their marks mean something in one process only, and so do
+/// Secrets, which a chart may make anew each time.
+pub fn Manifests.fingerprint(m: Manifests) -> str {
+    let hash = std.crypto.Sha256.new()
+    for one in m.all {
+        if one.id.kind == "Secret" { continue }
+        hash.update("${one.id}\n${without_marks(one.value.encode())}\n")
+    }
+    std.enc.hex_32(hash.finish())
+}
+
 pub fn Manifests.get(m: Manifests, kind: str, name: str) -> Option<view std.json.Value> {
     for one in m.all {
         if one.id.kind == kind && one.id.name == name { return .Some(one.value) }

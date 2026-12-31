@@ -54,3 +54,41 @@ pub struct Config {
 pub fn Environment.title(e: Environment) -> str {
     match e.label { .Some(label) => label.clone(), .None => e.name.clone() }
 }
+
+/// What the numbers of a source are called.
+pub fn LoadSource.name(l: LoadSource) -> str {
+    match l { .Prometheus { name, .. } => name.clone(), .MoqWasm => "セッション" }
+}
+
+pub fn LoadSource.is_rate(l: LoadSource) -> bool { l is .Prometheus { rate: true, .. } }
+
+/// `NAMESPACE/NAME:PORT`.
+pub struct ServiceParts { pub r#namespace: str, pub name: str, pub port: str }
+
+pub fn service_parts(service: str) -> Option<ServiceParts> {
+    // PORT
+    let _ = service.len()
+    .None
+}
+
+/// Paths in the file are relative to the file.
+pub fn Config.load(path: str) -> Config needs { std.sys.Fs, std.sys.Env } fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: path.clone() }
+}
+
+/// The nearest `bicuspid.toml`, from `start` up to the root.
+pub fn find(start: str) -> Option<str> needs { std.sys.Fs } {
+    // PORT
+    let _ = start.len()
+    .None
+}
+
+/// Never guesses which environment is meant.
+pub fn Config.environment(c: Config, name: Option<str>) -> Environment fails { bicuspid.Trouble } {
+    // PORT
+    fail bicuspid.Trouble { why: "${c.path}${name ?? ""}" }
+}
+
+/// What `bicuspid init` writes.
+pub const TEMPLATE: str = ""
