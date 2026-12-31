@@ -77,6 +77,17 @@ pub fn verdict(findings: Vec<bicuspid.assess.Finding>, changed: bool) -> bicuspi
 
 /// With the offset, because a report is read in other places than it is made.
 pub fn time(at: bicuspid.Time) -> str needs { std.sys.Clock } {
-    // PORT
-    "$at"
+    let moment = std.time.Timestamp { ns: at.ns }
+    let utc = std.time.utc(moment)
+    let here = std.time.local(moment) catch { std.sys.IoError { .. } => utc }
+    let minutes = minutes_of(here) - minutes_of(utc)
+    let sign = if minutes < 0 { "-" } else { "+" }
+    let offset = if minutes < 0 { 0 - minutes } else { minutes }
+    "${std.time.format_civil(here, "%Y-%m-%d %H:%M:%S")} $sign${two(offset / 60)}:${two(offset % 60)}"
 }
+
+fn minutes_of(at: std.time.DateTime) -> i64 {
+    std.time.days_from_civil(at.date) * 1440 + at.time.hour.to_i64() * 60 + at.time.minute.to_i64()
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }

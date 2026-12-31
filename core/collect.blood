@@ -124,8 +124,54 @@ pub fn Snapshot.outdated(s: Snapshot, now: bicuspid.live.Live) -> Option<str> {
     .Some("確認した後に revision が $then から ${now.release.revision} に進みました")
 }
 
-pub fn Snapshot.review(s: Snapshot, origin: Origin) -> bicuspid.review.Review {
-    // PORT
+/// The command that applies exactly what was reviewed, or why there is none.
+fn Snapshot.command(s: Snapshot, origin: Origin) -> Result<str, bicuspid.Trouble> {
+    if origin is .File { return .Err(bicuspid.Trouble { why: SAVED }) }
+    match s.change {
+        .Upgrade(with) => s.upgrade(with),
+        .Terraform(with) => {
+            if s.plan_has_more {
+                return .Err(bicuspid.Trouble { why: "この plan はリリースのほかも変えます。適用のコマンドは「Terraform（インフラ全体）」の確認で出します" })
+            }
+            bicuspid.tf.apply_command(with.settings, with.plan)
+        }
+    }
+}
+
+fn Snapshot.upgrade(s: Snapshot, with: Upgrade) -> Result<str, bicuspid.Trouble> {
+    if (with.set.any { assignment => assignment.contains(HIDDEN_VALUE) }) {
+        return .Err(bicuspid.Trouble { why: "--set の秘密は残していないため、この確認からは適用できません" })
+    }
+    let is_installed = match s.live.known() { .Some(live) => live.release.revision > 0, .None => true }
+    let words: Vec<str> = ["helm", if is_installed { "upgrade" } else { "install" }, quote(s.place.release), quote(with.chart)]
+    words.push("--kube-context ${quote(s.place.context)}")
+    // The kubeconfig of the terminal may be another one.
+    words.push("--kube-apiserver ${quote(s.place.server)}")
+    words.push("--namespace ${quote(s.place.r#namespace)}")
+    // Values of earlier revisions were not part of the review.
+    if is_installed { words.push("--reset-values") }
+    for file in with.values { words.push("--values ${quote(file)}") }
+    for assignment in with.set { words.push("--set ${quote(assignment)}") }
+    .Ok(std.text.join(words, " "))
+}
+
+pub fn marked_title(title: str, production: bool) -> str { if production { "$title（本番）" } else { title.clone() } }
+
+pub fn Snapshot.review(s: Snapshot, origin: Origin) -> bicuspid.review.Review needs { std.sys.Clock } {
+    let revision = match s.live.known() {
+        .Some(live) => if live.release.revision == 0 { "未インストール" } else { "${live.release.revision}（${live.release.status}）" },
+        .None => "不明",
+    }
+    let means = match s.change { .Upgrade(_) => "helm upgrade", .Terraform(with) => "terraform apply（${with.plan}）" }
+    let facts: Vec<bicuspid.review.Fact> = [
+        bicuspid.review.Fact { name: "環境", text: marked_title(s.place.title, s.place.production) },
+        bicuspid.review.Fact { name: "クラスタ", text: "${s.place.context}（${s.place.server}）" },
+        bicuspid.review.Fact { name: "リリース", text: "${s.place.release} / namespace ${s.place.r#namespace}" },
+        bicuspid.review.Fact { name: "変更の方法", text: move means },
+        bicuspid.review.Fact { name: "読んだファイル", text: std.text.join([one.path.clone() for one in s.digests], "、") },
+        bicuspid.review.Fact { name: "現在の revision", text: move revision },
+        bicuspid.review.Fact { name: "確認した時刻", text: bicuspid.review.time(s.taken_at) },
+    ]
     let a = s.assess()
     bicuspid.review.Review {
         tool: .Helm,
@@ -134,7 +180,7 @@ pub fn Snapshot.review(s: Snapshot, origin: Origin) -> bicuspid.review.Review {
         production: s.place.production,
         taken_at: s.taken_at,
         verdict: a.verdict,
-        facts: [],
+        facts: move facts,
         headline: a.phase.title(),
         summary: a.phase.summary(),
         next: bicuspid.review.next_step(a.verdict, a.phase.next_step()),
@@ -144,49 +190,173 @@ pub fn Snapshot.review(s: Snapshot, origin: Origin) -> bicuspid.review.Review {
         pods: a.pods.clone(),
         changes: [bicuspid.review.Row.of(one) for one in a.changes],
         inputs: s.digests.clone(),
-        command: .Err(bicuspid.Trouble { why: if origin is .File { "" } else { "" } }),
+        command: s.command(origin),
     }
 }
 
 /// The digest of a file, or of every file below a folder with its path.
 pub fn InputDigest.of(path: str) -> InputDigest needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: path.clone() }
+    let sha256 = digest(path) catch { e => fail e.during("$path を読めません") }
+    InputDigest { path: path.clone(), sha256: move sha256 }
 }
 
 /// Single quotes keep `$(POD_INDEX)` and spaces as they are.
 pub fn quote(word: str) -> str {
-    // PORT
-    word.clone()
+    let is_strange = std.text.find_byte_from(word, 0, { c => !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '/' || c == ':' || c == '=' || c == '@' || c == ',' || c == '+' || c == '%') }) is .Some(_)
+    if word.is_empty() || is_strange { "'${word.replace("'", "'\\''")}'" } else { word.clone() }
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    found.kind is .Dir
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    std.sys.Fs.read(path) catch { e => fail bicuspid.Trouble.of_io(e) }
+}
+
+/// Without a slash at the end, or two in a row.
+fn plain_path(path: str) -> str {
+    let parts: Vec<str> = []
+    for one in path.split("/") {
+        if !one.is_empty() && !(one == "." && (path.starts_with("/") || !parts.is_empty())) { parts.push(one.clone()) }
+    }
+    let joined = std.text.join(parts, "/")
+    if path.starts_with("/") { "/$joined" } else { joined }
+}
+
+/// A file, or a folder with everything in it, in the order and the spelling of
+/// `find -L … ! -name .DS_Store | LC_ALL=C sort`.
+fn tree(path: str) -> Vec<str> needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let found: Vec<str> = [path.clone()]
+    if is_folder(path) {
+        let all = std.sys.Fs.list_lossless(path) catch { e => fail bicuspid.Trouble.of_io(e) }
+        if !all.invalid.is_empty() { fail bicuspid.Trouble { why: BAD_NAME } }
+        for entry in all.entries {
+            // Finder writes it whenever somebody looks into a folder.
+            if entry.name != ".DS_Store" { found.append_move(tree("$path/${entry.name}")?) }
+        }
+    }
+    found.sort()
+    found
+}
+
+fn digest(path: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let root = plain_path(path)
+    let hash = std.crypto.Sha256.new()
+    for file in tree(root)? {
+        if is_folder(file) { continue }
+        let content = read(file)?
+        let name = if file == root { "" } else { file[root.len() + 1..].clone() }
+        let head: Vec<u8> = []
+        head.push_u64_be(name.len())
+        head.push_str(name)
+        head.push_u64_be(content.len())
+        hash.update(head)
+        hash.update(content)
+    }
+    std.enc.hex_32(hash.finish())
 }
 
 /// Which of the inputs is no longer what was reviewed.
 pub fn changed_input(inputs: Vec<InputDigest>) -> Option<str> needs { std.sys.Fs } {
-    // PORT
-    let _ = inputs.len()
+    for input in inputs {
+        let is_current = (try digest(input.path)).ok() is .Some(now) && now == input.sha256
+        if !is_current { return .Some("確認した後に ${input.path} が変わりました") }
+    }
     .None
+}
+
+/// The folders among the inputs.
+fn folders(inputs: Vec<InputDigest>) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for input in inputs {
+        if is_folder(input.path) { found.push(plain_path(input.path)) }
+    }
+    found
 }
 
 /// Every file of the inputs as `shasum -c` wants it, so that the command itself
 /// refuses to apply what nobody reviewed. The line of `-` is about the names in
 /// the folders, which `guarded` hands in.
 pub fn checksums(inputs: Vec<InputDigest>) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: "${inputs.len()}" }
+    let out = ""
+    for input in inputs {
+        if !is_folder(input.path) {
+            let content = read(input.path) catch { e => fail e.during("${input.path} を読めません") }
+            put_sum(input.path, content, mut out)?
+        }
+    }
+    let names: Vec<str> = []
+    for folder in folders(inputs) {
+        for path in tree(folder) catch { e => fail e.during("$folder を読めません") } {
+            check_name(path)?
+            if !is_folder(path) { put_sum(path, read(path)?, mut out)? }
+            names.push("$path\n")
+        }
+    }
+    if !names.is_empty() {
+        names.sort()
+        put_sum("-", std.bytes.of_str(std.text.join(names, "")), mut out)?
+    }
+    out
+}
+
+const BAD_NAME: str = "ファイル名に使えない文字があります"
+
+fn check_name(path: str) fails { bicuspid.Trouble } {
+    if path.contains("\n") || path.contains("\\") { fail bicuspid.Trouble { why: BAD_NAME } }
+}
+
+fn put_sum(path: str, content: Vec<u8>, mut out: str) fails { bicuspid.Trouble } {
+    check_name(path)?
+    let hash = std.crypto.Sha256.new()
+    hash.update(content)
+    out.push("${std.enc.hex_32(hash.finish())}  $path\n")
 }
 
 /// `command`, behind a check of the inputs against the file `sums`.
 pub fn guarded(command: str, sums: str, inputs: Vec<InputDigest>) -> str needs { std.sys.Fs } {
-    // PORT
-    let _ = sums.len() + inputs.len()
-    command.clone()
+    let check = if std.os.target() is .MacOs { "shasum -a 256" } else { "sha256sum" }
+    let folders = [quote(folder) for folder in folders(inputs)]
+    let names = if folders.is_empty() { "" } else { "find -L ${std.text.join(folders, " ")} ! -name .DS_Store | LC_ALL=C sort | " }
+    "$names$check --quiet -c ${quote(sums)} && $command"
 }
+
+const HIDDEN_VALUE: str = "‹非表示"
 
 /// `--set` can carry a secret, and takes several assignments, `a=1,b=2`, and
 /// lists, `a={1,2}`.
 pub fn hide_assignment(assignments: str, salt: bicuspid.hide.Salt) -> str {
-    // PORT
-    bicuspid.hide.text(assignments, salt)
+    let is_hiding = false
+    let shown: Vec<str> = []
+    for part in assignments_of(assignments) {
+        let at = part.find("=") catch { NotFound => {
+            // It belongs to the one before.
+            if !is_hiding { shown.push(bicuspid.hide.data(part, salt)) }
+            continue
+        } }
+        let name = part[..at].clone()
+        is_hiding = bicuspid.hide.is_hidden(name)
+        shown.push(if is_hiding { "$name=$HIDDEN_VALUE›" } else { "$name=${bicuspid.hide.data(part[at + 1..].clone(), salt)}" })
+    }
+    std.text.join(shown, ",")
+}
+
+/// The parts between the commas that no `\` stands before.
+fn assignments_of(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    let is_escaped = false
+    for i in 0..text.len() {
+        if text.byte(i) == ',' && !is_escaped {
+            parts.push(text[start..i].clone())
+            start = i + 1
+        }
+        is_escaped = text.byte(i) == '\\' && !is_escaped
+    }
+    parts.push(text[start..].clone())
+    parts
 }
 
 pub const SAVED: str = "保存した確認からは適用できません。環境を選んで確認し直してください"

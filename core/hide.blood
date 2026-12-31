@@ -5,44 +5,391 @@ namespace bicuspid.hide
 /// from its mark. Without one, every value has the same mark.
 pub struct Salt { bytes: Vec<u8> = [] }
 
+/// Without randomness every mark would be guessable: use one mark for all.
 pub fn Salt.random() -> Salt needs { std.sys.Random } {
-    // PORT
-    Salt {}
+    let none: Vec<u8> = []
+    Salt { bytes: std.sys.Random.bytes(32) catch { std.os.Errno { .. } => none } }
 }
 
-/// Hides what a Kubernetes object holds that looks like a secret.
-pub fn secrets(mut value: std.json.Value, salt: Salt) {
-    // PORT
-    let _ = value.is_null() && salt.bytes.is_empty()
+/// The build stops at a pattern that is none. Only ASCII has cases, digits and
+/// words, as in the names and formats that these patterns are about.
+fn pattern(text: str) -> regex.Matcher {
+    regex.Matcher.compile_with_unicode(text, regex.ascii(), regex.CompileOptions { budget: .Runtime }) catch { regex.Refused { .. } => assert false }
 }
 
-/// Walks any JSON value and hides what looks like a secret.
-pub fn inside(mut value: std.json.Value, salt: Salt) {
-    // PORT
-    let _ = value.is_null() && salt.bytes.is_empty()
+const SENSITIVE_NAME: regex.Matcher = pattern(r"(?i)(secret|token|passw(or)?d|passphrase|pass$|(^|[-_.])pass[-_.]|pwd|credential|[-_]creds?$|(private|api|access|stream|signing|encryption|session|master|license|hmac|jwt|service[-_]?account)[-_]?key|[-_](key|auth|dsn|pat|sas|salt|pin|pw|script|user[-_]data)$|connection[-_]?string|authorization|webhook|cookie)")
+/// Names that match `SENSITIVE_NAME` but hold a reference, a path or a number.
+/// The keys are those of Kubernetes and the chart, as they are written there:
+/// an `AUTH_SECRET` in the environment is a secret.
+const HARMLESS_NAME: regex.Matcher = pattern(r"(^|\.)(secretName|secretRef|secretKeyRef|existingSecret|authSecret|envFromSecret|automountServiceAccountToken|asr-identity-token)$|(?i:([-_.]|token)(ttl|expir[a-z]*)([-_]?(in|at|ms|secs?|seconds|minutes|hours|days))?$|token[-_]?(file|path)$|_file$|_path$|tls[-_]key$)")
+/// Environment variables hold whatever a team puts there, under any name. Only
+/// what these names end in is known to be a setting; the rest stays hidden.
+const SETTING_NAME: regex.Matcher = pattern(r"(?i)(^|[-_.])(host|hostname|port|url|uri|endpoint|addr|address|dir|path|file|bucket|database|db|table|topic|queue|cluster|project|region|zones?|env|environment|name|namespace|user|username|id|index|version|tag|level|log|mode|format|type|types|kind|sources|connections|features?|origins?|enabled?|disabled?|management|timeout|interval|period|delay|ttl|ms|secs?|seconds|minutes|hours|days|bytes|kb|mb|gb|size|count|limit|min|max|hops|retries|concurrency|workers|threads|replicas|rate|ratio|bitrate|fps|width|height|codec|lang|language|locale|model|tz|debug|verbose|backtrace|launcher|listen|bind|part)$")
+/// What well-known services hand out, wherever it turns up.
+const KNOWN_TOKEN: regex.Matcher = pattern(r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{12,}|AIza[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/_-]+|api/webhooks/[0-9]+/[A-Za-z0-9_-]+)")
+const BEARER: regex.Matcher = pattern(r"(?i)\b(bearer|basic) +([A-Za-z0-9._~+/=-]{8,})")
+const JWT: regex.Matcher = pattern(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+const URL_PASSWORD: regex.Matcher = pattern(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/ \t\n\r\x0B\x0C:@]*):([^/ \t\n\r\x0B\x0C@]+)@")
+const QUERY: regex.Matcher = pattern(r##"([?&;#])([^=&;# \t\n\r\x0B\x0C]+)=([^&; \t\n\r\x0B\x0C"'#]+)"##)
+/// What an argument may hold without its name saying so: a number, a path, an
+/// address or a variable.
+const PLAIN: regex.Matcher = pattern(r"^([0-9]{1,9}(\.[0-9]+)?[a-zA-Z%]{0,2}|true|false|/[A-Za-z0-9_./-]*|(localhost|[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+)?:[0-9]{1,5}|\$\([A-Za-z0-9_]+\))$")
+/// `cache.shop.svc:6379`. A word before a number alone could be a password.
+const ADDRESS: regex.Matcher = pattern(r"^([a-z0-9-]+(\.[a-z0-9-]+)+:[0-9]{1,5}|[a-z0-9-]+(\.[a-z0-9-]+)*\.svc(\.[a-z0-9-]+)*)$")
+/// `NAME=value` and `name: value`, in a URL, a script or a message.
+const ASSIGNMENT: regex.Matcher = pattern(r##"([A-Za-z0-9_.-]+)(["']? *[=:] *["']?)([^ \t\n\r\x0B\x0C"'&;,]+)"##)
+/// The name of an argument on its own. `-----BEGIN` and `--token x` are not one.
+const FLAG: regex.Matcher = pattern(r"^--?([A-Za-z0-9][A-Za-z0-9_.-]*)?$")
+/// The name of a file whose format is not read here.
+const OTHER_FILE: regex.Matcher = pattern(r"(?i)\.(xml|conf|cnf|cfg|config|ini|toml|properties|env|sh|py|js|lua|sql|txt|key|pem)$")
+const PEM: regex.Matcher = pattern(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
+
+const HIDDEN: str = "非表示"
+
+/// Hides a value but keeps "same or different" within this process.
+fn mark(value: str, salt: Salt) -> str {
+    if value.starts_with("‹非表示:") && value.ends_with("›") { return value.clone() }
+    if salt.bytes.is_empty() { return "‹$HIDDEN:----›" }
+    let hash = std.crypto.Sha256.new()
+    hash.update(salt.bytes)
+    hash.update(value)
+    "‹$HIDDEN:${std.enc.hex_32(hash.finish())[..6]}›"
 }
 
-/// Hides a whole value, whatever it looks like.
-pub fn whole(mut value: std.json.Value, salt: Salt) {
-    // PORT
-    let _ = value.is_null() && salt.bytes.is_empty()
-}
-
-/// Hides what looks like a secret in a message, which may hold JSON or YAML.
-pub fn text(text: str, salt: Salt) -> str {
-    // PORT
-    let _ = salt.bytes.len()
-    text.clone()
-}
+pub fn is_sensitive_name(name: str) -> bool { regex.is_match(SENSITIVE_NAME, name) && !regex.is_match(HARMLESS_NAME, name) }
 
 /// Whether a value under this name is hidden. The name may be a path, as
 /// `--set` takes it.
 pub fn is_hidden(name: str) -> bool {
-    // PORT
-    name.is_empty()
+    if is_sensitive_name(name) { return true }
+    let parts = name.split_views(".")
+    let is_variable = false
+    for i in 0..parts.len() - 1 { is_variable = is_variable || is_environment(parts[i]) }
+    is_variable && !regex.is_match(SETTING_NAME, name)
 }
 
-pub fn is_sensitive_name(name: str) -> bool {
-    // PORT
-    name.is_empty()
+fn is_environment(key: str) -> bool {
+    match key { "env" | "extraEnv" | "env_variables" | "environment_variables" | "build_environment_variables" => true, _ => false }
+}
+
+/// Hides what a Kubernetes object holds that looks like a secret.
+pub fn secrets(mut value: std.json.Value, salt: Salt) {
+    // It repeats the whole object, a Secret's data included.
+    without(mut value, ["metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration"])
+    without(mut value, ["metadata", "managedFields"])
+    inside(mut value, salt)
+}
+
+/// Takes the member at the end of the path out.
+fn without(mut value: std.json.Value, path: [str]) {
+    if !(value.get_view(path[0]) is .Some(_)) { return }
+    value = match move std.mem.replace(mut value, .Null) {
+        .Object { keys, values } => {
+            let kept: Vec<(str, std.json.Value)> = []
+            let all = std.Vec<std.json.Value> { items: move values }
+            let i: u64 = 0
+            for one in move all {
+                let is_on_path = keys.get(i) == path[0]
+                if !is_on_path || path.len() > 1 {
+                    if is_on_path { without(mut one, path[1..]) }
+                    kept.push((keys.get(i).clone(), move one))
+                }
+                i += 1
+            }
+            bicuspid.json.object(move kept)
+        }
+        other => move other,
+    }
+}
+
+fn plain(value: std.json.Value) -> str { value.as_str() ?? value.encode() }
+
+/// Hides a whole value, whatever it looks like.
+pub fn whole(mut value: std.json.Value, salt: Salt) {
+    // Nothing to hide, and "not set" has to stay visible.
+    if value.is_null() || value.as_str_view() is .Some(text) && text.is_empty() { return }
+    value = .Str(mark(plain(value), salt))
+}
+
+/// Walks any JSON value and hides what looks like a secret.
+pub fn inside(mut value: std.json.Value, salt: Salt) {
+    value = match move std.mem.replace(mut value, .Null) {
+        .Object { keys, values } => {
+            let read = Members.of(keys, values)
+            let shown: buf<std.json.Value> = std.buf.new()
+            let all = std.Vec<std.json.Value> { items: move values }
+            let i: u64 = 0
+            for one in move all {
+                member(keys.get(i), mut one, read, salt)
+                shown.push(move one)
+                i += 1
+            }
+            .Object { keys: move keys, values: move shown }
+        }
+        .List { items } => .List { items: arguments(std.Vec<std.json.Value> { items: move items }, salt).items },
+        .Str { value } => .Str(data(value, salt)),
+        other => move other,
+    }
+}
+
+/// What the members of an object say about each other.
+@derive(Copy)
+struct Members {
+    /// `{name: X_TOKEN, value: …}`, the shape of a container's env.
+    named_secret: bool
+    is_secret: bool
+}
+
+fn Members.of(keys: buf<str>, values: buf<std.json.Value>) -> Members {
+    let read = Members { named_secret: false, is_secret: false }
+    for i in 0..keys.len() {
+        let .Some(text) = values.get(i).as_str_view() else { continue }
+        if keys.get(i) == "name" { read.named_secret = is_hidden(text) }
+        if keys.get(i) == "kind" { read.is_secret = text == "Secret" }
+    }
+    read
+}
+
+fn member(key: str, mut value: std.json.Value, read: Members, salt: Salt) {
+    if read.is_secret && (key == "data" || key == "stringData") && value.is_object() {
+        each(mut value) { _, mut one => whole(mut one, salt) }
+        return
+    }
+    if is_environment(key) {
+        environment(mut value, salt)
+        return
+    }
+    let hides = read.named_secret && key == "value" || is_sensitive_name(key)
+    if value.as_str() is .Some(said) {
+        // What an operator has to read, however many lines it has.
+        let is_prose = key == "description" || key == "query" || key == "definition_body"
+        let shown = if said.is_empty() { "" } else if is_prose { text(said, salt) } else if hides { mark(said, salt) } else if regex.is_match(OTHER_FILE, key) { document(said, salt) ?? mark(said, salt) } else { data(said, salt) }
+        value = .Str(move shown)
+    } else if hides && value.is_number() {
+        whole(mut value, salt)
+    } else if hides && value.is_array() {
+        each(mut value) { _, mut one => if one.is_str() || one.is_number() { whole(mut one, salt) } else { inside(mut one, salt) } }
+    } else {
+        inside(mut value, salt)
+    }
+}
+
+/// Changes every member of an object, or every item of a list, in its place.
+fn each(mut value: std.json.Value, change: (str, mut std.json.Value) -> ()) {
+    value = match move std.mem.replace(mut value, .Null) {
+        .Object { keys, values } => {
+            let changed: buf<std.json.Value> = std.buf.new()
+            let all = std.Vec<std.json.Value> { items: move values }
+            let i: u64 = 0
+            for one in move all {
+                change(keys.get(i), mut one)
+                changed.push(move one)
+                i += 1
+            }
+            .Object { keys: move keys, values: move changed }
+        }
+        .List { items } => {
+            let changed: buf<std.json.Value> = std.buf.new()
+            let all = std.Vec<std.json.Value> { items: move items }
+            for one in move all {
+                change("", mut one)
+                changed.push(move one)
+            }
+            .List { items: move changed }
+        }
+        other => move other,
+    }
+}
+
+fn environment(mut value: std.json.Value, salt: Salt) {
+    if value.is_object() {
+        each(mut value) { name, mut one => variable(name, mut one, salt) }
+    } else if value.is_array() {
+        each(mut value) { _, mut one =>
+            if bicuspid.json.owned(one, "name") is .Some(name) && one.get_view("value").is_some() {
+                each(mut one) { key, mut entry => if key == "value" { variable(name, mut entry, salt) } }
+            } else {
+                inside(mut one, salt)
+            }
+        }
+    } else {
+        inside(mut value, salt)
+    }
+}
+
+fn variable(name: str, mut value: std.json.Value, salt: Salt) {
+    if value.is_null() || value.is_bool() { return }
+    if value.is_array() || value.is_object() { return inside(mut value, salt) }
+    let said = plain(value)
+    let says_nothing = (match said { "" | "true" | "false" | "on" | "off" => true, _ => false }) || regex.is_match(ADDRESS, said)
+    if is_sensitive_name(name) && !said.is_empty() {
+        value = .Str(mark(said, salt))
+    } else if says_nothing || regex.is_match(SETTING_NAME, name) {
+        inside(mut value, salt)
+    } else {
+        value = .Str(only_where(said, salt))
+    }
+}
+
+/// Where a URL leads is what the rules and the operator need. The rest of it,
+/// and any other text, may be a secret.
+fn only_where(said: str, salt: Salt) -> str {
+    let scheme = said.find("://") catch { NotFound => return mark(said, salt) }
+    let start = scheme + 3
+    let end = std.text.find_byte_from(said, start, { c => c == '/' || c == '?' || c == '#' }) ?? said.len()
+    let authority: str = said[start..end].clone()
+    let out: str = said[..start].clone()
+    if (try authority.rfind("@")).ok() is .Some(user) {
+        out.push(mark(said[start..start + user].clone(), salt))
+        out.push(authority[user..])
+    } else {
+        out.push(authority)
+    }
+    let path = if said[end..].starts_with("/") { end + 1 } else { end }
+    if path == said.len() { out.push(said[end..]) } else {
+        out.push("/")
+        out.push(mark(said[path..].clone(), salt))
+    }
+    out
+}
+
+/// A list that may be the arguments of a program.
+fn arguments(move items: Vec<std.json.Value>, salt: Salt) -> Vec<std.json.Value> {
+    let shown: Vec<std.json.Value> = []
+    // The flag before, `--auth-token VALUE`. Empty when it has its value: what
+    // follows has no name that says it is a setting.
+    let flag: Option<str> = .None
+    for item in move items {
+        let .Some(said) = item.as_str() else {
+            inside(mut item, salt)
+            shown.push(move item)
+            continue
+        }
+        if !said.starts_with("-") {
+            // Before the first flag are the program and its subcommand.
+            shown.push(.Str(match flag { .Some(name) => argument(name, said, salt), .None => data(said, salt) }))
+            if flag.is_some() { flag = .Some("") }
+            continue
+        }
+        let sign = (try said.find("=")).ok()
+        let name: str = said[..sign ?? said.len()].clone()
+        // `-pVALUE`, as database clients take it.
+        let is_password = name.starts_with("-p") && name.len() > 2 && !names_setting(name)
+        flag = .Some("")
+        if !regex.is_match(FLAG, name) || is_password {
+            shown.push(.Str(mark(said, salt)))
+        } else if sign is .Some(at) {
+            shown.push(.Str("$name=${argument(name, said[at + 1..].clone(), salt)}"))
+        } else {
+            flag = .Some(move name)
+            shown.push(move item)
+        }
+    }
+    shown
+}
+
+fn without_dashes(flag: str) -> str {
+    let at: u64 = 0
+    while at < flag.len() && flag.byte(at) == '-' { at += 1 }
+    flag[at..]
+}
+
+/// With its dashes, so that a bare `--key` counts.
+fn is_sensitive_flag(flag: str) -> bool { regex.is_match(SENSITIVE_NAME, flag) && !regex.is_match(HARMLESS_NAME, without_dashes(flag)) }
+
+fn names_setting(flag: str) -> bool {
+    let name = without_dashes(flag)
+    !is_sensitive_flag(flag) && (regex.is_match(SETTING_NAME, name) || regex.is_match(HARMLESS_NAME, name))
+}
+
+/// It takes no value, so the word after it is something else.
+fn is_switch(flag: str) -> bool { flag.ends_with("verbose") || flag.ends_with("debug") || flag.ends_with("enabled") || flag.ends_with("disabled") }
+
+/// Like an environment variable, a flag can have any name.
+fn argument(flag: str, value: str, salt: Salt) -> str {
+    if value.is_empty() { return "" }
+    if is_sensitive_flag(flag) { return mark(value, salt) }
+    if regex.is_match(PLAIN, value) { return value.clone() }
+    if names_setting(flag) && !is_switch(flag) { data(value, salt) } else { only_where(value, salt) }
+}
+
+/// Hides what looks like a secret in a value. A script or a file in a format
+/// that is not read here is hidden as a whole: it can hold a secret anywhere.
+pub fn data(said: str, salt: Salt) -> str {
+    if document(said, salt) is .Some(shown) { return move shown }
+    let start = said.trim_start()
+    if said.trim_end().contains("\n") || start.starts_with("<") || start.starts_with("#!") { return mark(said, salt) }
+    words(said, salt)
+}
+
+/// The same for a text that is JSON or YAML.
+fn document(said: str, salt: Salt) -> Option<str> {
+    let start = said.trim_start()
+    if start.starts_with("{") || start.starts_with("[") {
+        if (try std.json.Value.parse(said)).ok() is .Some(nested) {
+            inside(mut nested, salt)
+            return .Some(nested.encode())
+        }
+    }
+    if said.contains(":") && said.trim_end().contains("\n") {
+        if (try bicuspid.documents.yaml_value(said)).ok() is .Some(nested) && nested.is_object() {
+            let hidden = nested.clone()
+            inside(mut hidden, salt)
+            // Without the comments, which may repeat the secret.
+            return .Some(if hidden == nested { words(said, salt) } else { bicuspid.documents.to_yaml(hidden) })
+        }
+    }
+    .None
+}
+
+/// Hides what looks like a secret in a message, which may hold JSON or YAML.
+pub fn text(said: str, salt: Salt) -> str { document(said, salt) ?? words(said, salt) }
+
+fn replaced(said: str, pattern: regex.Matcher, change: (str, regex.Captures) -> str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for found in pattern.captures_all(said) {
+        let .Some(whole) = found.get(0) else { continue }
+        out.push(said[at..whole.lo])
+        out.push(change(said, found))
+        at = whole.hi
+    }
+    out.push(said[at..])
+    out
+}
+
+fn part(said: str, found: regex.Captures, i: u64) -> str { found.text(said, i) ?? "" }
+
+fn words(said: str, salt: Salt) -> str {
+    let out = said.clone()
+    // Most texts hold none of these, and the patterns are slow.
+    if out.contains("-----BEGIN") { out = replaced(out, PEM) { all, found => mark(part(all, found, 0), salt) } }
+    if out.contains("eyJ") { out = replaced(out, JWT) { all, found => mark(part(all, found, 0), salt) } }
+    if out.contains("_") || out.contains("-") || out.contains("AKIA") || out.contains("AIza") || out.contains("hook") {
+        out = replaced(out, KNOWN_TOKEN) { all, found => mark(part(all, found, 0), salt) }
+    }
+    if out.contains(" ") { out = replaced(out, BEARER) { all, found => "${part(all, found, 1)} ${mark(part(all, found, 2), salt)}" } }
+    if out.contains("://") {
+        out = replaced(out, URL_PASSWORD) { all, found => "${part(all, found, 1)}${part(all, found, 2)}:${mark(part(all, found, 3), salt)}@" }
+    }
+    if out.contains("?") || out.contains(";") || out.contains("#") {
+        out = replaced(out, QUERY) { all, found =>
+            let name = part(all, found, 2)
+            let value = part(all, found, 3)
+            if names_setting(name) || value.contains(HIDDEN) { part(all, found, 0) } else { "${part(all, found, 1)}$name=${mark(value, salt)}" }
+        }
+    }
+    if out.contains("=") || out.contains(":") { assignments(out, salt) } else { out }
+}
+
+fn assignments(said: str, salt: Salt) -> str {
+    replaced(said, ASSIGNMENT) { all, found =>
+        let name = part(all, found, 1)
+        let value = part(all, found, 3)
+        let lower = name.lower()
+        let hides = is_sensitive_name(name) || lower.ends_with("sig") || lower.ends_with("signature")
+        // Another pattern has been here, or it is a URL. `url = token=…`
+        let shown = if hides && !value.contains(HIDDEN) && !value.starts_with("//") { mark(value, salt) } else { assignments(value, salt) }
+        "$name${part(all, found, 2)}$shown"
+    }
 }
