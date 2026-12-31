@@ -149,25 +149,6 @@ fn holds(v: std.json.Value, kind: str) -> bool {
     condition(v, kind) is .Some(one) && bicuspid.json.is(one, "status", "True")
 }
 
-/// What the usual problems of a Pod mean. The cluster's own words are long, so
-/// they stay with the Pod.
-pub fn in_short(problem: str) -> str {
-    match problem.split(":")[0] {
-        "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName" => return "イメージを取得できません",
-        "CrashLoopBackOff" => return "起動してもすぐに終了し、再起動を繰り返しています",
-        "CreateContainerConfigError" => return "Secret か ConfigMap が足りず、起動できません",
-        "CreateContainerError" | "RunContainerError" => return "コンテナを起動できません",
-        _ => {},
-    }
-    if problem.contains("nodes are available") { return "置けるノードがありません" }
-    let at: u64 = 0
-    for _ in 0..80 {
-        if at == problem.len() { return problem.clone() }
-        at += std.text.decode_char(problem, at).len
-    }
-    if at == problem.len() { problem.clone() } else { "${problem[..at]}…" }
-}
-
 /// The pairs of text in an object, by key.
 pub fn labels(v: Option<view std.json.Value>) -> bicuspid.Named<str> {
     let found = bicuspid.Named<str> {}
@@ -177,6 +158,31 @@ pub fn labels(v: Option<view std.json.Value>) -> bicuspid.Named<str> {
         }
     }
     found
+}
+
+/// What the usual problems of a Pod mean. The cluster's own words are long, so
+/// they stay with the Pod.
+pub fn in_short(problem: str) -> str {
+    let end = problem.find(":") ?? problem.len()
+    match problem[..end] {
+        "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName" => return "イメージを取得できません",
+        "CrashLoopBackOff" => return "起動してもすぐに終了し、再起動を繰り返しています",
+        "CreateContainerConfigError" => return "Secret か ConfigMap が足りず、起動できません",
+        "CreateContainerError" | "RunContainerError" => return "コンテナを起動できません",
+        _ => {}
+    }
+    if problem.contains("nodes are available") { return "置けるノードがありません" }
+    let text = ""
+    let count: u64 = 0
+    for c in problem.chars() {
+        if count == 80 {
+            text.push("…")
+            break
+        }
+        text.push_char(c)
+        count += 1
+    }
+    text
 }
 
 /// `cpu` and `memory` as Kubernetes writes them, such as `500m` and `2Gi`.
@@ -199,6 +205,10 @@ pub fn quantity(text: str) -> Option<f64> {
     .Some(number * factor)
 }
 
+impl std.Show for Resources {
+    fn show(x: Self, mut s: str) { s.push("CPU ${x.cpu_millis}m・メモリ ${x.memory / 1048576 + if x.memory % 1048576 > 0 { 1 } else { 0 }} MiB") }
+}
+
 fn Resources.parse(v: std.json.Value) -> Resources {
     Resources { cpu_millis: (amount(v, "cpu") * 1000.0).to_u64(), memory: amount(v, "memory").to_u64() }
 }
@@ -206,10 +216,6 @@ fn Resources.parse(v: std.json.Value) -> Resources {
 fn amount(v: std.json.Value, name: str) -> f64 {
     let .Some(found) = v.get_view(name) else { return 0.0 }
     if found.as_str_view() is .Some(text) { quantity(text) ?? 0.0 } else { found.as_f64() ?? 0.0 }
-}
-
-impl std.Show for Resources {
-    fn show(x: Self, mut s: str) { s.push("CPU ${x.cpu_millis}m・メモリ ${(x.memory + 1048575) / 1048576} MiB") }
 }
 
 pub fn Resources.holds(r: Resources, other: Resources) -> bool {
@@ -352,15 +358,15 @@ fn is_current(id: bicuspid.Id, workload: std.json.Value, pod: std.json.Value) ->
     .Some(bicuspid.json.is(owner, "name", said[1]))
 }
 
-/// Waits for something it never got, so none of its containers has run.
-pub fn Pod.is_stuck(pod: Pod) -> bool { !pod.ready && pod.restarts == 0 && pod.problem is .Some(_) && !pod.finished }
-
 pub fn Pod.serves(pod: Pod) -> bool { pod.ready && !pod.terminating }
 
 /// Whether this Pod exists now and belongs to the workload.
 pub fn Pod.is_of(pod: Pod, id: bicuspid.Id) -> bool {
     !pod.finished && pod.workload is .Some(own) && own == id
 }
+
+/// Waits for something it never got, so none of its containers has run.
+pub fn Pod.is_stuck(pod: Pod) -> bool { !pod.ready && pod.restarts == 0 && pod.problem is .Some(_) && !pod.finished }
 
 /// Whether it runs what its workload asks for now.
 pub fn Pod.is_up_to_date(pod: Pod, workload: bicuspid.topology.Workload) -> bool {
@@ -473,7 +479,11 @@ pub fn Live.total_load(live: Live, id: bicuspid.Id) -> Option<u64> {
 
 /// The new Pods of a Deployment did not come up in time.
 pub fn Live.is_overdue(live: Live, id: bicuspid.Id) -> bool {
-    live.objects.get(id.kind, id.name) is .Some(object) && condition(object, "Progressing") is .Some(progressing) && bicuspid.json.is(progressing, "reason", "ProgressDeadlineExceeded")
+    let .Some(object) = live.objects.get(id.kind, id.name) else { return false }
+    for condition in bicuspid.json.list(object, "status/conditions") {
+        if bicuspid.json.is(condition, "type", "Progressing") { return bicuspid.json.is(condition, "reason", "ProgressDeadlineExceeded") }
+    }
+    false
 }
 
 /// The external addresses of a Service or an Ingress.

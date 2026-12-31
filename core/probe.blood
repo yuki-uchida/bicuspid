@@ -7,8 +7,11 @@ namespace bicuspid.probe
 /// relay may not speak HTTP.
 const CURL: str = "/usr/bin/curl"
 
-/// The last one is of OpenSSL: 0, or what is wrong with the certificate.
-const REPORT: str = "%{time_namelookup} %{time_connect} %{time_appconnect} %{ssl_verify_result}"
+/// `ssl_verify_result` is of OpenSSL: 0, or what is wrong with the certificate.
+const REPORT: str = "%{time_namelookup} %{time_connect} %{time_appconnect} %{ssl_verify_result} %{time_total}"
+
+/// Seconds after which a resolver that knows no such name was only not answered.
+const PATIENCE: f64 = 4.0
 
 pub fn probe_all(hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process, std.sys.Dns } {
     probe_with(CURL, hosts)
@@ -71,6 +74,7 @@ fn endpoint(name: str, answer: Option<view std.sys.BytesOutput>) -> bicuspid.liv
 }
 
 const NO_NAME: str = "DNS に登録がありません"
+const NO_ANSWER: str = "DNS の応答がありません"
 const NO_CURL: str = "TLS を確認できません: curl を起動できません"
 
 /// Fails when there is no address to talk to.
@@ -78,13 +82,14 @@ fn tls_of(name: str, output: std.sys.BytesOutput) -> bicuspid.Fetched<bicuspid.l
     if output.spawn is .Some(_) { return .Unavailable(NO_CURL) }
     let .Code(exit) = output.status else { return .Unavailable("TLS を確認できません: curl が途中で止まりました") }
     let report = std.text.from_utf8_lossy(output.stdout).split(" ")
-    if report.len() != 4 { return .Unavailable("TLS を確認できません: curl の答えを読めません") }
+    if report.len() != 5 { return .Unavailable("TLS を確認できません: curl の答えを読めません") }
     let has_address = is_past(report[0]) || bicuspid.live.address(name) is .Some(_)
     let lines = std.text.from_utf8_lossy(output.stderr).lines()
     let said = if lines.is_empty() { "curl の終了コード $exit" } else { lines[0].replace("curl: ($exit) ", "") }
     match exit {
-        6 => fail bicuspid.Trouble { why: NO_NAME },
-        28 if !has_address => fail bicuspid.Trouble { why: "DNS の応答がありません" },
+        6 if seconds(report[4]) < PATIENCE => fail bicuspid.Trouble { why: NO_NAME },
+        6 => fail bicuspid.Trouble { why: NO_ANSWER },
+        28 if !has_address => fail bicuspid.Trouble { why: NO_ANSWER },
         // Before the times: some versions look at the name after the handshake.
         51 | 60 => .Unavailable(certificate_error(report[3], said)),
         _ if is_past(report[2]) => .Known(bicuspid.live.Trusted {}),
@@ -94,8 +99,10 @@ fn tls_of(name: str, output: std.sys.BytesOutput) -> bicuspid.Fetched<bicuspid.l
     }
 }
 
+fn seconds(text: str) -> f64 { std.num.parse_f64(text) catch { std.Malformed { .. } => 0.0 } }
+
 /// Whether it took any time, so whether it has happened.
-fn is_past(seconds: str) -> bool { (std.num.parse_f64(seconds) catch { std.Malformed { .. } => 0.0 }) > 0.0 }
+fn is_past(text: str) -> bool { seconds(text) > 0.0 }
 
 fn certificate_error(code: str, said: str) -> str {
     let is_other_name = said.contains("does not match target") || said.contains("no alternative certificate subject name matches")
