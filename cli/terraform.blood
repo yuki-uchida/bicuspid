@@ -1,0 +1,121 @@
+namespace bicuspid.cli
+
+@derive(cli.Command)
+enum Tf {
+    /// Terraform が最後に確認したインフラを表示する
+    Status(Place),
+    /// plan で何が起きるかを確かめる（終了コードは bicuspid check と同じ）
+    Check(TfCheck),
+    /// 適用中の動きを、terraform apply -json のログから追う
+    Watch(TfWatch),
+}
+
+@derive(cli.Command)
+struct TfCheck {
+    @cli.Command(short: "e", help: "環境の名前。設定に 1 つしかなければ省略できます")
+    env: Option<str>
+    @cli.Command(help: "設定の plan の代わりに使うファイル（terraform plan -out のもの、または show -json の .json）")
+    plan: Option<Path>
+    @cli.Command(default: "text")
+    format: Format
+    @cli.Command(help: "確認の元になった情報を保存する")
+    save: Option<Path>
+}
+
+@derive(cli.Command)
+struct TfWatch {
+    @cli.Command(short: "e", help: "環境の名前。設定に 1 つしかなければ省略できます")
+    env: Option<str>
+    @cli.Command(help: "設定の log の代わりに使うファイル")
+    log: Option<Path>
+    @cli.Command(help: "この秒数が過ぎたら終わる")
+    timeout: Option<u64>
+}
+
+fn terraform(config: bicuspid.config.Config, command: Tf) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    let tools = bicuspid.exec.Tools.discover()
+    match command {
+        .Status(place) => {
+            let environment = config.environment(place.env)?
+            let resources = bicuspid.reader.Reader { tools, environment }.state()?
+            say("${environment.title()} のインフラ（Terraform が最後に確認したもの）\n${listed(resources)}")?
+            0
+        },
+        .Check(asked) => {
+            let environment = config.environment(asked.env)?
+            let plan = absolute(asked.plan)?
+            let snapshot = bicuspid.reader.Reader { tools, environment }.review_plan(plan)?
+            if asked.save is .Some(path) { save(path, std.json.encode(snapshot))? }
+            show(snapshot.review(.Cluster), asked.format)?
+        },
+        .Watch(asked) => {
+            let environment = config.environment(asked.env)?
+            let log = match asked.log {
+                .Some(log) => log.text.clone(),
+                .None => environment.settings_of_terraform()?.log ?? "",
+            }
+            if log.is_empty() { fail bicuspid.Trouble { why: "ログの場所がありません。設定の terraform.log に書くか、--log で指定してください" } }
+            follow_log(log, asked.timeout)?
+        },
+    }
+}
+
+fn listed(resources: Vec<bicuspid.tf.Resource>) -> str {
+    if resources.is_empty() { return "\n  リソースはありません\n" }
+    let out = ""
+    for area in bicuspid.tf.AREAS {
+        let here = [one.clone() for one in resources if bicuspid.tf.Area.of(one.kind) == area]
+        if here.is_empty() { continue }
+        here.sort_by { a, b => a.address.cmp(b.address) }
+        out.push("\n  ${area.label()}\n")
+        for resource in here {
+            let all = resource.facts()
+            let facts = if all.is_empty() { "" } else { "  ${std.text.join(all, "・")}" }
+            let inside = match bicuspid.tf.parent(resource, resources) { .Some(parent) => "  （${parent.address} の中）", .None => "" }
+            out.push("    ${resource.name()}  ${resource.kind}$facts$inside\n")
+        }
+    }
+    out
+}
+
+fn follow_log(log: str, timeout: Option<u64>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    let started = std.sys.Clock.now()
+    let salt = bicuspid.hide.Salt.random()
+    let told: u64 = 0
+    let is_silent = false
+    say("$log を見ています\n")?
+    loop {
+        let progress = bicuspid.progress.Progress.parse(read_log(log)?, salt)
+        // A new run in the same file starts from its beginning.
+        if progress.events.len() < told { told = 0 }
+        for event in progress.events[told..] { say("${clock(event.at)}  ${event.text}\n")? }
+        told = progress.events.len()
+        match progress.outcome {
+            .Done => return 0,
+            .Failed => {
+                say("\n適用は途中で失敗しました。終わったものと残ったもの:\n")?
+                for one in progress.steps { say("  ${mark(one.step.state)} ${one.step.title}（${one.step.detail}）\n")? }
+                return 2
+            },
+            .Waiting | .Running => {},
+        }
+        let is_silent_now = progress.is_silent(bicuspid.Time.now())
+        if is_silent_now && !is_silent {
+            say("ログが途切れています。適用が止まったのか続いているのかは分かりません。実行した端末を確かめてください。\n")?
+        }
+        is_silent = is_silent_now
+        if is_over(started, timeout) { fail bicuspid.Trouble { why: "時間内に終わりませんでした" } }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}
+
+/// Nothing at all until the apply starts, which writes the file.
+fn read_log(log: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    std.sys.Fs.read_text(log) catch {
+        std.sys.IoError { path, kind } => {
+            if !(kind is .NotFound) { fail bicuspid.Trouble.of_io(std.sys.IoError { path, kind }).during("$log を読めません") }
+            ""
+        },
+        std.Malformed { .. } => fail bicuspid.Trouble { why: "$log を読めません: UTF-8 ではありません" },
+    }
+}

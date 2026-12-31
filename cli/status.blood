@@ -1,0 +1,55 @@
+namespace bicuspid.cli
+
+fn clock(at: bicuspid.Time) -> str needs { std.sys.Clock } {
+    let moment = std.time.Timestamp { ns: at.ns }
+    let here = std.time.local(moment) catch { std.sys.IoError { .. } => std.time.utc(moment) }
+    std.time.format_civil(here, "%H:%M:%S")
+}
+
+fn mark(state: bicuspid.watch.StepState) -> str {
+    match state {
+        .Waiting => "・",
+        .Doing => "▶",
+        .Done => "✓",
+        .DoneBadly => "!",
+        .Unknown => "?",
+        .Problem => "✗",
+    }
+}
+
+fn status(title: str, live: bicuspid.live.Live) -> str needs { std.sys.Clock } {
+    let scene = bicuspid.scene.Scene.now(live)
+    let out = "$title の現在（${clock(live.taken_at)}）\n  ${scene.summary()}\n"
+    out.push("  Helm: revision ${live.release.revision}（${live.release.status}）\n")
+    for entry in scene.entries {
+        let addresses = if entry.addresses.is_empty() { "" } else { "（${std.text.join(entry.addresses, ", ")}）" }
+        let targets = if entry.targets.is_empty() { "動いている先がありません" } else { std.text.join([one.name.clone() for one in entry.targets], "・") }
+        out.push("  入口 ${entry.id.name}$addresses → $targets\n")
+    }
+    for group in scene.groups {
+        out.push("\n  ${group.id.name}（${group.role.label()}） ${group.tag} × ${group.pods.len()} 台\n")
+        for pod in group.pods { out.push(line_of(pod, scene.measure, group.is_measured)) }
+    }
+    if live.nodes.reason() is .Some(why) { out.push("\n  読めなかったもの: $why\n") }
+    if live.load is .Some(load) && load.counts.reason() is .Some(why) { out.push("\n  読めなかったもの: $why\n") }
+    out
+}
+
+/// `measure` is what is counted, and `is_measured` whether the counts say
+/// anything about the group of the Pod.
+fn line_of(pod: bicuspid.scene.Replica, measure: Option<str>, is_measured: bool) -> str {
+    let state = pod.state.label()
+    if pod.state is .Problem && pod.problem is .Some(problem) { state = problem.clone() }
+    let old = if pod.is_old { "（前の版）" } else { "" }
+    let load = match (measure, pod.load) {
+        (.Some(name), .Some(count)) if is_measured => "  $count $name",
+        (.Some(name), .None) if is_measured => "  ${name}は不明",
+        _ => "",
+    }
+    let addresses = match pod.addresses {
+        .Some(all) if all.is_empty() => "  外部 IP はまだありません",
+        .Some(all) => "  外部 IP ${std.text.join(all, ", ")}",
+        .None => "",
+    }
+    "    ${pod.name}  $state$old$load  ${pod.tag}  ${pod.node ?? "ノード未定"}$addresses\n"
+}

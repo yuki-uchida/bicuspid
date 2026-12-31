@@ -51,7 +51,7 @@ fn Spot.look(s: Spot, inputs: Vec<bicuspid.collect.InputDigest>) -> Seen needs {
     Seen { live: try s.reader().live(), progress, changed: bicuspid.collect.changed_input(inputs) }
 }
 
-fn Spot.review(s: Spot, change: bicuspid.collect.Change) -> Reviewed needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } fails { bicuspid.Trouble } {
+fn Spot.review(s: Spot, change: bicuspid.collect.Change) -> Reviewed needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns } fails { bicuspid.Trouble } {
     Reviewed.of(.Release(s.reader().review(change)?), .Cluster)
 }
 
@@ -63,7 +63,7 @@ fn opened(space: u64, title: str, path: str) -> Space needs { std.sys.Fs, std.sy
     Space.file(space, title, read(path)?)?
 }
 
-fn Job.work(move j: Job) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+fn Job.work(move j: Job) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns } {
     match move j {
         .Discover => .Tools { tools: bicuspid.exec.Tools.discover() },
         .Motion => .Motion { is_still: system_is_still() },

@@ -107,7 +107,7 @@ fn new_config(path: str) -> Msg needs { std.sys.Fs, std.sys.Process } {
     .Config(path.clone())
 }
 
-fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Dns } fails { std.sys.IoError } {
     let start = arguments(std.os.args()) catch {
         Misused {} => {
             std.sys.Stdio.eprintln(USAGE)
@@ -118,7 +118,7 @@ fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, s
 }
 
 /// Does one job after another, until there are no more.
-fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
+fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Dns } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
         match answers.send(job.work()) {
@@ -156,7 +156,7 @@ fn push(mut scene: ui.Scene<Msg>, mut a: App, hand: ui.Input) {
     scene.input_with(mut a, hand, { a, mut v => a.draw(mut v) }, { mut _a, move _msg, move cmds => move cmds })
 }
 
-fn open(start: Start) -> u8 needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
+fn open(start: Start) -> u8 needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Dns } {
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let app = App.start(Home.discover(), start.config, start.files)
     let tapes = Tapes { all: [] }

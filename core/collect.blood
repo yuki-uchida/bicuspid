@@ -92,7 +92,7 @@ const SCHEMA: u64 = 2
 
 pub fn Snapshot.parse(text: str) -> Snapshot fails { bicuspid.Trouble } {
     let snapshot = std.json.decode<Snapshot>(text) catch {
-        e => fail bicuspid.Trouble { why: "スナップショットとして読めません: $e" }
+        e => fail bicuspid.Trouble { why: "スナップショットとして読めません: ${e.format()}" }
     }
     if snapshot.schema != SCHEMA { fail bicuspid.Trouble { why: "このスナップショットは別のバージョンの Bicuspid で作られています" } }
     snapshot

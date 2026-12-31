@@ -62,33 +62,171 @@ pub fn LoadSource.name(l: LoadSource) -> str {
 
 pub fn LoadSource.is_rate(l: LoadSource) -> bool { l is .Prometheus { rate: true, .. } }
 
-/// `NAMESPACE/NAME:PORT`.
+fn is_word(s: str) -> bool {
+    !s.is_empty() && s.find_byte_from(0) { c => !std.text.is_ascii_alnum(c) && c != '-' } is .None
+}
+
+/// `NAMESPACE/NAME:PORT` in its parts.
 pub struct ServiceParts { pub r#namespace: str, pub name: str, pub port: str }
 
 pub fn service_parts(service: str) -> Option<ServiceParts> {
-    // PORT
-    let _ = service.len()
-    .None
+    let first = service.split_once("/") catch { NotFound => return .None }
+    let second = first.after.split_once(":") catch { NotFound => return .None }
+    let parts = ServiceParts { r#namespace: first.before.clone(), name: second.before.clone(), port: second.after.clone() }
+    let is_plain = is_word(parts.r#namespace) && is_word(parts.name) && is_word(parts.port)
+    if is_plain { .Some(parts) } else { .None }
+}
+
+pub fn Environment.settings_of_terraform(e: Environment) -> Terraform fails { bicuspid.Trouble } {
+    let .Some(settings) = e.terraform else {
+        fail bicuspid.Trouble { why: "環境 ${e.name} の設定に [environment.terraform] がありません" }
+    }
+    settings.clone()
 }
 
 /// Paths in the file are relative to the file.
-pub fn Config.load(path: str) -> Config needs { std.sys.Fs, std.sys.Env } fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: path.clone() }
+pub fn Config.load(path: str) -> Config needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let opening = "設定ファイル $path を開けません"
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path, kind } => fail bicuspid.Trouble.of_io(std.sys.IoError { path, kind }).during(opening),
+        std.Malformed { .. } => fail bicuspid.Trouble { why: "$opening: UTF-8 ではありません" },
+    }
+    let base = folder_of(absolute(path)?)
+    let environments = parse(text, base) catch { e => fail e.during("設定ファイル $path に誤りがあります") }
+    Config { path: path.clone(), environments: move environments }
+}
+
+/// Keeps `..`, which means something else behind a link.
+pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    if path.starts_with("/") { return path.clone() }
+    let here = std.sys.Fs.resolve(".") catch { e => fail bicuspid.Trouble.of_io(e).during("今のフォルダが分かりません") }
+    let start = 0
+    while path[start..].starts_with("./") { start += 2 }
+    let rest = path[start..].clone()
+    if rest == "." || rest.is_empty() { here } else { std.path.join(here, rest) }
+}
+
+fn folder_of(path: str) -> str { std.path.parent(path) ?? "/" }
+
+fn parse(text: str, base: str) -> Vec<Environment> needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let environments = read(text)?
+    if environments.is_empty() { fail bicuspid.Trouble { why: "[[environment]] が 1 つもありません" } }
+    let names: Vec<str> = []
+    let checked: Vec<Environment> = []
+    for e in move environments {
+        if names.contains(e.name) { fail bicuspid.Trouble { why: "environment の name が重複しています: ${e.name}" } }
+        names.push(e.name.clone())
+        check_values(e)?
+        checked.push(relative_to(base, move e))
+    }
+    checked
+}
+
+fn check_values(e: Environment) fails { bicuspid.Trouble } {
+    for (field, value) in [("name", e.name.clone()), ("context", e.context.clone()), ("namespace", e.r#namespace.clone()), ("release", e.release.clone())] {
+        if value.trim().is_empty() { fail bicuspid.Trouble { why: "${e.name}: $field が空です" } }
+        // It becomes a command line argument.
+        if value.starts_with("-") { fail bicuspid.Trouble { why: "${e.name}: $field は - で始められません" } }
+    }
+    if e.load is .Some(.Prometheus { service, .. }) && service_parts(service) is .None {
+        fail bicuspid.Trouble { why: "${e.name}: load の service は NAMESPACE/NAME:PORT の形で書きます（$service でした）" }
+    }
+}
+
+fn relative_to(base: str, move e: Environment) -> Environment needs { std.sys.Fs } {
+    e.chart = resolved(base, e.chart)
+    e.values = [resolved(base, one) for one in e.values]
+    let terraform: Option<Terraform> = match e.terraform {
+        .Some(t) => .Some(Terraform {
+            dir: resolved(base, t.dir),
+            plan: match t.plan { .Some(plan) => .Some(resolved(base, plan)), .None => .None },
+            log: match t.log { .Some(log) => .Some(resolved(base, log)), .None => .None },
+        }),
+        .None => .None,
+    }
+    e.terraform = move terraform
+    e
+}
+
+fn resolved(base: str, path: str) -> str needs { std.sys.Fs } {
+    without_dots(if path.starts_with("/") { path.clone() } else { "$base/$path" })
+}
+
+/// Without `..`, which nobody wants to read in a command. A path that does not
+/// exist is reported once it is needed.
+fn without_dots(path: str) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.resolve(path)).ok() is .Some(real) { return real }
+    let at = path.rfind("/") catch { NotFound => return path.clone() }
+    if path == "/" { return "/" }
+    let parent = without_dots(if at == 0 { "/" } else { path[..at].clone() })
+    let name = path[at + 1..].clone()
+    if name.is_empty() || name == "." { return parent }
+    if name == ".." { folder_of(parent) } else { std.path.join(parent, name) }
 }
 
 /// The nearest `bicuspid.toml`, from `start` up to the root.
 pub fn find(start: str) -> Option<str> needs { std.sys.Fs } {
-    // PORT
-    let _ = start.len()
-    .None
+    let folder = start.clone()
+    loop {
+        let path = std.path.join(folder, FILE_NAME)
+        if is_file(path) { return .Some(path) }
+        folder = std.path.parent(folder) catch { NotFound => return .None }
+    }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    found.kind is .File
 }
 
 /// Never guesses which environment is meant.
 pub fn Config.environment(c: Config, name: Option<str>) -> Environment fails { bicuspid.Trouble } {
-    // PORT
-    fail bicuspid.Trouble { why: "${c.path}${name ?? ""}" }
+    let known = std.text.join([one.name.clone() for one in c.environments], ", ")
+    let .Some(name) = name else {
+        if c.environments.len() == 1 { return c.environments[0].clone() }
+        fail bicuspid.Trouble { why: "--env で環境を指定してください（$known）" }
+    }
+    for one in c.environments {
+        if one.name == name { return one.clone() }
+    }
+    fail bicuspid.Trouble { why: "環境 $name は設定にありません（あるのは $known）" }
 }
 
 /// What `bicuspid init` writes.
-pub const TEMPLATE: str = ""
+pub const TEMPLATE: str = r#"# Bicuspid の設定。チームのリポジトリに置いて共有します。
+# パスはこのファイルからの相対パスです。
+schema = 1
+
+[[environment]]
+name = "staging"
+label = "ステージング"
+context = "gke_PROJECT_REGION_CLUSTER"   # kubectl config get-contexts の NAME
+namespace = "shop"
+release = "shop"
+chart = "charts/shop"
+values = ["values/staging.yaml"]         # helm upgrade に渡すものをすべて、同じ順に
+
+[[environment]]
+name = "production"
+label = "本番"
+production = true
+context = "gke_PROJECT_REGION_CLUSTER"
+# server = "https://203.0.113.1"         # 書くと、別のクラスタへの接続を拒否します
+namespace = "shop"
+release = "shop"
+chart = "charts/shop"
+values = ["values/production.yaml"]
+
+# Pod ごとの接続数を Prometheus から読むと、ライブで接続の移り変わりが見えます。
+# [environment.load]
+# source = "prometheus"
+# name = "接続"
+# service = "monitoring/prometheus-server:80"    # NAMESPACE/NAME:PORT
+# query = "sum by (pod) (http_open_connections)" # pod ごとに 1 つの数になる式
+# rate = false # リクエスト/秒のように、Pod が抱えない数なら true
+
+# [environment.terraform]
+# dir = "../infra/production"
+# plan = "../infra/production/tfplan"        # terraform plan -out=tfplan
+# log = "../infra/production/apply.jsonl"    # terraform apply -json tfplan | tee apply.jsonl
+"#

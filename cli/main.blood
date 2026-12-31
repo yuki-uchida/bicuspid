@@ -1,4 +1,221 @@
 /// `bicuspid`, the command line face of Bicuspid for terminals and CI.
 namespace bicuspid.cli
 
-pub fn main() needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bicuspid") }
+/// デプロイの変更を適用前に確かめ、適用中を見守る
+@derive(cli.Command) @cli.Command(name: "bicuspid")
+struct Arguments {
+    @cli.Command(help: "設定ファイル。省略すると、今のフォルダから上へ bicuspid.toml を探します [env: BICUSPID_CONFIG]")
+    config: Option<Path>
+    command: Command
+}
+
+@derive(cli.Command)
+enum Command {
+    /// 今の状態を表示する
+    Status(Place),
+    /// 変更で何が起きるかを確かめる（終了コード: 0 適用できる, 2 停止, 3 人の確認が必要, 1 確かめられない）
+    Check(Check),
+    /// 適用中の動きを追う（終了コード: 0 確認どおりに終わった, 3 終わったが確かめることがある, 1 終わらない）
+    Watch(Watch),
+    /// Terraform の現状・変更・適用中の動きを見る
+    Tf(Tf),
+    /// 必要なコマンド・接続・権限を調べる
+    Doctor(Place),
+    /// 設定ファイル bicuspid.toml のひな形を作る
+    Init,
+}
+
+@derive(cli.Command)
+struct Place {
+    @cli.Command(short: "e", help: "環境の名前。設定に 1 つしかなければ省略できます")
+    env: Option<str>
+}
+
+@derive(cli.Command)
+struct Check {
+    @cli.Command(short: "e", help: "環境の名前。設定に 1 つしかなければ省略できます")
+    env: Option<str>
+    @cli.Command(short: "f", help: "設定の values の代わりに使うファイル（複数可、後のものが優先）")
+    values: Vec<Path>
+    @cli.Command(default_missing: "=", conflicts: "values set chart", help: "Terraform の plan の中の helm_release を確かめる。値を省くと設定の plan を使います")
+    plan: Option<Path>
+    @cli.Command(help: "helm の --set と同じ")
+    set: Vec<str>
+    @cli.Command(help: "設定のチャートの代わりに使うフォルダ")
+    chart: Option<Path>
+    @cli.Command(default: "text")
+    format: Format
+    @cli.Command(help: "確認の元になった情報を保存する。アプリで開くか watch --review に渡せます")
+    save: Option<Path>
+    @cli.Command(conflicts: "values set chart save env", help: "保存した確認を、クラスタにつながずに開く")
+    snapshot: Option<Path>
+}
+
+@derive(Copy, cli.Value)
+enum Format { Text, Json, Markdown, Html }
+
+/// Never empty: an empty path would mean the folder somebody happens to be in.
+struct Path { text: str }
+
+impl cli.Value for Path {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = texts[texts.len() - 1].clone()
+        if text.is_empty() { fail cli.ValueError { text, expected: "a path" } }
+        Path { text }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+/// Whoever read the output has left, such as `head`.
+@derive(Copy)
+struct Left {}
+
+fn say(text: str) needs { std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    let is_read = std.sys.Stdio.write_out_or_broken_pipe(text) catch { e => fail bicuspid.Trouble.of_io(e) }
+    if !is_read { fail Left {} }
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
+    std.sys.Process.ignore_sigpipe()
+    answer()
+}
+
+/// The exit code for the arguments of this process.
+fn answer() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
+    let arguments = cli.parse_versioned_bytes<Arguments>("bicuspid", "bicuspid ${bicuspid.report.VERSION}", given()) catch {
+        usage => return cli.report(usage),
+    }
+    if arguments.config is .None && std.sys.Env.var("BICUSPID_CONFIG") is .Some(path) && path.is_empty() {
+        std.sys.Stdio.eprintln("error: BICUSPID_CONFIG is empty, but it has to name a file")
+        return 2
+    }
+    try { run(arguments)? } catch {
+        bicuspid.Trouble { why } => {
+            std.sys.Stdio.eprintln("エラー: $why")
+            1
+        },
+        Left { .. } => 0,
+    }
+}
+
+/// The arguments, with `--plan FILE` as `--plan=FILE`, because `--plan` can
+/// stand alone, and `-e=NAME` as `-eNAME`.
+fn given() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
+    let all: Vec<std.bytes.Bytes> = []
+    let is_plan = false
+    let i: u64 = 0
+    while std.sys.Env.arg_bytes(i) is .Some(one) {
+        let text = std.text.from_utf8_lossy(one)
+        if is_plan && !text.starts_with("-") {
+            let _ = all.try_pop()
+            all.push(bytes("--plan=$text"))
+        } else if text.len() > 3 && (text.starts_with("-e=") || text.starts_with("-f=")) {
+            all.push(bytes("${text[..2]}${text[3..]}"))
+        } else {
+            all.push(move one)
+        }
+        is_plan = text == "--plan"
+        i += 1
+    }
+    all
+}
+
+fn bytes(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+fn run(arguments: Arguments) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    match arguments.command {
+        .Init => init()?,
+        .Doctor(place) => {
+            let config = load(arguments)?
+            doctor(bicuspid.exec.Tools.discover(), config.environment(place.env)?)?
+        },
+        .Status(place) => {
+            let config = load(arguments)?
+            let environment = config.environment(place.env)?
+            let tools = bicuspid.exec.Tools.discover()
+            let reader = bicuspid.reader.Reader { tools, environment }
+            say(status(environment.title(), reader.live()?))?
+            0
+        },
+        .Check(asked) => {
+            let is_saved = asked.snapshot is .Some(_)
+            let snapshot = match asked.snapshot { .Some(path) => open(path)?, .None => check(load(arguments)?, asked)? }
+            let review = snapshot.review(if is_saved { .File } else { .Cluster })
+            if asked.save is .Some(path) { save(path, std.json.encode(snapshot))? }
+            show(review, asked.format)?
+        },
+        .Tf(command) => terraform(load(arguments)?, command)?,
+        .Watch(asked) => watch(load(arguments)?, asked)?,
+    }
+}
+
+fn load(arguments: Arguments) -> bicuspid.config.Config needs { std.sys.Fs, std.sys.Env } fails { bicuspid.Trouble } {
+    if arguments.config is .Some(path) { return bicuspid.config.Config.load(path.text)? }
+    if std.sys.Env.var("BICUSPID_CONFIG") is .Some(path) { return bicuspid.config.Config.load(path)? }
+    let here = std.sys.Fs.resolve(".") catch { e => fail bicuspid.Trouble.of_io(e).during("今のフォルダが分かりません") }
+    let .Some(path) = bicuspid.config.find(here) else {
+        fail bicuspid.Trouble { why: "bicuspid.toml が見つかりません。bicuspid init で作るか、--config で指定してください" }
+    }
+    bicuspid.config.Config.load(path)?
+}
+
+fn init() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    let name = bicuspid.config.FILE_NAME
+    write(name, .CreateNew, 0o666, bicuspid.config.TEMPLATE) catch { e => fail bicuspid.Trouble.of_io(e).during("$name を作れません（すでにある場合は消しません）") }
+    say("$name を作りました。context と values を書き換えて、bicuspid doctor で確かめてください。\n")?
+    0
+}
+
+fn write(path: str, how: std.sys.OpenHow, mode: u32, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, mode)?
+    defer std.sys.Fs.close(move file)?
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+}
+
+fn absolute(path: Option<Path>) -> Option<str> needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    if path is .Some(path) { .Some(bicuspid.config.absolute(path.text)?) } else { .None }
+}
+
+fn check(config: bicuspid.config.Config, asked: Check) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns } fails { bicuspid.Trouble } {
+    let environment = config.environment(asked.env)?
+    let change: bicuspid.collect.Change = match asked.plan {
+        .Some(plan) => bicuspid.reader.change_of_plan(environment, if plan.text == "=" { .None } else { .Some(bicuspid.config.absolute(plan.text)?) })?,
+        .None => .Upgrade(bicuspid.collect.Upgrade {
+            chart: absolute(asked.chart)? ?? environment.chart.clone(),
+            values: if asked.values.is_empty() { environment.values.clone() } else { [bicuspid.config.absolute(one.text)? for one in asked.values] },
+            set: asked.set.clone(),
+        }),
+    }
+    let tools = bicuspid.exec.Tools.discover()
+    let reader = bicuspid.reader.Reader { tools, environment }
+    reader.review(change)?
+}
+
+fn show(review: bicuspid.review.Review, format: Format) -> u8 needs { std.sys.Clock, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    say(match format {
+        .Text => bicuspid.report.text(review),
+        .Json => "${std.json.format_pretty(bicuspid.report.json(review)) catch { e => fail bicuspid.Trouble { why: "$e" } }}\n",
+        .Markdown => bicuspid.report.markdown(review, .None),
+        .Html => bicuspid.report.html(review, .None),
+    })?
+    match review.verdict {
+        .Clear | .NoChange => 0,
+        .Stop => 2,
+        .Review => 3,
+    }
+}
+
+fn open(path: Path) -> bicuspid.collect.Snapshot needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let name = path.text.clone()
+    let text = std.sys.Fs.read_text(name) catch {
+        std.sys.IoError { path, kind } => fail bicuspid.Trouble.of_io(std.sys.IoError { path, kind }).during("$name を開けません"),
+        std.Malformed { .. } => fail bicuspid.Trouble { why: "$name を開けません: UTF-8 ではありません" },
+    }
+    bicuspid.collect.Snapshot.parse(text)?
+}
+
+/// It holds no secret, but the shape of a production cluster is not for everyone.
+fn save(path: Path, text: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    write(path.text, .Truncate, 0o600, text) catch { e => fail bicuspid.Trouble.of_io(e).during("${path.text} に保存できません") }
+}

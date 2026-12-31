@@ -2,6 +2,10 @@
 /// Bicuspid ever runs, and nothing in it changes a cluster.
 namespace bicuspid.exec
 
+const SECOND: u64 = 1_000_000_000
+const TIMEOUT: u64 = 45 * SECOND
+const API_TIMEOUT: str = "--request-timeout=20s"
+
 /// One release in one cluster. The context is always spelled out, so the
 /// current context of the kubeconfig never decides anything.
 pub struct Target { pub context: str, pub r#namespace: str, pub release: str }
@@ -36,24 +40,185 @@ pub enum Query {
     TerraformState { dir: str },
 }
 
+/// Reads the relays' own registrations. `EVAL_RO` makes Redis refuse any write,
+/// and SCAN does not block it the way KEYS would.
+const REGISTRY_SCRIPT: str = "local out, cursor = {}, '0' repeat local page = redis.call('SCAN', cursor, 'MATCH', 'relay:*', 'COUNT', 1000) cursor = page[1] for _, key in ipairs(page[2]) do local flat, relay = redis.call('HGETALL', key), {} for i = 1, #flat, 2 do relay[flat[i]] = flat[i + 1] end if relay.relay_id then out[#out + 1] = relay end end until cursor == '0' return cjson.encode(out)"
+
+fn Query.program(q: Query) -> str {
+    match q {
+        .KubectlVersion | .Server | .Workloads | .Pods | .SecretNames | .Nodes | .CanI { .. } | .Prometheus { .. } | .RelayRegistry { .. } => "kubectl",
+        .HelmVersion | .HelmStatus | .HelmManifest | .HelmTemplate { .. } => "helm",
+        .TerraformVersion | .TerraformShow { .. } | .TerraformState { .. } => "terraform",
+    }
+}
+
+fn Query.arguments(q: Query, target: Target) -> Vec<str> {
+    let context = target.context.clone()
+    let place = ["--context", target.context.clone(), "--namespace", target.r#namespace.clone()]
+    let release = target.release.clone()
+    let helm_place = ["--kube-context", target.context.clone(), "--namespace", target.r#namespace.clone()]
+    match q {
+        .KubectlVersion => ["version", "--client", "-o", "json"],
+        .Server => ["config", "view", "--minify", "--context", context, "-o", "jsonpath={.clusters[0].cluster.server}"],
+        // Everything in the namespace: no label is sure to be on it all.
+        .Workloads => around(place, ["get", "deployments.apps,statefulsets.apps,daemonsets.apps,services,ingresses.networking.k8s.io"], ["-o", "json", API_TIMEOUT]),
+        .Pods => around(place, ["get", "pods"], ["-o", "json", API_TIMEOUT]),
+        .SecretNames => around(place, ["get", "secrets"], ["-o", "name", API_TIMEOUT]),
+        .Nodes => ["get", "nodes", "--context", context, "-o", "json", API_TIMEOUT],
+        .CanI { verb, resource } => {
+            // `pods/exec` alone would mean a Pod with the name exec.
+            let parts = resource.split("/")
+            let part = if parts.len() > 1 { parts[1].clone() } else { "" }
+            around(place, ["auth", "can-i", verb.clone(), parts[0].clone(), "--subresource=$part"], [API_TIMEOUT])
+        },
+        .Prometheus { service, query } => {
+            let asked = "/api/v1/namespaces/"
+            if bicuspid.config.service_parts(service) is .Some(s) { asked.push("${s.r#namespace}/services/${s.name}:${s.port}") }
+            asked.push("/proxy/api/v1/query?query=")
+            std.url.encode_component(mut asked, query)
+            ["get", "--raw", asked, "--context", context, API_TIMEOUT]
+        },
+        .RelayRegistry { pod } => around(place, ["exec", pod.clone()], [API_TIMEOUT, "--", "redis-cli", "EVAL_RO", REGISTRY_SCRIPT, "0"]),
+        .HelmVersion => ["version", "--short"],
+        .HelmStatus => around(helm_place, ["status", release], ["-o", "json"]),
+        .HelmManifest => around(helm_place, ["get", "manifest", release], []),
+        .HelmTemplate { chart, values, set } => {
+            let all = around(helm_place, ["template", release, chart.clone()], ["--is-upgrade", "--dry-run=server"])
+            for file in values {
+                all.push("--values")
+                all.push(file.clone())
+            }
+            for (flag, assignment) in set {
+                all.push(flag.clone())
+                all.push(assignment.clone())
+            }
+            all
+        },
+        .TerraformVersion => ["version", "-json"],
+        .TerraformShow { dir, plan } => {
+            let all = ["-chdir=$dir", "show", "-json", "-no-color"]
+            if plan is .Some(plan) { all.push(plan.clone()) }
+            all
+        },
+        .TerraformState { dir } => ["-chdir=$dir", "state", "pull"],
+    }
+}
+
+fn around(middle: [str], move first: Vec<str>, last: [str]) -> Vec<str> {
+    for one in middle { first.push(one.clone()) }
+    for one in last { first.push(one.clone()) }
+    first
+}
+
 /// Where the programs are, and how what they print is hidden.
 pub struct Tools { pub path: str, pub salt: bicuspid.hide.Salt }
 
 /// An app started from the Dock gets a bare PATH, so this asks the login
 /// shell, where kubectl's auth plugins are set up too.
-pub fn Tools.discover() -> Tools needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random } {
-    // PORT
-    Tools { path: std.sys.Env.var_non_empty("PATH") ?? "", salt: bicuspid.hide.Salt {} }
+pub fn Tools.discover() -> Tools needs { std.sys.Env, std.sys.Process, std.sys.Random } {
+    let current = std.sys.Env.var("PATH") ?? ""
+    let shell = std.sys.command(std.sys.Env.var("SHELL") ?? "/bin/sh")
+    std.sys.arg(mut shell, "-lc")
+    // A marker, because a login shell may print a greeting first.
+    std.sys.arg(mut shell, "printf '\\n__PATH__%s' \"$$PATH\"")
+    std.sys.timeout(mut shell, 5 * SECOND)
+    let salt = bicuspid.hide.Salt.random()
+    let login = match run([shell], salt)[0] {
+        .Ok(said) => {
+            let parts = said.split("__PATH__")
+            if parts.len() > 1 { parts[parts.len() - 1].trim().clone() } else { "" }
+        },
+        .Err(_) => "",
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let folders: Vec<str> = []
+    for folder in "$current:$login:/opt/homebrew/bin:/usr/local/bin:$home/google-cloud-sdk/bin".split(":") {
+        if folder.starts_with("/") && !folders.contains(folder) { folders.push(folder.clone()) }
+    }
+    Tools { path: std.text.join(folders, ":"), salt: move salt }
+}
+
+pub fn Tools.find(tools: Tools, program: str) -> Option<str> needs { std.sys.Fs } {
+    for folder in tools.path.split(":") {
+        let path = std.path.join(folder, program)
+        if bicuspid.config.is_file(path) { return .Some(path) }
+    }
+    .None
 }
 
 pub fn Tools.run(tools: Tools, target: Target, query: Query) -> str needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
-    // PORT
-    let _ = target.release.len()
-    let _ = query is .Server
-    fail bicuspid.Trouble { why: tools.path.clone() }
+    let answers = tools.run_all(target, [query.clone()])
+    match answers[0] { .Ok(said) => said.clone(), .Err(e) => fail e.clone() }
+}
+
+/// All at the same time, with the answers in the order of `queries`.
+pub fn Tools.run_all(tools: Tools, target: Target, queries: [Query]) -> Vec<Result<str, bicuspid.Trouble>> needs { std.sys.Process, std.sys.Fs } {
+    let commands: Vec<std.sys.Command> = []
+    for query in queries {
+        // `env` sets the PATH and leaves the rest of the environment alone.
+        let command = std.sys.command("/usr/bin/env")
+        std.sys.arg(mut command, "PATH=${tools.path}")
+        std.sys.arg(mut command, query.program())
+        for one in query.arguments(target) { std.sys.arg(mut command, one) }
+        std.sys.timeout(mut command, TIMEOUT)
+        commands.push(move command)
+    }
+    let answers = run(commands, tools.salt)
+    for i in 0..queries.len() {
+        let name = queries[i].program()
+        if tools.find(name) is .None {
+            answers[i] = .Err(bicuspid.Trouble { why: "$name が見つかりません。インストールして PATH に入れてください" })
+        } else if answers[i] is .Err(e) {
+            answers[i] = .Err(e.during("$name が失敗しました"))
+        }
+    }
+    answers
 }
 
 /// Terraform reads its own directory, not a release in a cluster.
 pub fn Tools.terraform(tools: Tools, query: Query) -> str needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
     tools.run(Target { context: "", r#namespace: "", release: "" }, query)?
+}
+
+/// Runs each to its end, or stops it and its children at its time limit.
+fn run(commands: Vec<std.sys.Command>, salt: bicuspid.hide.Salt) -> Vec<Result<str, bicuspid.Trouble>> needs { std.sys.Process } {
+    let none: Vec<std.sys.BytesOutput> = []
+    let why = ""
+    let outputs = std.sys.run_capture_batch(commands, commands.len()) catch { e => { why = "$e"; none } }
+    let answers: Vec<Result<str, bicuspid.Trouble>> = []
+    for i in 0..commands.len() {
+        if i >= outputs.len() { answers.push(.Err(bicuspid.Trouble { why: "起動できません: $why" })) }
+        else { answers.push(try said(outputs[i], commands[i].timeout_ns / SECOND, salt)) }
+    }
+    answers
+}
+
+fn said(output: std.sys.BytesOutput, seconds: u64, salt: bicuspid.hide.Salt) -> str fails { bicuspid.Trouble } {
+    if output.spawn is .Some(e) { fail bicuspid.Trouble.of_io(e).during("起動できません") }
+    if output.timed_out { fail bicuspid.Trouble { why: "$seconds 秒待っても応答がありません" } }
+    if output.truncated { fail bicuspid.Trouble { why: "出力が多すぎて読み切れません" } }
+    if !(output.status is .Code(0)) {
+        let message = std.text.from_utf8_lossy(output.stderr)
+        if message.trim().is_empty() { message = std.text.from_utf8_lossy(output.stdout) }
+        // An error can quote a rendered manifest.
+        fail bicuspid.Trouble { why: bicuspid.hide.text(last_lines(without_log(message), 6), salt) }
+    }
+    std.text.from_utf8_slice(output.stdout) catch { std.Malformed { .. } => fail bicuspid.Trouble { why: "出力が UTF-8 ではありません" } }
+}
+
+/// kubectl logs every attempt in the format of klog, such as
+/// `E1230 09:00:00.000000    1234 memcache.go:265] ...`, before it says in one
+/// line what is wrong.
+fn without_log(message: str) -> str {
+    let lines = [line.clone() for line in message.trim().lines() if !is_log(line)]
+    if lines.is_empty() { message.trim().clone() } else { std.text.join(lines, "\n") }
+}
+
+const KLOG: regex.Matcher = bicuspid.hide.pattern(r"^[IWEF][0-9]{4}.*\.go:")
+
+fn is_log(line: str) -> bool { regex.is_match(KLOG, line) }
+
+fn last_lines(text: str, count: u64) -> str {
+    let lines = text.split("\n")
+    std.text.join(lines[lines.len().saturating_sub(count)..].to_vec(), "\n")
 }

@@ -1,0 +1,156 @@
+namespace bicuspid.exec
+
+fn target() -> Target { Target { context: "ctx", r#namespace: "ns", release: "rel" } }
+
+fn every_query() -> Vec<Query> {
+    [
+        .KubectlVersion, .Server, .Workloads, .Pods, .SecretNames, .Nodes,
+        .CanI { verb: "get", resource: "pods" },
+        .Prometheus { service: "monitoring/prometheus:80", query: "sum by (pod) (x{a=\"b\"})" },
+        .RelayRegistry { pod: "redis-0" },
+        .HelmVersion, .HelmStatus, .HelmManifest,
+        .HelmTemplate { chart: "/c", values: ["/v"], set: [("--set", "a=1")] },
+        .TerraformVersion,
+        .TerraformShow { dir: "/t", plan: .None },
+        .TerraformShow { dir: "/t", plan: .Some("/t/plan") },
+        .TerraformState { dir: "/t" },
+    ]
+}
+
+test "every command only reads" {
+    let wrong: Vec<str> = []
+    for query in every_query() {
+        let arguments = query.arguments(target())
+        let command = std.text.join(arguments, " ")
+        let program = query.program()
+        let named = [one.clone() for one in arguments if !one.starts_with("-")]
+        let verb = named[0].clone()
+        let reads = match program {
+            "kubectl" => match verb {
+                "get" | "version" => true,
+                "config" => arguments[1] == "view",
+                "auth" => arguments[1] == "can-i",
+                "exec" => command.contains("-- redis-cli EVAL_RO "),
+                _ => false,
+            },
+            "helm" => verb == "version" || verb == "status" || verb == "get" || verb == "template",
+            "terraform" => verb == "version" || verb == "show" || command.ends_with(" state pull"),
+            _ => false,
+        }
+        // Whatever talks to a cluster names it.
+        let is_named = program == "terraform" || verb == "version" || arguments.contains("ctx")
+        if !reads || !is_named { wrong.push(command) }
+    }
+    assert wrong.is_empty()
+}
+
+test "a chart is rendered with every file and value, in their order" {
+    let query: Query = .HelmTemplate { chart: "/c", values: ["/a", "/b"], set: [("--set", "x=1"), ("--set-string", "y=2")] }
+    assert std.text.join(query.arguments(target()), " ") ==
+        "template rel /c --kube-context ctx --namespace ns --is-upgrade --dry-run=server --values /a --values /b --set x=1 --set-string y=2"
+}
+
+test "a part of a resource is asked for by its name" {
+    let query: Query = .CanI { verb: "create", resource: "pods/exec" }
+    assert std.text.join(query.arguments(target()), " ") ==
+        "auth can-i create pods --subresource=exec --context ctx --namespace ns --request-timeout=20s"
+}
+
+test "a query cannot leave its place in the URL" {
+    let query: Query = .Prometheus { service: "mon/prom:80", query: "a{b=\"c\"} + d&e=/../f" }
+    assert query.arguments(target())[2] ==
+        "/api/v1/namespaces/mon/services/prom:80/proxy/api/v1/query?query=a%7Bb%3D%22c%22%7D%20%2B%20d%26e%3D%2F..%2Ff"
+}
+
+fn shell(script: str, limit: u64) -> str needs { std.sys.Process } {
+    let command = std.sys.command("/bin/sh")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, script)
+    std.sys.timeout(mut command, limit)
+    match run([command], bicuspid.hide.Salt {})[0] { .Ok(said) => said.clone(), .Err(e) => "error: ${e.why}" }
+}
+
+test "a hanging program is stopped with its children" {
+    provide { std.sys.Host } {
+        let started = std.sys.Clock.now()
+        assert shell("sleep 30 & sleep 30", 300_000_000) == "error: 0 秒待っても応答がありません"
+        assert std.sys.Clock.now() - started < 5 * SECOND
+    }
+}
+
+test "a child that keeps the pipe open is not waited for" {
+    provide { std.sys.Host } {
+        let started = std.sys.Clock.now()
+        assert shell("sleep 30 & echo said", TIMEOUT) == "said\n"
+        assert std.sys.Clock.now() - started < 10 * SECOND
+    }
+}
+
+test "an error shows the reason without secrets" {
+    provide { std.sys.Host } {
+        let why = shell("echo 'cannot reach redis://user:hunter2@host' >&2; exit 1", TIMEOUT)
+        assert why.contains("cannot reach")
+        assert !why.contains("hunter2")
+    }
+}
+
+test "an error comes from stdout when stderr is empty, and only its end is shown" {
+    provide { std.sys.Host } {
+        assert shell("echo wrong; exit 1", TIMEOUT) == "error: wrong"
+        assert shell("seq 9 >&2; exit 1", TIMEOUT) == "error: 4\n5\n6\n7\n8\n9"
+    }
+}
+
+test "what is not UTF-8 is no answer" {
+    provide { std.sys.Host } {
+        assert shell("printf '\\377'", TIMEOUT) == "error: 出力が UTF-8 ではありません"
+    }
+}
+
+test "an error is not buried under what kubectl logs" {
+    let attempt = "E1230 09:12:33.104214   81236 memcache.go:265] \"Unhandled Error\" err=\"couldn't get current server API group list\""
+    let refused = "The connection to the server 127.0.0.1:6443 was refused"
+    assert without_log("$attempt\n$attempt\n$refused\n") == refused
+    assert without_log("$attempt\n") == attempt
+    assert without_log("Error: no\nEvery line stays") == "Error: no\nEvery line stays"
+}
+
+test "a missing program says so" {
+    provide { std.sys.Host } {
+        let tools = Tools { path: "/nonexistent", salt: bicuspid.hide.Salt {} }
+        let .Err(e) = (try tools.run(target(), .HelmVersion)) else { std.test.fail_msg("it ran"); return }
+        assert e.why == "helm が見つかりません。インストールして PATH に入れてください"
+    }
+}
+
+test "the login shell and the usual places say where the programs are" {
+    provide { std.sys.Host } {
+        let tools = Tools.discover()
+        assert tools.path.contains("/usr/local/bin")
+        assert [one.clone() for one in tools.path.split(":") if !one.starts_with("/")].is_empty()
+    }
+}
+
+/// A program for a test.
+fn install(path: str, script: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o700)?
+    defer std.sys.Fs.close(move file)?
+    std.sys.Fs.write_all(file, std.bytes.of_str(script))?
+}
+
+test "answers keep the order of the questions" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("exec")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        for (name, script) in [("kubectl", "#!/bin/sh\nsleep 0.3; echo \"$$1 $$PATH\""), ("helm", "#!/bin/sh\necho no >&2; exit 3")] {
+            install(folder.join(name), script)?
+        }
+        let path = "${folder.path()}:/usr/bin:/bin"
+        let tools = Tools { path: path.clone(), salt: bicuspid.hide.Salt {} }
+        let answers = [match one { .Ok(said) => said.clone(), .Err(e) => e.why.clone() } for one in tools.run_all(target(), [.Pods, .HelmStatus, .TerraformVersion, .KubectlVersion])]
+        assert answers == [
+            "get $path\n", "helm が失敗しました: no",
+            "terraform が見つかりません。インストールして PATH に入れてください", "version $path\n",
+        ]
+    }
+}

@@ -1,0 +1,133 @@
+namespace bicuspid.live
+
+fn objects(text: str) -> bicuspid.Manifests fails { bicuspid.Trouble } {
+    bicuspid.Manifests.parse_kubectl("{\"items\": $text}", bicuspid.hide.Salt {})?
+}
+
+fn pod(name: str, set: str, hash: str) -> str {
+    let kind = if set.ends_with(hash) { "ReplicaSet" } else { "StatefulSet" }
+    "{\"kind\": \"Pod\", \"metadata\": {\"name\": \"$name\", \"labels\": {\"pod-template-hash\": \"$hash\", \"controller-revision-hash\": \"$hash\"}, \"ownerReferences\": [{\"kind\": \"$kind\", \"name\": \"$set\"}]}}"
+}
+
+fn current(seen: u64) -> str fails { bicuspid.Trouble } {
+    let workloads = objects("""
+        [{"kind": "Deployment", "metadata": {"name": "web", "generation": 4}, "status": {
+            "observedGeneration": $seen,
+            "conditions": [{"type": "Progressing", "message": "ReplicaSet \\"web-new1\\" is progressing."}]
+        }},
+        {"kind": "StatefulSet", "metadata": {"name": "db", "generation": 1},
+         "status": {"observedGeneration": 1, "updateRevision": "db-b"}}]
+        """)?
+    // The last one is of another release in the same namespace.
+    let all: Vec<str> = [
+        pod("web-old1-a", "web-old1", "old1"), pod("web-new1-b", "web-new1", "new1"),
+        pod("db-0", "db", "db-a"), pod("db-1", "db", "db-b"), pod("mail-x-c", "mail-x", "x"),
+    ]
+    let pods = objects("[${std.text.join(all, ",")}]")?
+    std.text.join(["${one.name} ${one.is_current ?? false}" for one in Pod.of(workloads, pods)], ", ")
+}
+
+test "old Pods are told from new ones" {
+    assert current(4)? == "db-0 false, db-1 true, web-new1-b true, web-old1-a false"
+    assert current(3)? == "db-0 false, db-1 true, web-new1-b false, web-old1-a false"
+}
+
+fn answer(result: str) -> str { "{\"status\": \"success\", \"data\": {\"result\": $result}}" }
+
+test "counts from Prometheus" {
+    let series: Vec<str> = [
+        "{\"metric\": {\"pod\": \"web-a\"}, \"value\": [1.0, \"12.4\"]}",
+        "{\"metric\": {\"pod\": \"web-b\"}, \"value\": [1.0, \"NaN\"]}",
+        "{\"metric\": {\"pod\": \"web-c\"}, \"value\": [1.0, \"0.01\"]}",
+        "{\"metric\": {\"pod\": \"web-d\"}, \"value\": [1.0, \"0\"]}",
+        "{\"metric\": {\"pod\": \"web-e\"}, \"value\": [1.0, \"1.5e+06\"]}",
+        "{\"metric\": {\"pod\": \"web-f\"}, \"value\": [1.0, \"+Inf\"]}",
+    ]
+    let counts = parse_prometheus(answer("[${std.text.join(series, ",")}]"))?
+    assert std.text.join(["${one.0} ${one.1.value}" for one in counts.all], ", ") == "web-a 12, web-c 1, web-d 0, web-e 1500000"
+}
+
+fn why<A>(r: Result<A, bicuspid.Trouble>) -> str { match r { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+test "what Prometheus does not tell is no count" {
+    assert why(try parse_prometheus(answer("[{\"metric\": {}, \"value\": [1.0, \"3\"]}]"))).starts_with("Prometheus の結果に pod のラベルがありません")
+    assert why(try parse_prometheus("{\"status\": \"error\", \"error\": \"parse error\"}")) == "Prometheus がエラーを返しました: parse error"
+    assert why(try parse_prometheus("{}")) == "Prometheus の応答に結果がありません"
+    assert why(try parse_prometheus("<html>")).starts_with("Prometheus の応答を読めません: ")
+}
+
+test "the relays write down what they carry" {
+    let counts = parse_registry("""
+        [{"relay_id": "relay-0", "client_sessions": "7", "status": "draining", "updated_at": "1700000000123"},
+         {"relay_id": "relay-1", "client_sessions": "0", "status": "active"}]
+        """)?
+    let .Some(first) = counts.get("relay-0") else { std.test.fail_msg("no relay-0"); return }
+    assert first == Count { value: 7, leaving: true, written_at: bicuspid.Time.parse("2023-11-14T22:13:20.123Z") }
+    let .Some(second) = counts.get("relay-1") else { std.test.fail_msg("no relay-1"); return }
+    assert second == Count { value: 0, written_at: .None }
+    // Lua writes an empty table so.
+    assert parse_registry("{}\n")?.len() == 0
+    assert why(try parse_registry("[{\"relay_id\": \"a\", \"client_sessions\": \"many\"}]")) == "a の client_sessions を読めません"
+    assert why(try parse_registry("[{\"client_sessions\": \"1\"}]")) == "relay_id のない登録があります"
+}
+
+test "a release as Helm tells it" {
+    let text = "{\"version\": 3, \"info\": {\"status\": \"deployed\", \"last_deployed\": \"2026-01-01T00:00:00Z\"}, \"manifest\": \"kind: Service\\nmetadata: {name: a}\\n\"}"
+    let release = Release.parse_status(text, bicuspid.hide.Salt {})?
+    assert release.revision == 3
+    assert release.status == "deployed"
+    assert release.updated is .Some("2026-01-01T00:00:00Z")
+    assert release.description is .None
+    assert release.content is .Some(_)
+    assert why(try Release.parse_status("{}", bicuspid.hide.Salt {})) == "helm status に version がありません"
+}
+
+test "a node that keeps ordinary Pods away takes none" {
+    let nodes = Node.parse_list("""
+        {"items": [
+            {"metadata": {"name": "a", "labels": {"cloud.google.com/gke-nodepool": "p", "topology.kubernetes.io/zone": "z"}},
+             "status": {"conditions": [{"type": "Ready", "status": "True"}], "allocatable": {"cpu": "1930m", "memory": "2Gi"}}},
+            {"metadata": {"name": "b"}, "spec": {"taints": [{"key": "gpu", "effect": "NoSchedule"}]}},
+            {"metadata": {"name": "c"}, "spec": {"unschedulable": true}}
+        ]}
+        """)?
+    assert nodes[0].pool is .Some("p")
+    assert nodes[0].zone is .Some("z")
+    assert nodes[0].ready && nodes[0].schedulable
+    assert nodes[0].allocatable is .Some(all) && "$all" == "CPU 1930m・メモリ 2048 MiB"
+    assert !nodes[1].schedulable && !nodes[1].ready
+    assert !nodes[2].schedulable
+    assert why(try Node.parse_list("{}")) == "kubectl get nodes に items がありません"
+}
+
+test "a Pod says what keeps it from running" {
+    let waiting = "{\"kind\": \"Pod\", \"metadata\": {\"name\": \"a\", \"deletionTimestamp\": \"2026-01-01T00:01:00Z\", \"deletionGracePeriodSeconds\": 30}, \"status\": {\"phase\": \"Pending\", \"containerStatuses\": [{\"restartCount\": 2, \"state\": {\"waiting\": {\"reason\": \"ContainerCreating\"}}}, {\"restartCount\": 1, \"state\": {\"waiting\": {\"reason\": \"ErrImagePull\", \"message\": \"no such image\"}}}]}}"
+    let pod = Pod.parse("a", std.json.Value.parse(waiting)?)
+    assert pod.problem is .Some("ErrImagePull: no such image")
+    assert pod.restarts == 3
+    assert pod.terminating
+    assert pod.stopping_at == bicuspid.Time.parse("2026-01-01T00:00:30Z")
+    let failed = Pod.parse("b", std.json.Value.parse("{\"status\": {\"phase\": \"Failed\", \"reason\": \"Evicted\"}}")?)
+    assert failed.problem is .Some("Evicted")
+    assert failed.finished
+}
+
+test "a usual problem is said in short" {
+    assert in_short("ErrImagePull: rpc error") == "イメージを取得できません"
+    assert in_short("0/3 nodes are available: 3 Insufficient cpu.") == "置けるノードがありません"
+    assert in_short("Evicted") == "Evicted"
+    assert in_short("あ".repeat(80)) == "あ".repeat(80)
+    assert in_short("あ".repeat(81)) == "${"あ".repeat(80)}…"
+}
+
+test "only what is an address counts as one" {
+    let live = Live {
+        taken_at: bicuspid.Time { ns: 0 },
+        release: Release.not_installed(),
+        objects: objects("[{\"kind\": \"Service\", \"metadata\": {\"name\": \"a\"}, \"status\": {\"loadBalancer\": {\"ingress\": [{\"ip\": \"203.0.113.1\"}, {\"ip\": \"2001:DB8:0::1\"}, {\"ip\": \"soon\"}, {\"hostname\": \"x\"}]}}}]")?,
+        pods: [],
+        nodes: .Unavailable(""),
+        load: .None,
+    }
+    assert live.addresses(bicuspid.Id.new("Service", "a")) == ["203.0.113.1", "2001:db8::1"]
+}

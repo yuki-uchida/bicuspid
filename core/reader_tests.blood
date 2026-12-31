@@ -1,0 +1,165 @@
+namespace bicuspid.reader
+
+/// Programs that answer what a real cluster answered.
+const CLUSTER_PROGRAMS: str = "crates/core/tests/cluster/bin"
+
+fn tools(programs: str) -> bicuspid.exec.Tools needs { std.sys.Fs } fails { std.sys.IoError } {
+    bicuspid.exec.Tools { path: "${std.sys.Fs.resolve(programs)?}:/usr/bin:/bin", salt: bicuspid.hide.Salt {} }
+}
+
+fn environment() -> bicuspid.config.Environment {
+    bicuspid.config.Environment {
+        name: "production", label: .Some("東京本番"), production: true, context: "gke", server: .Some("https://127.0.0.1:6443/"),
+        r#namespace: "moqt", release: "moqt", chart: "crates/core/tests/cluster/bin", values: ["crates/core/tests/cluster/secrets.txt"],
+        load: .Some(.MoqWasm), terraform: .None,
+    }
+}
+
+fn why<A>(r: Result<A, bicuspid.Trouble>) -> str { match r { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+test "a cluster is read into what the rest works on" {
+    provide { std.sys.Host } {
+        let live = Reader { tools: tools(CLUSTER_PROGRAMS)?, environment: environment() }.live()?
+        assert live.release.revision == 9
+        assert live.release.description is .Some("Rollback to 7")
+        assert std.text.join([one.name.clone() for one in live.pods], " ") ==
+            "moqt-redis-788f74f5f7-85nxl moqt-relay-0 moqt-relay-1 moqt-relay-next-0 moqt-relay-next-1 moqt-vts-7779f7c499-9r7kl"
+        assert live.nodes is .Known(nodes) && nodes.len() == 5
+        assert live.total_load(bicuspid.Id.new("StatefulSet", "moqt-relay")) is .Some(21)
+    }
+}
+
+test "another cluster behind the same context is refused" {
+    provide { std.sys.Host } {
+        let elsewhere = environment()
+        elsewhere.server = .Some("https://203.0.113.1")
+        let tools = tools(CLUSTER_PROGRAMS)?
+        assert why(try Reader { tools, environment: elsewhere }.live()) ==
+            "接続先が設定と違います。設定は https://203.0.113.1、kubeconfig の gke は https://127.0.0.1:6443 です"
+        assert why(try Reader { tools, environment: elsewhere }.review(.Upgrade(bicuspid.collect.Upgrade { chart: "", values: ["x"] }))).starts_with("接続先が設定と違います")
+    }
+}
+
+test "a chart without values is never reviewed" {
+    provide { std.sys.Host } {
+        let reader = Reader { tools: tools(CLUSTER_PROGRAMS)?, environment: environment() }
+        assert why(try reader.review(.Upgrade(bicuspid.collect.Upgrade { chart: "crates", values: [] }))) == "values がありません。設定に書くか -f で指定してください"
+    }
+}
+
+test "a review holds what was given and no secret" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("reader")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.write(folder.join("next.yaml"), std.bytes.of_str("a: 1\n"))?
+        let answers = std.sys.Fs.resolve("crates/core/tests/cluster")?
+        install(folder.join("helm"), "case \"$$1\" in status) cat '$answers/status.json' ;; get) cat '$answers/before.yaml' ;; template) cat '$answers/after.yaml' ;; esac")?
+        let salt = bicuspid.hide.Salt {}
+        let tools = bicuspid.exec.Tools { path: "${folder.path()}:$answers/bin:/usr/bin:/bin", salt }
+        let reader = Reader { tools, environment: environment() }
+        let snapshot = reader.review(.Upgrade(bicuspid.collect.Upgrade { chart: "crates/core/tests/cluster/bin", values: [folder.join("next.yaml")?], set: ["auth.token=hunter2"] }))?
+        assert snapshot.place.server == "https://127.0.0.1:6443"
+        assert snapshot.digests.len() == 2
+        assert !snapshot.before.is_empty() && !snapshot.after.is_empty()
+        assert snapshot.live is .Known(_)
+        let saved = std.json.encode(snapshot)
+        assert !saved.contains("hunter2")
+        assert !saved.contains("PLANTED-SECRET")
+        assert !saved.contains("UExBTlRFRC1TRUNSRVQ")
+    }
+}
+
+test "a release that Helm does not know is not installed" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("reader")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let list = "echo '{\"items\": []}'"
+        install(folder.join("helm"), "echo 'Error: release: not found' >&2; exit 1")?
+        install(folder.join("kubectl"), "case \"$$1 $$2\" in 'config view') echo https://a ;; 'get nodes') echo no >&2; exit 1 ;; *) $list ;; esac")?
+        let here = environment()
+        here.server = .None
+        let live = Reader { tools: tools(folder.path())?, environment: here }.live()?
+        assert live.release == bicuspid.live.Release.not_installed()
+        assert live.nodes is .Unavailable("kubectl が失敗しました: no")
+        assert live.load is .Some(load) && load.counts is .Unavailable("Redis の Pod が動いていません（リレー 1 台の構成では使われません）")
+    }
+}
+
+/// A program for a test.
+fn install(path: str, script: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o700)?
+    defer std.sys.Fs.close(move file)?
+    std.sys.Fs.write_all(file, std.bytes.of_str("#!/bin/sh\n$script\n"))?
+}
+
+fn terraform() -> bicuspid.config.Terraform { bicuspid.config.Terraform { dir: "/infra", plan: .None, log: .None } }
+
+/// A real plan, with a `terraform` that pulls `state`.
+fn is_latest(state: str) -> bicuspid.Fetched<bool> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    let desk = std.r#test.TempDir.with_prefix("plan")?
+    defer std.r#test.TempDir.close_quiet(move desk)
+    std.sys.Fs.write(desk.join("state"), std.bytes.of_str(state))?
+    install(desk.join("terraform"), "[ \"$$2 $$3\" = 'state pull' ] && cat \"$$(dirname \"$$0\")/state\"")?
+    Reader { tools: tools(desk.path())?, environment: environment() }.is_latest(terraform(), "crates/core/tests/terraform/small.tfplan")
+}
+
+test "a plan is compared with the state it was made on" {
+    provide { std.sys.Host } {
+        let state = std.sys.Fs.read_text("crates/core/tests/terraform/small.tfstate")?
+        assert is_latest(state)? is .Known(true)
+        assert is_latest(state.replace("\"serial\": 1", "\"serial\": 2"))? is .Known(false)
+        assert is_latest(state.replace("\"lineage\": \"", "\"lineage\": \"0"))? is .Known(false)
+        assert is_latest("")? is .Known(false)
+        assert is_latest("not a state")? is .Unavailable(_)
+    }
+}
+
+test "a plan in JSON does not say which state it was made on" {
+    provide { std.sys.Host } {
+        let reader = Reader { tools: tools(CLUSTER_PROGRAMS)?, environment: environment() }
+        assert reader.is_latest(terraform(), "/x/plan.json") is .Unavailable("JSON にした plan には、状態の版が入っていません")
+        assert why(try reader.read_plan(terraform(), "/x/tfplan")) == "plan のファイル /x/tfplan がありません"
+        assert why(try reader.review_plan(.None)) == "環境 production の設定に [environment.terraform] がありません"
+    }
+}
+
+test "the plan of the configuration is the one that is meant" {
+    let here = environment()
+    assert why(try change_of_plan(here, .None)) == "環境 production の設定に [environment.terraform] がありません"
+    here.terraform = .Some(terraform())
+    assert why(try change_of_plan(here, .None)) == "plan がありません。設定の terraform.plan に書くか、--plan で指定してください"
+    here.terraform = .Some(bicuspid.config.Terraform { dir: "/infra", plan: .Some("/infra/tfplan"), log: .None })
+    assert change_of_plan(here, .None)? is .Terraform(with) && with.plan == "/infra/tfplan"
+    assert change_of_plan(here, .Some("/other"))? is .Terraform(with) && with.plan == "/other"
+}
+
+fn shown(checks: Vec<bicuspid.doctor.Check>) -> Vec<str> {
+    [match one.result { .Ok(text) => "✓ ${one.name}: $text", .Err(text) => "✗ ${one.name}: $text" } for one in checks]
+}
+
+test "a diagnosis goes through everything a review needs" {
+    provide { std.sys.Host } {
+        let here = environment()
+        here.values = ["/missing.yaml"]
+        let checks = shown(Reader { tools: tools(CLUSTER_PROGRAMS)?, environment: here }.diagnose())
+        assert checks[..6] == [
+            "✓ kubectl: v1.36.1", "✓ helm: v4.1.0", "✓ チャート: crates/core/tests/cluster/bin", "✗ values: /missing.yaml がありません",
+            "✓ 接続先: https://127.0.0.1:6443", "✓ リリースの読み取り（secrets）: できます",
+        ]
+        assert checks[checks.len() - 2] == "✓ Pod ごとのセッション: 4 台の Pod の数を読めました"
+        assert checks[checks.len() - 1] == "✓ リリース: moqt revision 9（deployed）"
+    }
+}
+
+test "a diagnosis stops where nothing can be reached" {
+    provide { std.sys.Host } {
+        let here = environment()
+        here.server = .None
+        let none = bicuspid.exec.Tools { path: "/nonexistent", salt: bicuspid.hide.Salt {} }
+        let checks = shown(Reader { tools: none, environment: here }.diagnose())
+        assert checks[0] == "✗ kubectl: kubectl が見つかりません。インストールして PATH に入れてください"
+        assert checks[4].starts_with("✗ 本番の接続先の固定: 設定に server がありません。kubeconfig の gke が")
+        assert checks[5].starts_with("✗ 接続先: kubeconfig に context gke がありません: kubectl が見つかりません")
+        assert checks.len() == 6
+    }
+}

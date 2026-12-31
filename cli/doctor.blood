@@ -1,0 +1,17 @@
+namespace bicuspid.cli
+
+fn doctor(tools: bicuspid.exec.Tools, environment: bicuspid.config.Environment) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+    say("${environment.title()}（${environment.context} / ${environment.r#namespace}）\n")?
+    let code: u8 = 0
+    let reader = bicuspid.reader.Reader { tools, environment }
+    for check in reader.diagnose() {
+        match check.result {
+            .Ok(found) => say("✓ ${check.name}: $found\n")?,
+            .Err(why) => {
+                code = 1
+                say("✗ ${check.name}: $why\n")?
+            },
+        }
+    }
+    code
+}
