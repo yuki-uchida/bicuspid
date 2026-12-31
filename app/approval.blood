@@ -140,7 +140,7 @@ fn Resumed.open(folder: str) -> Resumed needs { std.sys.Fs, std.sys.Clock } fail
 }
 
 fn read(path: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    let bytes = std.sys.Fs.read(path) catch { e => fail bicuspid.Trouble { why: "$path を開けません: $e" } }
+    let bytes = std.sys.Fs.read(path) catch { e => fail bicuspid.Trouble.of_io(e).during("$path を開けません") }
     str.from_utf8(bytes) catch { std.Malformed { .. } => fail bicuspid.Trouble { why: "$path を開けません: UTF-8 ではありません" } }
 }
 

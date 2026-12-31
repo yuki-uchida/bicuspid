@@ -2,7 +2,7 @@
 namespace bicuspid.tf
 
 pub fn parse_shown(text: str) -> std.json.Value fails { bicuspid.Trouble } {
-    std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "terraform show の出力を JSON として読めません: $e" } }
+    std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "terraform show の出力を JSON として読めません: ${e.format()}" } }
 }
 
 /// `terraform show -json` of the state.

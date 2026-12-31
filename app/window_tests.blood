@@ -1,0 +1,292 @@
+/// The window as an operator uses it.
+namespace bicuspid.app
+
+test "a cutover from review to its end" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        seat.review()
+        seat.send(.Approve)
+        assert seat.reviewed().record is .Some(_)
+
+        let records = desk.records()?
+        assert records.len() == 4
+        for path in records {
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+            let text = std.sys.Fs.read_text(path)?
+            for secret in SECRETS { assert !text.contains(secret) }
+        }
+
+        seat.send(.Turn(.Live))
+        desk.apply()?
+        seat.send(.Refresh)
+        assert seat.space().live() is .Some(live) && live.release.revision == 10
+        assert seat.space().watch is .Some(watch) && watch.finished_at is .Some(_)
+        assert seat.space().follow is .Some(follow) && follow.broken is .None
+
+        // The recording goes on until the operator ends it.
+        desk.set_revision(11)?
+        seat.send(.Refresh)
+        seat.click("page/top/follow/stop-follow")
+        assert seat.space().follow is .None
+
+        // The recording plays without the cluster.
+        let recordings = [path.clone() for path in records if path.ends_with(".jsonl")]
+        seat.send(.Files(recordings))
+        assert seat.space().playback is .Some(playback) && playback.recording.states[playback.length() - 1].release.revision == 11
+    }
+}
+
+/// Another window leaves the recording alone while the first one is open.
+fn Desk.approve_and_leave(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns, std.test.Asserts } fails { std.sys.IoError } {
+    let seat = d.sit(.Some(d.config()))?
+    defer seat.leave()
+    seat.review()
+    seat.send(.Approve)
+    assert seat.space().follow is .Some(_)
+    let other = d.sit(.None)?
+    defer other.leave()
+    assert other.space().unfinished is .None
+}
+
+test "a watch goes on after the window was closed" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        desk.approve_and_leave()?
+        assert desk.recording()?.ended is .None
+
+        // The change goes through while nobody watches.
+        desk.apply()?
+        let seat = desk.sit(.None)?
+        defer seat.leave()
+        seat.send(.Turn(.Live))
+        seat.click("page/alerts/unfinished-buttons/resume")
+        seat.send(.Refresh)
+        assert seat.space().watch is .Some(watch) && watch.finished_at is .Some(_)
+        assert seat.space().follow is .Some(_) && seat.space().unfinished is .None
+        seat.send(.StopFollowing)
+        let recording = desk.recording()?
+        assert recording.ended is .Some(_)
+        assert recording.gaps.len() == 1
+    }
+}
+
+test "an unfinished watch is not dropped unasked" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        seat.review()
+        seat.send(.Approve)
+        let command = if seat.reviewed().record is .Some(record) { record.command.clone() } else { "" }
+        assert command.starts_with("find -L ") && command.contains(" --quiet -c ")
+        let first = if seat.space().follow is .Some(follow) { follow.folder.clone() } else { "" }
+
+        // The command stops being good when a file changes, and is good again after.
+        put("${desk.folder}/next.yaml", "# after\nmore: true\n")?
+        seat.send(.Refresh)
+        assert seat.reviewed().stale is .Some(stale) && stale.contains("next.yaml が変わりました")
+        assert !seat.shows(sheet(seat, "more/gate/told/go-live"))
+        put("${desk.folder}/next.yaml", "# after\n")?
+        seat.send(.Refresh)
+        assert seat.reviewed().stale is .None
+        assert seat.shows(sheet(seat, "more/gate/told/go-live"))
+
+        // A second review, before anything was applied. A folder is named by
+        // the second.
+        std.sys.Clock.sleep(std.time.millis(1100))
+        seat.send(.Review)
+        assert seat.accept_all() > 0
+        seat.click(sheet(seat, "more/gate/ask/approve"))
+        assert seat.reviewed().record is .None && seat.reviewed().replaces
+        // The page of the first change still speaks of the first one.
+        assert seat.space().watched is .Some(_)
+        assert seat.space().follow is .Some(follow) && follow.folder == first
+        seat.click(sheet(seat, "more/gate/ask/approve"))
+        assert seat.reviewed().record is .Some(_)
+        assert seat.space().follow is .Some(follow) && follow.folder != first
+        let ended = bicuspid.recording.Recording.parse(read("$first/${bicuspid.recording.FILE_NAME}")?)?.ended
+        assert ended is .Some(ended) && ended.contains("次の変更")
+    }
+}
+
+test "the command needs every point and a name" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        seat.click("page/header/pages/pages/#1")
+        seat.click(sheet(seat, "body/ask/review"))
+        seat.send(.Reviewer("Aoi"))
+        // The button does nothing, and neither does whoever goes around it.
+        assert seat.press(sheet(seat, "more/gate/ask/approve")).is_empty()
+        seat.send(.Approve)
+        assert seat.refusal().contains("確認していない項目")
+        assert seat.accept_all() > 0
+        seat.send(.Reviewer("  "))
+        assert seat.press(sheet(seat, "more/gate/ask/approve")).is_empty()
+        seat.send(.Approve)
+        assert seat.refusal().contains("名前")
+        assert desk.records()?.is_empty()
+    }
+}
+
+test "a review that is out of date hands out nothing" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        // Someone edits the values between the review and the approval.
+        seat.review()
+        put("${desk.folder}/next.yaml", "# after\nmore: true\n")?
+        seat.send(.Approve)
+        assert seat.refusal().contains("next.yaml が変わりました")
+
+        // Someone else applies something.
+        seat.send(.Review)
+        assert seat.accept_all() > 0
+        desk.set_revision(10)?
+        seat.send(.Refresh)
+        seat.send(.Approve)
+        assert seat.refusal().contains("revision が 9 から 10")
+        assert desk.records()?.is_empty()
+    }
+}
+
+test "a lost cluster is never shown as current" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        assert seat.space().lost is .None
+        let seen = if seat.space().live() is .Some(live) { live.taken_at.ns } else { 0 }
+        assert seen > 0
+        std.sys.Fs.remove("${desk.folder}/bin/kubectl")?
+        seat.send(.Refresh)
+        assert seat.space().live() is .Some(live) && live.taken_at.ns == seen
+        assert seat.space().lost is .Some(lost) && lost.contains("kubectl")
+        seat.click("page/top/diagnose")
+        assert seat.space().checks is .Ready(checks) && checks[0].result is .Err(_)
+    }
+}
+
+/// The log of the last apply stays where it is until the next one starts.
+test "an earlier apply is not taken for this one" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        desk.configure("[environment.terraform]\ndir = \"infra\"\nlog = \"apply.jsonl\"\n")?
+        let log = std.sys.Fs.read_text("$TERRAFORM/apply-failed.jsonl")?
+        put("${desk.folder}/apply.jsonl", log)?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        // Nor before Bicuspid was opened.
+        assert seat.space().progress is .Some(_) && seat.space().current_progress() is .None
+        seat.review()
+        seat.send(.Approve)
+        assert seat.space().follow is .Some(_) && seat.space().current_progress() is .None
+        put("${desk.folder}/apply.jsonl", log.replace("\"@timestamp\":\"2026-", "\"@timestamp\":\"2200-"))?
+        seat.send(.Refresh)
+        assert seat.space().current_progress() is .Some(_)
+    }
+}
+
+/// What was clicked last is gone with its page.
+test "shortcuts survive what had the focus" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        desk.configure("[environment.terraform]\ndir = \"infra\"\n")?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        seat.send(.Turn(.Change))
+        seat.click(sheet(seat, "body/draft/kind/#1"))
+        let pages: Vec<(u32, Page)> = [('3', .Live), ('1', .Now), ('2', .Change)]
+        for one in pages {
+            for msg in move seat.input(.Key { key: .Char { ch: one.0 }, mods: ui.Mods { cmd: true } }) { seat.send(move msg) }
+            assert seat.app.page == one.1
+        }
+    }
+}
+
+test "it can be practised without any configuration" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.None)?
+        defer seat.leave()
+        seat.click("page/welcome/inside/buttons/exercise")
+        assert seat.space().playback is .Some(_)
+        seat.send(.Turn(.Live))
+        for _ in 0..14 { seat.click("page/foot/foot/trend/player/controls/step") }
+        assert seat.space().watch is .Some(watch) && watch.is_finished()
+        // A saved review is not a way around a review of the cluster as it is now.
+        seat.send(.Turn(.Change))
+        seat.send(.Approve)
+        assert seat.refusal().contains("保存した確認")
+        assert desk.records()?.is_empty()
+    }
+}
+
+test "it remembers the configuration and the name" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.Some(desk.config()))?
+        seat.review()
+        seat.send(.Approve)
+        seat.leave()
+        let again = desk.sit(.None)?
+        defer again.leave()
+        assert again.space().title == "東京本番"
+        assert again.app.settings.reviewer == "Aoi"
+    }
+}
+
+test "a configuration with a mistake is explained" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        put(desk.config(), "schema = 1\nenvironmnt = []\n")?
+        let seat = desk.sit(.Some(desk.config()))?
+        defer seat.leave()
+        assert seat.shows("page/welcome/inside/config-error")
+        assert seat.app.current() is .None
+        assert seat.app.config_error is .Some(error) && error.contains("environmnt")
+    }
+}
+
+test "the pictures stand still when asked" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("desk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.furnish(folder.path())?
+        let seat = desk.sit(.Some(desk.config()))?
+        assert !seat.app.is_still() && seat.app.is_moving()
+        seat.click("sidebar/commands/others/motion")
+        assert seat.app.stage.is_still && !seat.app.is_moving()
+        seat.leave()
+        // Also after the next start.
+        let again = desk.sit(.None)?
+        defer again.leave()
+        assert again.app.stage.is_still
+    }
+}
