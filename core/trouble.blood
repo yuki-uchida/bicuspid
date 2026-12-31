@@ -12,3 +12,8 @@ pub fn Trouble.during(t: Trouble, doing: str) -> Trouble { Trouble { why: "$doin
 
 /// Why a file cannot be used, with its path.
 pub fn Trouble.of_io(e: std.sys.IoError) -> Trouble { Trouble { why: "$e" } }
+
+/// Why it did not work with a file that `doing` names already.
+pub fn Trouble.of_file(doing: str, e: std.sys.IoError) -> Trouble {
+    Trouble { why: "$doing: ${std.sys.IoError { path: "", kind: e.kind }}" }
+}

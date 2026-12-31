@@ -1,0 +1,246 @@
+/// Checks what stands in `bicuspid.toml` before anything is read from it. A
+/// mistake is shown at its place, in the words of the TOML library of Rust.
+namespace bicuspid.config
+
+struct Field { name: str, kind: Kind, required: bool = false }
+
+@derive(Copy)
+enum Kind {
+    Version, Text, Path, Flag,
+    Paths,
+    Environments,
+    Load,
+    Terraform,
+}
+
+const ROOT: [Field; 2] = [Field { name: "schema", kind: .Version, required: true }, Field { name: "environment", kind: .Environments }]
+const ENVIRONMENT: [Field; 11] = [
+    Field { name: "name", kind: .Text, required: true },
+    Field { name: "label", kind: .Text },
+    Field { name: "production", kind: .Flag },
+    Field { name: "context", kind: .Text, required: true },
+    Field { name: "server", kind: .Text },
+    Field { name: "namespace", kind: .Text, required: true },
+    Field { name: "release", kind: .Text, required: true },
+    Field { name: "chart", kind: .Path, required: true },
+    Field { name: "values", kind: .Paths },
+    Field { name: "load", kind: .Load },
+    Field { name: "terraform", kind: .Terraform },
+]
+const PROMETHEUS: [Field; 4] = [
+    Field { name: "name", kind: .Text, required: true },
+    Field { name: "service", kind: .Text, required: true },
+    Field { name: "query", kind: .Text, required: true },
+    Field { name: "rate", kind: .Flag },
+]
+const TERRAFORM: [Field; 3] = [Field { name: "dir", kind: .Path, required: true }, Field { name: "plan", kind: .Path }, Field { name: "log", kind: .Path }]
+
+/// From the document to a value: the name of a member, or the number of an item.
+@derive(Eq)
+enum Step { Member { name: str }, Item { at: u64 } }
+
+struct Mistake {
+    path: Vec<Step>
+    what: str
+    /// The name is wrong, not what it stands for.
+    is_name: bool = false
+}
+
+fn below(path: Vec<Step>, move step: Step) -> Vec<Step> {
+    let longer = path.clone()
+    longer.push(move step)
+    longer
+}
+
+fn check_table(v: toml.Value, path: Vec<Step>, fields: [Field], expected: str) fails { Mistake } {
+    let .Table(entries) = v else { fail mistaken(v, path, expected) }
+    let names = [one.key.clone() for one in entries]
+    names.sort()
+    for name in names {
+        let place = below(path, .Member(name.clone()))
+        let at = fields.find_index({ field => field.name == name }) ?? fields.len()
+        if at == fields.len() {
+            let known = std.text.join(["`${field.name}`" for field in fields], if fields.len() == 2 { " or " } else { ", " })
+            fail Mistake { path: move place, what: "unknown field `$name`, expected ${if fields.len() == 2 { "" } else { "one of " }}$known", is_name: true }
+        }
+        if v.get(name) is .Some(value) { check(value, place, fields[at].kind)? }
+    }
+    for field in fields {
+        if field.required && !names.contains(field.name) { fail Mistake { path: path.clone(), what: "missing field `${field.name}`" } }
+    }
+}
+
+fn check(v: toml.Value, path: Vec<Step>, kind: Kind) fails { Mistake } {
+    match kind {
+        .Version => {
+            let .Int(n) = v else { fail mistaken(v, path, "u32") }
+            if n < 0 || n > 4294967295 { fail Mistake { path: path.clone(), what: "invalid value: integer `$n`, expected u32" } }
+        },
+        .Text => if !(v is .Str(_)) { fail mistaken(v, path, "a string") },
+        .Path => if !(v is .Str(_)) { fail mistaken(v, path, "path string") },
+        .Flag => if !(v is .Bool(_)) { fail mistaken(v, path, "a boolean") },
+        .Paths => {
+            let .Array(items) = v else { fail mistaken(v, path, "a sequence") }
+            for i in 0..items.len() { check(items[i], below(path, .Item(i)), .Path)? }
+        },
+        .Environments => {
+            let .Array(items) = v else { fail mistaken(v, path, "a sequence") }
+            for i in 0..items.len() { check_table(items[i], below(path, .Item(i)), ENVIRONMENT, "struct Environment")? }
+        },
+        .Load => check_load(v, path)?,
+        .Terraform => check_table(v, path, TERRAFORM, "struct Terraform")?,
+    }
+}
+
+fn check_load(v: toml.Value, path: Vec<Step>) fails { Mistake } {
+    let .Table(entries) = v else { fail mistaken(v, path, "internally tagged enum LoadSource") }
+    let source = below(path, .Member("source"))
+    let .Some(tag) = v.get("source") else { fail Mistake { path: path.clone(), what: "missing field `source`" } }
+    let .Str(tag) = tag else { fail mistaken(tag, source, "variant identifier") }
+    match tag {
+        "moq-wasm" => {},
+        "prometheus" => {
+            let rest = [one.clone() for one in entries if one.key != "source"]
+            // The library no longer knew where in the table it was.
+            check_table(.Table(move rest), path, PROMETHEUS, "") catch { e => fail Mistake { path: path.clone(), what: e.what.clone() } }
+        },
+        _ => fail Mistake { path: move source, what: "unknown variant `$tag`, expected `prometheus` or `moq-wasm`" },
+    }
+}
+
+fn mistaken(v: toml.Value, path: Vec<Step>, expected: str) -> Mistake {
+    let found = match v {
+        .Str(text) => "string ${std.text.fmt_quoted(text)}",
+        .Int(n) => "integer `$n`",
+        .Float(n) => "floating point `$n`",
+        .Bool(b) => "boolean `$b`",
+        .Array(_) => "sequence",
+        .DateTime { .. } | .Table(_) => "map",
+    }
+    Mistake { path: path.clone(), what: "invalid type: $found, expected $expected" }
+}
+
+/// Where something stands in the text.
+struct Spot { path: Vec<Step>, name: toml.Span, value: toml.Span }
+
+fn spots(text: str) -> Vec<Spot> {
+    let found: Vec<Spot> = []
+    let document = toml.parse_cst_bytes_with(std.bytes.of_str(text), .V1_1) catch { toml.Error { .. } => return found }
+    for section in document.sections {
+        let path: Vec<Step> = []
+        for i in 0..section.addr.len() {
+            path.push(.Member(section.addr[i].key.clone()))
+            let is_last = i + 1 == section.addr.len()
+            let name = section.header_keys[i].span
+            let whole = toml.Span { start: section.header_indent_span.end, end: end_of_header(text, section) }
+            found.push(Spot { path: path.clone(), name, value: name })
+            if section.addr[i].aot_index is .Some(at) { path.push(.Item(at)) }
+            if is_last { found.push(Spot { path: path.clone(), name, value: whole }) }
+        }
+        for item in section.items {
+            if item is .Entry(entry) { spots_of(path, entry.keys, entry.value_span, entry.value, mut found) }
+        }
+    }
+    found
+}
+
+fn spots_of(under: Vec<Step>, keys: Vec<toml.KeySegment>, span: toml.Span, value: toml.CstValue, mut found: Vec<Spot>) {
+    let path = under.clone()
+    for i in 0..keys.len() {
+        path.push(.Member(keys[i].name.clone()))
+        found.push(Spot { path: path.clone(), name: keys[i].span, value: if i + 1 == keys.len() { span } else { keys[i].span } })
+    }
+    spots_in(path, value, mut found)
+}
+
+fn spots_in(path: Vec<Step>, value: toml.CstValue, mut found: Vec<Spot>) {
+    match value {
+        .Scalar(_) => {},
+        .Array(array) => {
+            for i in 0..array.items.len() {
+                let one = below(path, .Item(i))
+                let span = array.items[i].value_span
+                found.push(Spot { path: one.clone(), name: span, value: span })
+                spots_in(one, array.items[i].value, mut found)
+            }
+        },
+        .InlineTable(table) => for one in table.entries { spots_of(path, one.keys, one.value_span, one.value, mut found) },
+    }
+}
+
+/// Without the comment and the spaces that follow.
+fn end_of_header(text: str, section: toml.CstSection) -> u64 {
+    let end = match section.header_inline_comment { .Some(comment) => comment.start, .None => section.header_eol_span.start }
+    let start = section.header_indent_span.end
+    start + text[start..end].trim_end().len()
+}
+
+fn place_of(text: str, m: Mistake) -> toml.Span {
+    for spot in spots(text) {
+        if spot.path == m.path { return if m.is_name { spot.name } else { spot.value } }
+    }
+    toml.Span { start: 0, end: 0 }
+}
+
+/// In characters, as the carets below them.
+fn width(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// The line with the mistake, and what is wrong with it.
+fn shown(text: str, place: toml.Span, what: str) -> str {
+    let before = text[..place.start].clone()
+    let start = match (try before.rfind("\n")).ok() { .Some(at) => at + 1, .None => 0 }
+    let line = text[start..].clone()
+    if (try line.find("\n")).ok() is .Some(at) { line = line[..at].clone() }
+    let number = "${before.split("\n").len()}"
+    let margin = " ".repeat(number.len())
+    let end = std.num.min(place.end, start + line.len())
+    let column = width(text[start..place.start])
+    let carets = if end > place.start { width(text[place.start..end]) } else { 1 }
+    "TOML parse error at line $number, column ${column + 1}\n$margin |\n$number | $line\n$margin | ${" ".repeat(column)}${"^".repeat(carets)}\n$what\n"
+}
+
+/// Everything the file may say, once nothing in it is wrong.
+fn read(text: str) -> Vec<Environment> fails { bicuspid.Trouble } {
+    let document = toml.parse(text) catch {
+        e => fail bicuspid.Trouble { why: shown(text, toml.Span { start: e.offset, end: e.offset }, e.msg) },
+    }
+    check_table(document, [], ROOT, "struct Config") catch {
+        m => fail bicuspid.Trouble { why: shown(text, place_of(text, m), m.what) },
+    }
+    let schema = document.get_int("schema") ?? 0
+    if schema != 1 { fail bicuspid.Trouble { why: "schema は 1 だけに対応しています（$schema でした）" } }
+    let environments = document.get_array("environment") ?? []
+    [environment_of(one) for one in environments]
+}
+
+fn text_of(v: toml.Value, name: str) -> str { v.get_str(name) ?? "" }
+
+fn path_of(v: toml.Value) -> str { match v { .Str(path) => path.clone(), _ => "" } }
+
+fn environment_of(v: toml.Value) -> Environment {
+    Environment {
+        name: text_of(v, "name"),
+        label: v.get_str("label"),
+        production: v.get_bool("production") ?? false,
+        context: text_of(v, "context"),
+        server: v.get_str("server"),
+        r#namespace: text_of(v, "namespace"),
+        release: text_of(v, "release"),
+        chart: text_of(v, "chart"),
+        values: [path_of(one) for one in v.get_array("values") ?? []],
+        load: match v.get("load") { .Some(load) => .Some(load_of(load)), .None => .None },
+        terraform: match v.get("terraform") {
+            .Some(t) => .Some(Terraform { dir: text_of(t, "dir"), plan: t.get_str("plan"), log: t.get_str("log") }),
+            .None => .None,
+        },
+    }
+}
+
+fn load_of(v: toml.Value) -> LoadSource {
+    if text_of(v, "source") == "moq-wasm" { return .MoqWasm }
+    .Prometheus { name: text_of(v, "name"), service: text_of(v, "service"), query: text_of(v, "query"), rate: v.get_bool("rate") ?? false }
+}
