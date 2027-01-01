@@ -1,0 +1,149 @@
+/// How far the cluster has come towards the reviewed change.
+namespace bicuspid.watch
+
+pub fn Watch.steps(w: Watch) -> Vec<Step> {
+    let .Some(plan) = w.plan else { return [] }
+    let applied = w.is_applied()
+    let as_reviewed = w.is_as_reviewed()
+    let steps: Vec<Step> = [w.apply(applied, as_reviewed)]
+    let revision = w.last.release.revision
+    let earlier = ["$stranger" for stranger in w.strangers if stranger != revision]
+    if earlier.len() > 0 {
+        steps.push(Step {
+            kind: .Stranger,
+            title: "確認していない適用",
+            state: .DoneBadly,
+            detail: "見守っている間に、確認した変更と違う revision ${std.text.join(earlier, "・")} が適用されました。だれが何を適用したかを確かめます",
+        })
+    }
+    for workload in plan.started() {
+        let (state, detail) = if as_reviewed is .Some(false) {
+            (StepState.Unknown, "いまの Pod は、確認した変更のものではないので比べられません")
+        } else if applied { rollout(w.last, workload) } else { (StepState.Waiting, "${workload.replicas - kept(workload)} 台") }
+        steps.push(Step { kind: .Start, title: "${workload.id.name} が全台 Ready", state, detail: move detail })
+    }
+    let working = if applied { StepState.Doing } else { StepState.Waiting }
+    for workload in plan.shrunk() {
+        let there = pods(w.last, workload.id)
+        steps.push(Step {
+            kind: .Stop,
+            title: "${workload.id.name} が ${workload.replicas} 台に減る",
+            state: if applied && there <= workload.replicas { .Done } else { working },
+            detail: "いま $there 台",
+        })
+    }
+    for id in plan.stopped() {
+        let there = pods(w.last, id)
+        if w.counted.contains(id) {
+            let (state, detail) = w.leaving(id, there, working)
+            steps.push(Step { kind: .Leave, title: "${id.name} の${w.measure()}が移動", state, detail: move detail })
+        }
+        steps.push(Step { kind: .Stop, title: "${id.name} が停止", state: if there == 0 { .Done } else { working }, detail: "残り $there 台" })
+    }
+    // Whoever was cut off has to come back on their own.
+    if w.arrival() is .Some(arrival) {
+        let measure = w.measure()
+        let (state, detail) = match (arrival.now, arrival.was) {
+            (.Some(now), .Some(was)) => (if w.arrived { StepState.Done } else { working }, "$now ${measure}（切り替え前は $was）"),
+            _ => (StepState.Unknown, "${measure}が分かりません"),
+        }
+        steps.push(Step { kind: .Arrive, title: "${measure}が ${arrival.to} に移る", state, detail: move detail })
+    }
+    steps
+}
+
+fn Watch.apply(w: Watch, applied: bool, as_reviewed: Option<bool>) -> Step {
+    let revision = w.last.release.revision
+    let (state, detail) = if as_reviewed is .Some(false) {
+        (StepState.Problem, "revision $revision の内容は、確認した変更と違います。だれが何を適用したかを確かめ、「変更」で確認し直します")
+    } else if applied {
+        (StepState.Done, "revision $revision")
+    } else if w.applied {
+        (StepState.Problem, "適用した後に、台数やイメージの指定が確認した内容から変わりました")
+    } else if as_reviewed is .Some(_) {
+        (StepState.Doing, "Helm が revision $revision を適用しています")
+    } else {
+        (StepState.Waiting, "適用を待っています")
+    }
+    Step { kind: .Apply, title: "変更を適用", state, detail: move detail }
+}
+
+fn pods(live: bicuspid.live.Live, id: bicuspid.Id) -> u64 { live.pods.count({ pod => pod.is_of(id) }) }
+
+/// Whether what a stopping workload carries has moved on.
+fn Watch.leaving(w: Watch, id: bicuspid.Id, there: u64, working: StepState) -> (StepState, str) {
+    let measure = w.measure()
+    if there > 0 {
+        let .Some(left) = w.last.total_load(id) else { return (.Unknown, "${measure}が分かりません") }
+        return (if left == 0 { .Done } else { working }, "残り $left $measure")
+    }
+    if w.is_rate() { return (.Done, "停止しました") }
+    let left: Option<u64> = w.left.lookup(id) ?? .None
+    let .Some(left) = left else {
+        return (.Unknown, "停止しましたが、移れたかどうかは分かりません。移る先の${measure}の数で確かめます")
+    }
+    let hands_over = w.drain_secs(id) is .Some(_)
+    if left == 0 {
+        return (.Done, if !w.served.contains(id) { "${measure}はありませんでした" } else if hands_over { "すべて移ってから停止しました" } else { "停止の直前の${measure}は 0 でした" })
+    }
+    if hands_over {
+        (.DoneBadly, "停止の直前に $left ${measure}が残っていました。移れずに切断された可能性があります")
+    } else {
+        (.Done, "停止の直前に $left ${measure}が残っていました。切れた分は、つなぎ直しになります")
+    }
+}
+
+/// How many Pods of a StatefulSet do not get the new template. They are the
+/// first ones.
+fn kept(workload: bicuspid.topology.Workload) -> u64 {
+    if workload.is_stateful() { std.num.min(workload.partition, workload.replicas) } else { 0 }
+}
+
+/// The number at the end of `db-0`.
+fn ordinal(name: str) -> Option<u64> {
+    let from = try { name.rfind("-")? + 1 } catch { NotFound => 0 }
+    (try name[from..].parse_u64()).ok()
+}
+
+/// How far the new Pods of a workload have taken over.
+fn rollout(live: bicuspid.live.Live, workload: bicuspid.topology.Workload) -> (StepState, str) {
+    let first = kept(workload)
+    let wanted = workload.replicas - first
+    let ready: u64 = 0
+    let old: u64 = 0
+    let trouble: Option<str> = .None
+    for pod in live.pods {
+        if !pod.is_of(workload.id) || ordinal(pod.name) is .Some(number) && number < first { continue }
+        if pod.terminating || !pod.is_up_to_date(workload) {
+            old += 1
+            continue
+        }
+        if pod.ready { ready += 1 }
+        if trouble is .None && pod.problem is .Some(problem) { trouble = .Some("${pod.name}: ${bicuspid.live.in_short(problem)}") }
+    }
+    if ready >= wanted && old == 0 { return (.Done, "$ready / $wanted 台") }
+    if trouble is .Some(trouble) { return (.Problem, trouble.clone()) }
+    if live.is_overdue(workload.id) { return (.Problem, "期限までに入れ替えが終わりませんでした") }
+    (.Doing, if old == 0 { "$ready / $wanted 台" } else { "$ready / $wanted 台。前の Pod が $old 台残っています" })
+}
+
+/// Whether the cluster runs what the manifests ask for, as far as the numbers,
+/// the images and the addresses tell.
+fn is_alike(now: bicuspid.topology.Topology, after: bicuspid.topology.Topology, manifests: bicuspid.Manifests) -> bool {
+    let scaled = bicuspid.rules.autoscaled(manifests)
+    let own = now.running()
+    let wanted = after.running()
+    if own.len() != wanted.len() || now.services.len() != after.services.len() { return false }
+    for i in 0..own.len() {
+        let (a, b) = (own[i], wanted[i])
+        if a.id != b.id || a.image != b.image { return false }
+        if a.replicas != b.replicas && !scaled.any({ one => one.id == a.id }) { return false }
+    }
+    for i in 0..now.services.len() {
+        if now.services[i].name != after.services[i].name || now.services[i].targets != after.services[i].targets { return false }
+    }
+    let ingresses = [(entry.id.clone(), entry.services.clone()) for entry in now.entries if entry.id.kind == "Ingress"]
+    let doors = [(led.door.clone(), led.to.clone()) for led in now.doors()]
+    ingresses == [(entry.id.clone(), entry.services.clone()) for entry in after.entries if entry.id.kind == "Ingress"]
+        && doors == [(led.door.clone(), led.to.clone()) for led in after.doors()]
+}

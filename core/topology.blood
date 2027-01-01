@@ -1,0 +1,853 @@
+/// What a release runs, how connections come in, and who calls whom. Read from
+/// what Kubernetes defines, so it holds for any chart.
+namespace bicuspid.topology
+
+@derive(Eq)
+pub struct Workload {
+    pub id: bicuspid.Id
+    pub replicas: u64
+    pub image: str
+    /// Of its Pods.
+    pub labels: bicuspid.Named<str>
+    pub node_selector: bicuspid.Named<str>
+    pub requests: bicuspid.live.Resources
+    /// Its Pods share no node with those that have these labels.
+    pub apart: Option<bicuspid.Named<str>>
+    /// Two Pods with the same one never share a node.
+    pub host_ports: Vec<u64>
+    pub min_zones: Option<u64>
+    pub rollout: Rollout
+    /// The Pods of a StatefulSet below this number keep the old template.
+    pub partition: u64
+    pub grace_secs: u64
+    pub template: std.json.Value
+}
+
+/// How new Pods take over from old ones.
+@derive(Copy, Eq)
+pub enum Rollout {
+    /// All of them stop before the first new one starts.
+    Recreate,
+    /// At most `surge` more, and `unavailable` fewer, than there should be.
+    Rolling { surge: u64, unavailable: u64 },
+    /// They stay as they are until somebody deletes them.
+    OnDelete,
+}
+
+@derive(Eq)
+pub struct Port {
+    pub number: u64
+    pub name: Option<str>
+    pub protocol: str
+    /// The port in the Pods: a name they have to give it, or a number.
+    pub to: str
+    pub targets: Vec<bicuspid.Id>
+}
+
+/// What clients know it by.
+pub fn Port.is_same(p: Port, other: Port) -> bool { p.number == other.number && p.protocol == other.protocol }
+
+@derive(Eq)
+pub struct Service {
+    pub name: str
+    pub kind: str
+    pub selector: bicuspid.Named<str>
+    /// It leads to this Pod only.
+    pub pod: Option<str>
+    pub is_headless: bool
+    pub client_ip_affinity: bool
+    pub ports: Vec<Port>
+    /// What any of its ports leads to.
+    pub targets: Vec<bicuspid.Id>
+}
+
+/// An Ingress, or a Service that is no part of one.
+@derive(Eq)
+pub struct Entry {
+    pub id: bicuspid.Id
+    /// Otherwise it is a Service that nobody in the release calls.
+    pub is_outside: bool
+    pub services: Vec<str>
+    pub ports: Vec<u64>
+    pub hosts: Vec<str>
+    /// Where each of its ports or paths leads.
+    pub ways: bicuspid.Named<Vec<bicuspid.Id>>
+}
+
+/// One port of a Service, or one path of an Ingress. Each can break alone.
+@derive(Eq, Ord)
+pub struct Door { pub id: bicuspid.Id, pub way: str }
+
+impl std.Show for Door {
+    fn show(x: Self, mut s: str) {
+        s.push("${x.id}")
+        s.push(if x.id.kind == "Service" { ":" } else { " " })
+        s.push(x.way)
+    }
+}
+
+/// A door, and the workloads it leads to.
+pub struct Led { pub door: Door, pub to: Vec<bicuspid.Id> }
+
+/// A workload, and a Service that its settings name.
+@derive(Eq, Ord)
+pub struct Call { pub from: bicuspid.Id, pub service: str }
+
+/// Everything in it is sorted, by its id or its name.
+@derive(Eq)
+pub struct Topology {
+    pub workloads: Vec<Workload>
+    pub services: Vec<Service>
+    /// Where connections come in.
+    pub entries: Vec<Entry>
+    pub calls: Vec<Call>
+}
+
+/// Whether Pods of this kind run until somebody stops them.
+pub fn is_workload(kind: str) -> bool {
+    kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet"
+}
+
+/// What the scheduler looks for on a node. A container that only has a limit
+/// asks for as much.
+pub fn requests(pod: std.json.Value) -> bicuspid.live.Resources {
+    let sum = bicuspid.live.Resources {}
+    for container in bicuspid.json.list(pod, "containers") {
+        sum.cpu_millis += (asked(container, "cpu") * 1000.0).to_u64()
+        sum.memory += asked(container, "memory").to_u64()
+    }
+    sum
+}
+
+fn asked(container: std.json.Value, name: str) -> f64 {
+    let found: Option<view std.json.Value> = match bicuspid.json.at(container, "resources/requests/$name") {
+        .Some(found) if !found.is_null() => .Some(found),
+        _ => bicuspid.json.at(container, "resources/limits/$name"),
+    }
+    let .Some(found) = found else { return 0.0 }
+    if found.as_str_view() is .Some(text) { bicuspid.live.quantity(text) ?? 0.0 } else { found.as_f64() ?? 0.0 }
+}
+
+fn Workload.of(object: bicuspid.Object, live: Option<view bicuspid.live.Live>) -> Workload {
+    let template = match bicuspid.json.at(object.value, "spec/template") {
+        .Some(found) => found.to_owned(),
+        .None => std.json.Value.Null,
+    }
+    let pod = match template.get_view("spec") { .Some(pod) => pod.to_owned(), .None => std.json.Value.Null }
+    let node_selector = node_selector(pod)
+    let requests = requests(pod)
+    let labels = bicuspid.live.labels(bicuspid.json.at(template, "metadata/labels"))
+    let replicas = replicas(object, live, node_selector, requests)
+    let min_zones: Option<u64> = .None
+    for constraint in bicuspid.json.list(pod, "topologySpreadConstraints") {
+        if min_zones is .None { min_zones = bicuspid.json.number(constraint, "minDomains") }
+    }
+    Workload {
+        id: object.id.clone(),
+        replicas,
+        image: match bicuspid.json.list(pod, "containers").get_view(0) {
+            .Some(first) => bicuspid.json.text_of(first, "image"),
+            .None => "",
+        },
+        apart: keeps_apart(pod, labels),
+        host_ports: host_ports(pod),
+        min_zones,
+        rollout: Rollout.of(object.id.kind, object.value, replicas),
+        partition: bicuspid.json.number(object.value, "spec/updateStrategy/rollingUpdate/partition") ?? 0,
+        grace_secs: bicuspid.json.number(pod, "terminationGracePeriodSeconds") ?? 30,
+        labels: move labels,
+        node_selector: move node_selector,
+        requests,
+        template: move template,
+    }
+}
+
+pub fn node_selector(pod: std.json.Value) -> bicuspid.Named<str> { bicuspid.live.labels(pod.get_view("nodeSelector")) }
+
+fn host_ports(pod: std.json.Value) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let on_host = bicuspid.json.is_true(pod, "hostNetwork")
+    for container in bicuspid.json.list(pod, "containers") {
+        for port in bicuspid.json.list(container, "ports") {
+            let own = bicuspid.json.number(port, "hostPort")
+            if own is .None && on_host { own = bicuspid.json.number(port, "containerPort") }
+            if own is .Some(number) { found.push(number) }
+        }
+    }
+    bicuspid.distinct(move found)
+}
+
+/// The labels of a rule that keeps Pods like this one on nodes of their own.
+fn keeps_apart(pod: std.json.Value, own: bicuspid.Named<str>) -> Option<bicuspid.Named<str>> {
+    for rule in bicuspid.json.list(pod, "affinity/podAntiAffinity/requiredDuringSchedulingIgnoredDuringExecution") {
+        if !bicuspid.json.is(rule, "topologyKey", "kubernetes.io/hostname") { continue }
+        let labels = bicuspid.live.labels(bicuspid.json.at(rule, "labelSelector/matchLabels"))
+        if selects(labels, own) { return .Some(labels) }
+    }
+    .None
+}
+
+/// How many Pods there should be. What the chart leaves out, an autoscaler or
+/// the number of nodes decides, so the cluster has the answer.
+fn replicas(object: bicuspid.Object, live: Option<view bicuspid.live.Live>, labels: bicuspid.Named<str>, requests: bicuspid.live.Resources) -> u64 {
+    let is_per_node = object.id.kind == "DaemonSet"
+    let path = if is_per_node { "status/desiredNumberScheduled" } else { "spec/replicas" }
+    if bicuspid.json.number(object.value, path) is .Some(wanted) { return wanted }
+    let .Some(live) = live else { return 1 }
+    if live.objects.get(object.id.kind, object.id.name) is .Some(actual) && bicuspid.json.number(actual, path) is .Some(wanted) { return wanted }
+    if !is_per_node { return 1 }
+    let .Known(nodes) = live.nodes else { return 1 }
+    nodes.fold(0) { n, node => if node.takes(labels, requests) { n + 1 } else { n } }
+}
+
+fn Rollout.of(kind: str, object: std.json.Value, replicas: u64) -> Rollout {
+    let is_deployment = kind == "Deployment"
+    let path = if is_deployment { "spec/strategy" } else { "spec/updateStrategy" }
+    match bicuspid.json.text_of(object, "$path/type") {
+        "Recreate" => return .Recreate,
+        "OnDelete" => return .OnDelete,
+        _ => {}
+    }
+    let surge = share(bicuspid.json.at(object, "$path/rollingUpdate/maxSurge"), replicas, true)
+    let unavailable = share(bicuspid.json.at(object, "$path/rollingUpdate/maxUnavailable"), replicas, kind == "DaemonSet")
+    let surge = surge ?? if is_deployment { (replicas + 3) / 4 } else { 0 }
+    let unavailable = unavailable ?? if is_deployment { replicas / 4 } else { 1 }
+    // Kubernetes does this, or nothing would ever move.
+    if surge == 0 { unavailable = std.num.max(unavailable, 1) }
+    .Rolling { surge, unavailable }
+}
+
+/// A number, or a share of `whole` such as `25%`.
+fn share(value: Option<view std.json.Value>, whole: u64, round_up: bool) -> Option<u64> {
+    let .Some(value) = value else { return .None }
+    if value.as_u64() is .Some(number) { return .Some(number) }
+    let .Some(text) = value.as_str_view() else { return .None }
+    if !text.ends_with("%") { return .None }
+    let .Some(percent) = as_number(text[..text.len() - 1]) else { return .None }
+    let part = whole * percent
+    .Some(if round_up { (part + 99) / 100 } else { part / 100 })
+}
+
+/// Its Pods have names that do not change.
+pub fn Workload.is_stateful(w: Workload) -> bool { w.id.kind == "StatefulSet" }
+
+pub fn Workload.version(w: Workload) -> str { version(w.image) }
+
+/// Two of its Pods never share a node.
+pub fn Workload.is_one_per_node(w: Workload) -> bool {
+    w.id.kind == "DaemonSet" || w.apart is .Some(_) || w.host_ports.len() > 0
+}
+
+/// A Pod of this cannot run where a Pod of `other` does.
+pub fn Workload.avoids(w: Workload, other: Workload) -> bool {
+    if w.is_one_per_node() && w.id == other.id { return true }
+    if w.apart is .Some(labels) && selects(labels, other.labels) { return true }
+    !bicuspid.are_apart(w.host_ports, other.host_ports)
+}
+
+/// The kinds of disk its Pods ask for.
+pub fn Workload.storage_classes(w: Workload) -> Vec<str> {
+    let found: Vec<str> = []
+    for volume in bicuspid.json.list(w.template, "spec/volumes") {
+        let .Some(claim) = bicuspid.json.at(volume, "ephemeral/volumeClaimTemplate/spec") else { continue }
+        found.push((bicuspid.json.text(claim, "storageClassName") ?? "既定").to_owned())
+    }
+    bicuspid.distinct(move found)
+}
+
+/// The objects its Pods read or run as.
+pub fn Workload.uses(w: Workload) -> Vec<bicuspid.Id> {
+    let found: Vec<bicuspid.Id> = []
+    if w.template.get_view("spec") is .Some(spec) { uses(spec, mut found) }
+    bicuspid.distinct(move found)
+}
+
+/// All images its Pods run, those that only prepare them included.
+pub fn Workload.images(w: Workload) -> Vec<str> {
+    let found: Vec<str> = []
+    for list in ["spec/initContainers", "spec/containers"] {
+        for container in bicuspid.json.list(w.template, list) {
+            if bicuspid.json.text(container, "image") is .Some(image) { found.push(image.to_owned()) }
+        }
+    }
+    found
+}
+
+/// The ports its Pods say they have.
+fn Workload.open_ports(w: Workload) -> Vec<view std.json.Value> from { w } {
+    let found: Vec<view std.json.Value> = []
+    for container in bicuspid.json.list(w.template, "spec/containers") {
+        for port in bicuspid.json.list(container, "ports") { found.push(port) }
+    }
+    // An init container that keeps running is one more beside them.
+    for container in bicuspid.json.list(w.template, "spec/initContainers") {
+        if !bicuspid.json.is(container, "restartPolicy", "Always") { continue }
+        for port in bicuspid.json.list(container, "ports") { found.push(port) }
+    }
+    found
+}
+
+pub fn as_number(text: str) -> Option<u64> {
+    let number = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    .Some(number)
+}
+
+/// The number of the port a Service means. A Pod need not list a port that is
+/// asked for by number, and one without the name is left out.
+pub fn Workload.port(w: Workload, port: Port) -> Option<u64> {
+    if as_number(port.to) is .Some(number) { return .Some(number) }
+    for own in w.open_ports() {
+        let protocol = bicuspid.json.text(own, "protocol") ?? "TCP"
+        if bicuspid.json.is(own, "name", port.to) && protocol == port.protocol {
+            return bicuspid.json.number(own, "containerPort")
+        }
+    }
+    .None
+}
+
+pub fn Workload.lists_port(w: Workload, number: u64) -> bool {
+    for own in w.open_ports() {
+        if bicuspid.json.number(own, "containerPort") is .Some(found) && found == number { return true }
+    }
+    false
+}
+
+pub fn Workload.has_readiness_probe(w: Workload) -> bool {
+    for container in bicuspid.json.list(w.template, "spec/containers") {
+        if container.get_view("readinessProbe") is .Some(probe) && probe.is_object() { return true }
+    }
+    false
+}
+
+/// The image without what tells its versions apart.
+fn program(image: str) -> str {
+    let name = before(image, "@")
+    if named_tag(name) is .Some(tag) { name[..name.len() - tag.len() - 1].clone() } else { name.to_owned() }
+}
+
+/// The same program as `other`, though maybe another version of it.
+fn Workload.is_program_of(w: Workload, other: Workload) -> bool {
+    let own = bicuspid.json.list(w.template, "spec/containers")
+    let its = bicuspid.json.list(other.template, "spec/containers")
+    program(w.image) == program(other.image) && same(own, its, "command") && same(own, its, "args")
+}
+
+fn same(a: Vec<view std.json.Value>, b: Vec<view std.json.Value>, key: str) -> bool {
+    setting(a, key) == setting(b, key)
+}
+
+fn setting(containers: Vec<view std.json.Value>, key: str) -> std.json.Value {
+    let .Some(first) = containers.get_view(0) else { return .Null }
+    first.get(key) ?? .Null
+}
+
+/// Whether its labels ask for the Pods of a workload.
+pub fn Service.selects(s: Service, w: Workload) -> bool {
+    let .Some(pod) = s.pod else { return selects(s.selector, w.labels) }
+    // Kubernetes puts the name on the Pod, not on the template.
+    let rest = pod.strip_prefix("${w.id.name}-") catch { NotFound => return false }
+    as_number(rest) is .Some(_)
+}
+
+/// Nothing selects by an empty selector here.
+pub fn selects(selector: bicuspid.Named<str>, labels: bicuspid.Named<str>) -> bool {
+    selector.len() > 0 && bicuspid.live.has_all(selector, labels)
+}
+
+fn Service.of(object: bicuspid.Object, workloads: Vec<Workload>) -> Service {
+    let selector = bicuspid.live.labels(bicuspid.json.at(object.value, "spec/selector"))
+    let by_name = "statefulset.kubernetes.io/pod-name"
+    let pod: Option<str> = match selector.get(by_name) { .Some(pod) => .Some(pod.to_owned()), .None => .None }
+    selector.all.retain { one => one.0 != by_name }
+    let service = Service {
+        name: object.id.name.clone(),
+        kind: match bicuspid.json.owned(object.value, "spec/type") { .Some(kind) => kind, .None => "ClusterIP" },
+        selector: move selector,
+        pod: move pod,
+        is_headless: bicuspid.json.is(object.value, "spec/clusterIP", "None"),
+        client_ip_affinity: bicuspid.json.is(object.value, "spec/sessionAffinity", "ClientIP"),
+        ports: [],
+        targets: [],
+    }
+    for own in bicuspid.json.list(object.value, "spec/ports") {
+        let .Some(number) = bicuspid.json.number(own, "port") else { continue }
+        let port = Port {
+            number,
+            name: bicuspid.json.owned(own, "name"),
+            protocol: match bicuspid.json.owned(own, "protocol") { .Some(found) => found, .None => "TCP" },
+            to: match bicuspid.json.owned(own, "targetPort") {
+                .Some(name) => name,
+                .None => "${bicuspid.json.number(own, "targetPort") ?? number}",
+            },
+            targets: [],
+        }
+        port.targets = [one.id.clone() for one in workloads if service.selects(one) && one.port(port) is .Some(_)]
+        for id in port.targets { service.targets.push(id.clone()) }
+        service.ports.push(move port)
+    }
+    if service.ports.is_empty() { service.targets = [one.id.clone() for one in workloads if service.selects(one)] }
+    service.targets = bicuspid.distinct(std.mem.take(mut service.targets))
+    service
+}
+
+/// What the port that an Ingress names leads to: nothing when there is no such
+/// port, and all there is when it names none.
+fn Service.behind_port(s: Service, asked: Option<view std.json.Value>) -> Vec<bicuspid.Id> {
+    let found: Vec<bicuspid.Id> = []
+    let name: Option<str> = .None
+    let number: Option<u64> = .None
+    if asked is .Some(asked) {
+        name = bicuspid.json.owned(asked, "name")
+        number = bicuspid.json.number(asked, "number")
+    }
+    for port in s.ports {
+        let is_asked = match name {
+            .Some(name) => port.name is .Some(own) && own == name,
+            .None => match number { .Some(number) => port.number == number, .None => true },
+        }
+        if !is_asked { continue }
+        for id in port.targets { found.push(id.clone()) }
+    }
+    bicuspid.distinct(move found)
+}
+
+/// Where each port leads. QUIC on 443 may break while TCP on it works.
+fn Service.ways(s: Service) -> bicuspid.Named<Vec<bicuspid.Id>> {
+    let ways = bicuspid.Named<Vec<bicuspid.Id>> {}
+    for port in s.ports {
+        let way = if port.protocol == "TCP" { "${port.number}" } else { "${port.number}/${port.protocol}" }
+        ways.set(way, port.targets.clone())
+    }
+    ways
+}
+
+/// Whether one of its ports is in no Pod it asks for.
+pub fn Service.has_dead_port(s: Service) -> bool { s.ports.find_index({ port => port.targets.is_empty() }) is .Some(_) }
+
+pub fn Service.is_outside(s: Service) -> bool { s.kind == "LoadBalancer" || s.kind == "NodePort" }
+
+/// What a label says about which program it is, as opposed to which version or
+/// colour of it.
+fn names_program(label: str) -> bool {
+    match after(label, "/") {
+        "name" | "app" | "component" | "k8s-app" | "tier" | "role" | "layer" => true,
+        _ => false,
+    }
+}
+
+/// Whether this would lead to the workload if only its version or colour were
+/// another: the other half of a blue/green pair.
+fn Service.almost_selects(s: Service, w: Workload) -> bool {
+    let is_named = false
+    for one in s.selector.all {
+        let .Some(own) = w.labels.get(one.0) else { return false }
+        if names_program(one.0) {
+            is_named = true
+            if own != one.1 { return false }
+        }
+    }
+    is_named && !selects(s.selector, w.labels)
+}
+
+/// `live` answers what the manifests leave open.
+pub fn Topology.of(manifests: bicuspid.Manifests, live: Option<view bicuspid.live.Live>) -> Topology {
+    let workloads = [Workload.of(one, live) for one in manifests.all if is_workload(one.id.kind)]
+    let services = [Service.of(one, workloads) for one in manifests.all if one.id.kind == "Service"]
+    let calls = calls(manifests, workloads)
+    let entries = entries(manifests, services, calls)
+    Topology { workloads: move workloads, services: move services, entries: move entries, calls: move calls }
+}
+
+pub fn Topology.now(live: bicuspid.live.Live) -> Topology { Topology.of(live.objects, .Some(live)) }
+
+pub fn Topology.running(t: Topology) -> Vec<view Workload> from { t } {
+    let found: Vec<view Workload> = []
+    for i in 0..t.workloads.len() {
+        if t.workloads.get_view(i) is .Some(one) && one.replicas > 0 { found.push(one) }
+    }
+    found
+}
+
+/// The addresses that no workload of the release stands behind, a stopped one
+/// included. A Service without a selector leads somewhere else.
+pub fn Topology.dead_ends(t: Topology) -> Vec<Door> {
+    let found: Vec<Door> = []
+    for service in t.services {
+        if service.selector.len() == 0 || service.is_headless { continue }
+        add_dead(bicuspid.Id.new("Service", service.name), service.ways(), mut found)
+    }
+    for entry in t.entries {
+        let is_ours = entry.id.kind == "Ingress"
+        for name in entry.services {
+            if t.service(name) is .Some(service) && service.pod is .None && service.selector.len() == 0 { is_ours = false }
+        }
+        if is_ours { add_dead(entry.id, entry.ways, mut found) }
+    }
+    found
+}
+
+fn add_dead(id: bicuspid.Id, ways: bicuspid.Named<Vec<bicuspid.Id>>, mut found: Vec<Door>) {
+    for way in ways.all {
+        if way.1.is_empty() { found.push(Door { id: id.clone(), way: way.0.clone() }) }
+    }
+}
+
+pub fn Topology.entry(t: Topology, id: bicuspid.Id) -> Option<view Entry> {
+    for one in t.entries {
+        if one.id == id { return .Some(one) }
+    }
+    .None
+}
+
+/// Where every address leads: the Services for several Pods, and the entries.
+pub fn Topology.doors(t: Topology) -> Vec<Led> {
+    let found: Vec<Led> = []
+    for service in t.services {
+        if service.pod is .Some(_) || service.is_headless { continue }
+        t.add_doors(bicuspid.Id.new("Service", service.name), service.ways(), mut found)
+    }
+    for entry in t.entries { t.add_doors(entry.id, entry.ways, mut found) }
+    found.sort_by { a, b => a.door.cmp(b.door) }
+    // An address that is an entry too is there twice.
+    found.dedup_by { a, b => a.door == b.door }
+    found
+}
+
+fn Topology.add_doors(t: Topology, id: bicuspid.Id, ways: bicuspid.Named<Vec<bicuspid.Id>>, mut found: Vec<Led>) {
+    for way in ways.all {
+        found.push(Led { door: Door { id: id.clone(), way: way.0.clone() }, to: [one.clone() for one in way.1 if t.is_running(one)] })
+    }
+}
+
+/// The running workloads that new connections reach.
+pub fn Topology.serving(t: Topology) -> Vec<bicuspid.Id> { [one.id.clone() for one in t.workloads if t.serves(one.id)] }
+
+/// Where an address led, and where the same one leads now.
+pub struct Lead { pub door: Door, pub old: Vec<bicuspid.Id>, pub new: Vec<bicuspid.Id> }
+
+/// Where every address led, and where the same one leads `after`. What no
+/// longer exists is left out: that is no change of where it leads.
+pub fn leads(before: Topology, after: Topology) -> Vec<Lead> {
+    let old = before.doors()
+    let new = after.doors()
+    let found: Vec<Lead> = []
+    for led in old {
+        let now: Option<Vec<bicuspid.Id>> = match door(new, led.door) {
+            .Some(one) => .Some(one.to.clone()),
+            .None => renamed(old, new, led.door.id),
+        }
+        if now is .Some(now) { found.push(Lead { door: led.door.clone(), old: led.to.clone(), new: now.clone() }) }
+    }
+    found
+}
+
+fn door(doors: Vec<Led>, wanted: Door) -> Option<view Led> {
+    for one in doors {
+        if one.door == wanted { return .Some(one) }
+    }
+    .None
+}
+
+fn ways(doors: Vec<Led>, id: bicuspid.Id) -> u64 { doors.fold(0) { n, one => if one.door.id == id { n + 1 } else { n } } }
+
+/// Where the ways of an address lead that it did not have before.
+fn renamed(old: Vec<Led>, new: Vec<Led>, id: bicuspid.Id) -> Option<Vec<bicuspid.Id>> {
+    let fresh = [one.to.clone() for one in new if one.door.id == id && door(old, one.door) is .None]
+    if fresh.is_empty() { return .None }
+    // The only one may be called something else now.
+    if fresh.len() == 1 && ways(old, id) == 1 && ways(new, id) == 1 { return .Some(fresh[0].clone()) }
+    if fresh.find_index({ led => led.len() > 0 }) is .Some(_) { .None } else { .Some([]) }
+}
+
+pub fn Topology.workload(t: Topology, id: bicuspid.Id) -> Option<view Workload> {
+    for one in t.workloads {
+        if one.id == id { return .Some(one) }
+    }
+    .None
+}
+
+pub fn Topology.service(t: Topology, name: str) -> Option<view Service> { service(t.services, name) }
+
+fn service(services: Vec<Service>, name: str) -> Option<view Service> {
+    for one in services {
+        if one.name == name { return .Some(one) }
+    }
+    .None
+}
+
+pub fn Topology.is_running(t: Topology, id: bicuspid.Id) -> bool {
+    t.workload(id) is .Some(workload) && workload.replicas > 0
+}
+
+/// The running workloads behind an entry.
+pub fn Topology.behind(t: Topology, entry: Entry) -> Vec<bicuspid.Id> {
+    let found: Vec<bicuspid.Id> = []
+    for way in entry.ways.all {
+        for id in way.1 {
+            if t.is_running(id) { found.push(id.clone()) }
+        }
+    }
+    bicuspid.distinct(move found)
+}
+
+/// Whether new connections from outside reach this one.
+pub fn Topology.serves(t: Topology, id: bicuspid.Id) -> bool {
+    if !t.is_running(id) { return false }
+    for entry in t.entries {
+        for way in entry.ways.all {
+            if way.1.contains(id) { return true }
+        }
+    }
+    for service in t.services {
+        if service.pod is .Some(_) && service.is_outside() && service.targets.contains(id) { return !t.is_standby(id) }
+    }
+    false
+}
+
+/// A Service leads to its other half, and nothing to this one.
+pub fn Topology.is_standby(t: Topology, id: bicuspid.Id) -> bool {
+    let .Some(workload) = t.workload(id) else { return false }
+    let is_half = false
+    for service in t.services {
+        if service.pod is .Some(_) || service.is_headless { continue }
+        if service.targets.contains(id) { return false }
+        if !service.almost_selects(workload) { continue }
+        let is_alike = true
+        for half in service.targets {
+            if t.workload(half) is .Some(half) && !half.is_program_of(workload) { is_alike = false }
+        }
+        if is_alike { is_half = true }
+    }
+    is_half
+}
+
+/// The external address a Pod has for itself.
+pub fn Topology.own_service(t: Topology, pod: str) -> Option<view Service> {
+    for one in t.services {
+        if one.pod is .Some(own) && own == pod && one.is_outside() { return .Some(one) }
+    }
+    .None
+}
+
+/// A Service an Ingress leads to, by host and path.
+struct Backend { way: str, backend: view std.json.Value }
+
+fn ingress(object: bicuspid.Object, services: Vec<Service>) -> Entry {
+    let hosts: Vec<str> = []
+    let backends: Vec<Backend> = []
+    if bicuspid.json.at(object.value, "spec/defaultBackend") is .Some(backend) { backends.push(Backend { way: "*", backend }) }
+    for rule in bicuspid.json.list(object.value, "spec/rules") {
+        if bicuspid.json.text(rule, "host") is .Some(host) { hosts.push(host.to_owned()) }
+        let host = bicuspid.json.text(rule, "host") ?? "*"
+        for path in bicuspid.json.list(rule, "http/paths") {
+            if path.get_view("backend") is .Some(backend) { backends.push(Backend { way: "$host${bicuspid.json.text(path, "path") ?? "/"}", backend }) }
+        }
+    }
+    let names: Vec<str> = []
+    let ways = bicuspid.Named<Vec<bicuspid.Id>> {}
+    for one in backends {
+        let .Some(name) = bicuspid.json.text(one.backend, "service/name") else { continue }
+        names.push(name.to_owned())
+        let targets: Vec<bicuspid.Id> = []
+        if service(services, name) is .Some(service) { targets = service.behind_port(bicuspid.json.at(one.backend, "service/port")) }
+        ways.set(one.way, move targets)
+    }
+    let is_tls = bicuspid.json.at(object.value, "spec/tls") is .Some(tls) && tls.is_array()
+    Entry {
+        id: object.id.clone(),
+        is_outside: true,
+        services: bicuspid.distinct(move names),
+        ports: [if is_tls { 443 } else { 80 }],
+        hosts: move hosts,
+        ways: move ways,
+    }
+}
+
+fn Service.entry(s: Service, is_outside: bool) -> Entry {
+    Entry {
+        id: bicuspid.Id { kind: "Service", name: s.name.clone() },
+        is_outside,
+        services: [s.name.clone()],
+        ports: bicuspid.distinct([port.number for port in s.ports]),
+        hosts: [],
+        ways: s.ways(),
+    }
+}
+
+/// Whether it is an address of its own, for more than one Pod.
+fn Service.is_shared(s: Service, behind: Vec<str>) -> bool {
+    s.pod.is_none() && s.selector.len() > 0 && !behind.contains(s.name)
+}
+
+fn entries(manifests: bicuspid.Manifests, services: Vec<Service>, calls: Vec<Call>) -> Vec<Entry> {
+    let entries = [ingress(one, services) for one in manifests.all if one.id.kind == "Ingress"]
+    let behind: Vec<str> = []
+    for entry in entries { behind.append_cloned(entry.services) }
+    let has_direct = false
+    for service in services {
+        if service.pod is .Some(_) && service.is_outside() { has_direct = true }
+        if service.is_shared(behind) && service.is_outside() { entries.push(service.entry(true)) }
+    }
+    if entries.len() > 0 || has_direct { return entries }
+    // Whoever connects is outside the release, if not outside the cluster.
+    for service in services {
+        if !service.is_shared(behind) || service.is_headless || service.targets.is_empty() { continue }
+        if calls.find_index({ call => call.service == service.name }) is .Some(_) { continue }
+        entries.push(service.entry(false))
+    }
+    entries
+}
+
+/// What stands before the first `cut`, or everything.
+fn before(text: str, cut: str) -> view str {
+    let end = text.find(cut) ?? text.len()
+    text[..end]
+}
+
+/// What stands after the last `cut`, or everything.
+pub fn after(text: str, cut: str) -> view str {
+    let end = text.rfind(cut) catch { NotFound => return text }
+    text[end + cut.len()..]
+}
+
+fn named_tag(name: str) -> Option<view str> {
+    let last = after(name, "/")
+    let at = last.find(":") catch { NotFound => return .None }
+    .Some(last[at + 1..])
+}
+
+/// What decides which image it is: the digest when there is one.
+pub fn image_tag(image: str) -> str {
+    let at = image.find("@") catch { NotFound => return (named_tag(image) ?? "latest").to_owned() }
+    image[at + 1..]
+}
+
+/// What people call it: the tag, or the start of the digest.
+pub fn version(image: str) -> str {
+    if named_tag(before(image, "@")) is .Some(tag) { return short(tag) }
+    let at = image.find("@") catch { NotFound => return "latest" }
+    short(image[at + 1..])
+}
+
+/// Digests and commit hashes say as much with their first characters.
+pub fn short(tag: str) -> str {
+    let from: u64 = if tag.starts_with("sha256:") { 7 } else { 0 }
+    let rest = tag[from..]
+    let is_hash = rest.len() >= 40
+    if rest.find_byte_from(0, { c => !std.text.is_ascii_hexdigit(c) }) is .Some(_) { is_hash = false }
+    if is_hash { "${rest[..12]}" } else { "$rest" }
+}
+
+pub fn host_of(url: str) -> str {
+    let from = try { url.find("://")? + 3 } catch { NotFound => 0 }
+    let rest = url[from..]
+    let end = rest.find_byte_from(0) { c => c == '/' || c == '?' || c == '#' } ?? rest.len()
+    let authority = rest[..end]
+    if authority.starts_with("[") { return before(authority[1..], "]").to_owned() }
+    before(authority, ":").to_owned()
+}
+
+/// The first part of the host in `user:password@db.shop.svc:5432/x`.
+fn service_name(word: str) -> str {
+    let from = try { word.find("://")? + 3 } catch { NotFound => 0 }
+    let authority = before(word[from..], "/")
+    before(host_of(after(authority, "@")), ".").to_owned()
+}
+
+fn ends_word(c: u8) -> bool {
+    match c {
+        ' ' | '\t' | '\n' | '\r' | '"' | '\'' | '\\' | ',' | ';' | '=' | '(' | ')' => true,
+        _ => false,
+    }
+}
+
+/// The names in the settings that could be a Service: what stands in a URL or
+/// before a port, and the full names of the cluster.
+fn names(v: Option<view std.json.Value>, mut found: Vec<str>) {
+    let .Some(v) = v else { return }
+    match v {
+        .Str { value } => {
+            let start: u64 = 0
+            while start < value.len() {
+                let end = value.find_byte_from(start, ends_word) ?? value.len()
+                let word = value[start..end]
+                if word.contains(":") || word.contains(".svc") { found.push(service_name(word)) }
+                start = end + 1
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() { names(.Some(items.get(i)), mut found) }
+        }
+        .Object { values, .. } => {
+            for i in 0..values.len() { names(.Some(values.get(i)), mut found) }
+        }
+        .Null | .Bool { .. } | .Number { .. } => {}
+    }
+}
+
+/// Whether a variable of this name may hold a bare host name.
+fn holds_host(name: str) -> bool {
+    let name = name.upper()
+    for word in ["HOST", "ADDR", "SERVER", "SERVICE", "ENDPOINT", "UPSTREAM", "URL", "BROKER"] {
+        if name.contains(word) { return true }
+    }
+    false
+}
+
+/// The settings, Secrets, disks and accounts a Pod template names.
+fn uses(v: std.json.Value, mut found: Vec<bicuspid.Id>) {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() { uses(items.get(i), mut found) }
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let item = values.get(i)
+                let (kind, path) = match keys.get(i) {
+                    "configMap" | "configMapRef" | "configMapKeyRef" => ("ConfigMap", "name"),
+                    "secretRef" | "secretKeyRef" => ("Secret", "name"),
+                    "secret" => ("Secret", if bicuspid.json.text(item, "secretName") is .Some(_) { "secretName" } else { "name" }),
+                    "persistentVolumeClaim" => ("PersistentVolumeClaim", "claimName"),
+                    "serviceAccountName" => ("ServiceAccount", ""),
+                    _ => ("", ""),
+                }
+                if kind != "" {
+                    let name = if path == "" { item.as_str() } else { bicuspid.json.owned(item, path) }
+                    if name is .Some(name) { found.push(bicuspid.Id.new(kind, name)) }
+                }
+                uses(item, mut found)
+            }
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => {}
+    }
+}
+
+/// Who is set up to call whom, read from the settings of the containers. A
+/// caller that learns the address some other way is not in it.
+fn calls(manifests: bicuspid.Manifests, workloads: Vec<Workload>) -> Vec<Call> {
+    let calls: Vec<Call> = []
+    for workload in workloads {
+        let found: Vec<str> = []
+        for kind in ["spec/initContainers", "spec/containers"] {
+            for container in bicuspid.json.list(workload.template, kind) {
+                for variable in bicuspid.json.list(container, "env") {
+                    names(variable.get_view("value"), mut found)
+                    let is_host = bicuspid.json.text(variable, "name") is .Some(name) && holds_host(name)
+                    if is_host && bicuspid.json.text(variable, "value") is .Some(value) {
+                        found.push(service_name(value))
+                    }
+                }
+                names(container.get_view("command"), mut found)
+                names(container.get_view("args"), mut found)
+            }
+        }
+        for used in workload.uses() {
+            if used.kind != "ConfigMap" { continue }
+            if manifests.get("ConfigMap", used.name) is .Some(config) { names(config.get_view("data"), mut found) }
+        }
+        for name in found {
+            if name != "" && manifests.get("Service", name) is .Some(_) { calls.push(Call { from: workload.id.clone(), service: name.clone() }) }
+        }
+    }
+    bicuspid.distinct(move calls)
+}

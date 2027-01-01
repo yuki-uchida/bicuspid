@@ -1,0 +1,91 @@
+namespace bicuspid.config
+
+test "the template is valid, and paths are relative to it" {
+    provide { std.sys.MemFs } {
+        let environments = parse(TEMPLATE, "/team/ops")?
+        assert environments[1].values == ["/team/ops/values/production.yaml"]
+        assert environments[1].production
+    }
+}
+
+fn load_of_lines(lines: str) -> Option<LoadSource> needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let environments = parse("$TEMPLATE\n[environment.load]\n$lines\n", "/")?
+    environments[1].load.clone()
+}
+
+fn prometheus(service: str) -> Option<LoadSource> needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    load_of_lines("source = \"prometheus\"\nname = \"接続\"\nservice = \"$service\"\nquery = \"x\"")?
+}
+
+test "what to count is read and checked" {
+    provide { std.sys.MemFs } {
+        let .Some(load) = prometheus("mon/prom:80")? else { std.test.fail_msg("no load"); return }
+        assert load.name() == "接続"
+        assert !load.is_rate()
+        assert (try prometheus("prom:80")) is .Err(_)
+        assert (try prometheus("mon/prom:80/../../secrets")) is .Err(_)
+        assert load_of_lines("source = \"moq-wasm\"")? is .Some(.MoqWasm)
+        assert (try load_of_lines("source = \"guess\"")) is .Err(_)
+        assert (try load_of_lines("")) is .Err(_)
+    }
+}
+
+test "a path in a command has no dots" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("config")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let real = std.sys.Fs.resolve(folder.path())?
+        std.sys.Fs.make_dir_all("$real/infra/live")?
+        std.sys.Fs.symlink("$real/infra/live", "$real/link")?
+        assert without_dots("$real/link/../plan") == "$real/infra/plan"
+        assert without_dots("$real/new/../logs/apply.jsonl") == "$real/logs/apply.jsonl"
+        assert without_dots("$real/./infra/live/..") == "$real/infra"
+    }
+}
+
+test "an ambiguous environment is never guessed" {
+    provide { std.sys.MemFs } {
+        let config = Config { path: "", environments: parse(TEMPLATE, "/")? }
+        assert why(try config.environment(.None)) == "--env で環境を指定してください（staging, production）"
+        assert why(try config.environment(.Some("prod"))) == "環境 prod は設定にありません（あるのは staging, production）"
+        assert config.environment(.Some("staging"))?.title() == "ステージング"
+    }
+}
+
+fn why<A>(r: Result<A, bicuspid.Trouble>) -> str { match r { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+/// The template with one part of it written differently.
+fn mistake(from: str, to: str) -> str needs { std.sys.Fs } {
+    let at = TEMPLATE.find(from) catch { NotFound => return "no $from" }
+    why(try parse("${TEMPLATE[..at]}$to${TEMPLATE[at + from.len()..]}", "/"))
+}
+
+test "mistakes are refused" {
+    provide { std.sys.MemFs } {
+        assert mistake("schema = 1", "schema = 2") == "schema は 1 だけに対応しています（2 でした）"
+        assert mistake("name = \"staging\"", "name = \"production\"") == "environment の name が重複しています: production"
+        assert mistake("release = \"shop\"", "release = \"--post-renderer=x\"") == "staging: release は - で始められません"
+        assert mistake("release = \"shop\"", "release = \" \"") == "staging: release が空です"
+        assert why(try parse("schema = 1\nenvironment = []\n", "/")) == "[[environment]] が 1 つもありません"
+    }
+}
+
+/// What Rust printed for the same file.
+test "a mistake is shown at its place" {
+    provide { std.sys.MemFs } {
+        let known = "`name`, `label`, `production`, `context`, `server`, `namespace`, `release`, `chart`, `values`, `load`, `terraform`"
+        assert mistake("production = true", "prodution = true") ==
+            "TOML parse error at line 17, column 1\n   |\n17 | prodution = true\n   | ^^^^^^^^^\nunknown field `prodution`, expected one of $known\n"
+        assert why(try parse("", "/")) == "TOML parse error at line 1, column 1\n  |\n1 | \n  | ^\nmissing field `schema`\n"
+        assert why(try parse("schema = 1\n[[environment]] # x\nname = 1\n", "/")) ==
+            "TOML parse error at line 3, column 8\n  |\n3 | name = 1\n  |        ^\ninvalid type: integer `1`, expected a string\n"
+        assert why(try parse("schema = 1\n[[environment]] # x\nname = \"a\"\n", "/")) ==
+            "TOML parse error at line 2, column 1\n  |\n2 | [[environment]] # x\n  | ^^^^^^^^^^^^^^^\nmissing field `context`\n"
+        let one = "schema = 1\n[[environment]]\nname = \"a\"\ncontext = \"c\"\nnamespace = \"n\"\nrelease = \"r\"\nchart = \"chart\"\n"
+        assert why(try parse("$one  [environment.terraform] # x\n", "/")) ==
+            "TOML parse error at line 8, column 3\n  |\n8 |   [environment.terraform] # x\n  |   ^^^^^^^^^^^^^^^^^^^^^^^\nmissing field `dir`\n"
+        // As many marks as the word has bytes.
+        assert why(try parse("$one\"日本\" = 1\n", "/")) ==
+            "TOML parse error at line 8, column 1\n  |\n8 | \"日本\" = 1\n  | ^^^^^^^^\nunknown field `日本`, expected one of $known\n"
+    }
+}

@@ -1,0 +1,517 @@
+/// What runs in the cluster at one moment.
+namespace bicuspid.live
+
+@derive(Copy, Eq, std.Json)
+pub struct Resources { pub cpu_millis: u64 = 0, pub memory: u64 = 0 }
+
+@derive(Eq, std.Json)
+pub struct Pod {
+    pub name: str
+    /// What made it. `.None` for the Pod of a Job, and for one on its own.
+    pub workload: Option<bicuspid.Id>
+    /// Made from the template the workload has now. `.None` when nothing tells.
+    pub is_current: Option<bool>
+    pub node: Option<str>
+    pub ready: bool
+    pub terminating: bool
+    pub image: str
+    pub restarts: u64
+    /// Why the Pod does not run, in the cluster's own words.
+    pub problem: Option<str>
+    /// Changes when a StatefulSet replaces a Pod under the same name.
+    pub uid: str
+    pub finished: bool
+    pub created_at: Option<bicuspid.Time>
+    /// Since when it is Ready.
+    pub ready_at: Option<bicuspid.Time>
+    /// When somebody asked it to stop.
+    pub stopping_at: Option<bicuspid.Time>
+}
+
+@derive(Eq, std.Json)
+pub struct Node {
+    pub name: str
+    pub pool: Option<str>
+    pub zone: Option<str>
+    pub ready: bool
+    /// Not cordoned, and without a taint that keeps ordinary Pods away.
+    pub schedulable: bool
+    pub labels: bicuspid.Named<str>
+    /// All that Pods can ask of it, whoever uses it now.
+    pub allocatable: Option<Resources>
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Count {
+    pub value: u64
+    /// The Pod says that it is sending its clients away.
+    pub leaving: bool = false
+    /// When the Pod itself wrote this down. `.None` when somebody measured it.
+    pub written_at: Option<bicuspid.Time>
+}
+
+/// How much each Pod carries.
+@derive(Eq, std.Json)
+pub struct Load {
+    /// What is counted, such as 接続.
+    pub name: str
+    /// It passes, so a Pod that stops leaves none of it behind.
+    pub is_rate: bool = false
+    /// By Pod name.
+    pub counts: bicuspid.Fetched<bicuspid.Named<Count>>
+}
+
+@derive(Eq, std.Json)
+pub struct Release {
+    /// 0 when the release is not installed.
+    pub revision: u64
+    pub status: str
+    pub updated: Option<str>
+    pub description: Option<str>
+    /// `Manifests.fingerprint` of what Helm applied.
+    pub content: Option<str>
+}
+
+pub fn Release.not_installed() -> Release {
+    Release { revision: 0, status: "not-installed", updated: .None, description: .None, content: .None }
+}
+
+pub fn Release.parse_status(text: str, salt: bicuspid.hide.Salt) -> Release fails { bicuspid.Trouble } {
+    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "helm status の出力を読めません: ${e.format()}" } }
+    let .Some(revision) = bicuspid.json.number(value, "version") else {
+        fail bicuspid.Trouble { why: "helm status に version がありません" }
+    }
+    let content: Option<str> = match bicuspid.json.text(value, "manifest") {
+        .Some(manifest) => .Some(bicuspid.Manifests.parse_yaml(manifest, salt)?.fingerprint()),
+        .None => .None,
+    }
+    Release {
+        revision,
+        status: bicuspid.json.owned(value, "info/status") ?? "unknown",
+        updated: bicuspid.json.owned(value, "info/last_deployed"),
+        description: bicuspid.json.owned(value, "info/description"),
+        content,
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct Live {
+    pub taken_at: bicuspid.Time
+    pub release: Release
+    /// The workloads and Services as the cluster has them now.
+    pub objects: bicuspid.Manifests
+    pub pods: Vec<Pod>
+    pub nodes: bicuspid.Fetched<Vec<Node>>
+    /// `.None` when the team has not said what to count.
+    pub load: Option<Load>
+}
+
+/// The certificate is trusted and names the host. There is nothing more to
+/// know, so in JSON it is `null`.
+@derive(Copy, Eq)
+pub struct Trusted {}
+
+impl std.Json for Trusted {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put(mut out, mut at, "null") }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        std.json.skip_value_at(bytes, mut at, depth)?
+        Trusted {}
+    }
+    fn absent() -> Self fails { std.json.Bad } { Trusted {} }
+}
+
+/// What a public name answers, seen from this machine.
+@derive(Eq, std.Json)
+pub struct Endpoint {
+    pub addresses: Vec<str>
+    pub tls: bicuspid.Fetched<Trusted>
+}
+
+fn time(v: std.json.Value, path: str) -> Option<bicuspid.Time> {
+    let .Some(text) = bicuspid.json.text(v, path) else { return .None }
+    bicuspid.Time.parse(text)
+}
+
+fn seconds(v: std.json.Value, path: str) -> i64 {
+    let .Some(found) = bicuspid.json.at(v, path) else { return 0 }
+    found.as_i64() ?? 0
+}
+
+fn condition(v: std.json.Value, kind: str) -> Option<view std.json.Value> from { v } {
+    for one in bicuspid.json.list(v, "status/conditions") {
+        if bicuspid.json.is(one, "type", kind) { return .Some(one) }
+    }
+    .None
+}
+
+fn holds(v: std.json.Value, kind: str) -> bool {
+    condition(v, kind) is .Some(one) && bicuspid.json.is(one, "status", "True")
+}
+
+/// The pairs of text in an object, by key.
+pub fn labels(v: Option<view std.json.Value>) -> bicuspid.Named<str> {
+    let found = bicuspid.Named<str> {}
+    if v is .Some(v) && v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values.get(i).as_str_view() is .Some(value) { found.set(keys.get(i), value.to_owned()) }
+        }
+    }
+    found
+}
+
+/// What the usual problems of a Pod mean. The cluster's own words are long, so
+/// they stay with the Pod.
+pub fn in_short(problem: str) -> str {
+    let end = problem.find(":") ?? problem.len()
+    match problem[..end] {
+        "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName" => return "イメージを取得できません",
+        "CrashLoopBackOff" => return "起動してもすぐに終了し、再起動を繰り返しています",
+        "CreateContainerConfigError" => return "Secret か ConfigMap が足りず、起動できません",
+        "CreateContainerError" | "RunContainerError" => return "コンテナを起動できません",
+        _ => {}
+    }
+    if problem.contains("nodes are available") { return "置けるノードがありません" }
+    let text = ""
+    let count: u64 = 0
+    for c in problem.chars() {
+        if count == 80 {
+            text.push("…")
+            break
+        }
+        text.push_char(c)
+        count += 1
+    }
+    text
+}
+
+/// `cpu` and `memory` as Kubernetes writes them, such as `500m` and `2Gi`.
+pub fn quantity(text: str) -> Option<f64> {
+    let digits = text.find_byte_from(0) { c => !std.text.is_ascii_digit(c) && c != '.' } ?? text.len()
+    let factor: f64 = match text[digits..] {
+        "" => 1.0,
+        "m" => 0.001,
+        "k" => 1.0e3,
+        "M" => 1.0e6,
+        "G" => 1.0e9,
+        "T" => 1.0e12,
+        "Ki" => 1024.0,
+        "Mi" => 1048576.0,
+        "Gi" => 1073741824.0,
+        "Ti" => 1099511627776.0,
+        _ => return .None,
+    }
+    let number = std.num.parse_f64(text[..digits]) catch { std.Malformed { .. } => return .None }
+    .Some(number * factor)
+}
+
+impl std.Show for Resources {
+    fn show(x: Self, mut s: str) { s.push("CPU ${x.cpu_millis}m・メモリ ${x.memory / 1048576 + if x.memory % 1048576 > 0 { 1 } else { 0 }} MiB") }
+}
+
+fn Resources.parse(v: std.json.Value) -> Resources {
+    Resources { cpu_millis: (amount(v, "cpu") * 1000.0).to_u64(), memory: amount(v, "memory").to_u64() }
+}
+
+fn amount(v: std.json.Value, name: str) -> f64 {
+    let .Some(found) = v.get_view(name) else { return 0.0 }
+    if found.as_str_view() is .Some(text) { quantity(text) ?? 0.0 } else { found.as_f64() ?? 0.0 }
+}
+
+pub fn Resources.holds(r: Resources, other: Resources) -> bool {
+    r.cpu_millis >= other.cpu_millis && r.memory >= other.memory
+}
+
+pub fn Node.parse_list(text: str) -> Vec<Node> fails { bicuspid.Trouble } {
+    let list = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "kubectl get nodes の出力を読めません: ${e.format()}" } }
+    if !(list.get_view("items") is .Some(items) && items is .List(_)) {
+        fail bicuspid.Trouble { why: "kubectl get nodes に items がありません" }
+    }
+    [Node.parse(one) for one in bicuspid.json.list(list, "items")]
+}
+
+fn Node.parse(v: std.json.Value) -> Node {
+    let labels = labels(bicuspid.json.at(v, "metadata/labels"))
+    let is_repelled = false
+    for taint in bicuspid.json.list(v, "spec/taints") {
+        if bicuspid.json.is(taint, "effect", "NoSchedule") || bicuspid.json.is(taint, "effect", "NoExecute") { is_repelled = true }
+    }
+    Node {
+        name: bicuspid.json.text_of(v, "metadata/name"),
+        pool: match labels.get("cloud.google.com/gke-nodepool") { .Some(pool) => .Some(pool.to_owned()), .None => .None },
+        zone: match labels.get("topology.kubernetes.io/zone") { .Some(zone) => .Some(zone.to_owned()), .None => .None },
+        ready: holds(v, "Ready"),
+        schedulable: !bicuspid.json.is_true(v, "spec/unschedulable") && !is_repelled,
+        labels: move labels,
+        allocatable: match bicuspid.json.at(v, "status/allocatable") { .Some(all) => .Some(Resources.parse(all)), .None => .None },
+    }
+}
+
+/// Whether a Pod that asks for this can run here once the node is free.
+pub fn Node.takes(node: Node, wanted: bicuspid.Named<str>, requests: Resources) -> bool {
+    if !node.ready || !node.schedulable { return false }
+    if node.allocatable is .Some(all) && !all.holds(requests) { return false }
+    has_all(wanted, node.labels)
+}
+
+pub fn has_all(wanted: bicuspid.Named<str>, labels: bicuspid.Named<str>) -> bool {
+    for one in wanted.all {
+        if !(labels.get(one.0) is .Some(value) && value == one.1) { return false }
+    }
+    true
+}
+
+/// The Pods of these workloads.
+pub fn Pod.of(workloads: bicuspid.Manifests, pods: bicuspid.Manifests) -> Vec<Pod> {
+    let found: Vec<Pod> = []
+    for one in pods.of_kind("Pod") {
+        let .Some(id) = owner(one.value) else { continue }
+        let .Some(workload) = workloads.get(id.kind, id.name) else { continue }
+        let pod = Pod.parse(one.id.name, one.value)
+        pod.is_current = is_current(id, workload, one.value)
+        pod.workload = .Some(move id)
+        found.push(move pod)
+    }
+    found
+}
+
+fn Pod.parse(name: str, v: std.json.Value) -> Pod {
+    let phase = bicuspid.json.text_of(v, "status/phase")
+    let restarts: u64 = 0
+    for container in bicuspid.json.list(v, "status/containerStatuses") {
+        restarts += bicuspid.json.number(container, "restartCount") ?? 0
+    }
+    // Kubernetes writes down when it will be killed.
+    let end = time(v, "metadata/deletionTimestamp")
+    let stopping_at: Option<bicuspid.Time> = match end {
+        .Some(end) => .Some(end.plus_secs(0 - seconds(v, "metadata/deletionGracePeriodSeconds"))),
+        .None => .None,
+    }
+    Pod {
+        name: name.clone(),
+        workload: .None,
+        is_current: .None,
+        node: bicuspid.json.owned(v, "spec/nodeName"),
+        ready: holds(v, "Ready"),
+        terminating: bicuspid.json.text(v, "metadata/deletionTimestamp") is .Some(_),
+        image: match bicuspid.json.list(v, "spec/containers").get_view(0) {
+            .Some(first) => bicuspid.json.text_of(first, "image"),
+            .None => "",
+        },
+        restarts,
+        problem: problem(v, phase),
+        uid: bicuspid.json.text_of(v, "metadata/uid"),
+        finished: phase == "Succeeded" || phase == "Failed",
+        created_at: time(v, "metadata/creationTimestamp"),
+        ready_at: if holds(v, "Ready") && condition(v, "Ready") is .Some(ready) { time(ready, "lastTransitionTime") } else { .None },
+        stopping_at,
+    }
+}
+
+fn problem(pod: std.json.Value, phase: str) -> Option<str> {
+    for container in bicuspid.json.list(pod, "status/containerStatuses") {
+        let .Some(reason) = bicuspid.json.text(container, "state/waiting/reason") else { continue }
+        // The normal way to a running container is not a problem.
+        if reason == "ContainerCreating" || reason == "PodInitializing" { continue }
+        return match bicuspid.json.text(container, "state/waiting/message") {
+            .Some(message) => .Some("$reason: $message"),
+            .None => .Some(reason.to_owned()),
+        }
+    }
+    if condition(pod, "PodScheduled") is .Some(one) && bicuspid.json.is(one, "status", "False") && bicuspid.json.owned(one, "message") is .Some(message) {
+        return .Some(message)
+    }
+    if phase != "Failed" { return .None }
+    .Some(bicuspid.json.owned(pod, "status/message") ?? bicuspid.json.owned(pod, "status/reason") ?? "Failed")
+}
+
+/// The Deployment, StatefulSet or DaemonSet a Pod belongs to.
+fn owner(pod: std.json.Value) -> Option<bicuspid.Id> {
+    let .Some(owner) = bicuspid.json.list(pod, "metadata/ownerReferences").get_view(0) else { return .None }
+    let .Some(kind) = bicuspid.json.owned(owner, "kind") else { return .None }
+    let .Some(name) = bicuspid.json.owned(owner, "name") else { return .None }
+    if kind != "ReplicaSet" { return .Some(bicuspid.Id { kind, name }) }
+    let .Some(hash) = bicuspid.json.text(pod, "metadata/labels/pod-template-hash") else { return .None }
+    let end = "-$hash"
+    if !name.ends_with(end) { return .None }
+    .Some(bicuspid.Id { kind: "Deployment", name: name[..name.len() - end.len()].clone() })
+}
+
+/// ponytail: a DaemonSet does not say which revision is the newest, so its
+/// Pods are told apart by their image. Its ControllerRevisions would tell.
+fn is_current(id: bicuspid.Id, workload: std.json.Value, pod: std.json.Value) -> Option<bool> {
+    let .Some(seen) = bicuspid.json.number(workload, "status/observedGeneration") else { return .None }
+    let .Some(asked) = bicuspid.json.number(workload, "metadata/generation") else { return .None }
+    // Until the controller has seen a new template, every Pod is of an old one.
+    if seen < asked { return .Some(false) }
+    if id.kind == "StatefulSet" {
+        let .Some(own) = bicuspid.json.text(pod, "metadata/labels/controller-revision-hash") else { return .None }
+        let .Some(newest) = bicuspid.json.text(workload, "status/updateRevision") else { return .None }
+        return .Some(own == newest)
+    }
+    if id.kind != "Deployment" { return .None }
+    let .Some(progressing) = condition(workload, "Progressing") else { return .None }
+    // It names its new ReplicaSet in quotes, whatever it says about it.
+    let said = bicuspid.json.text_of(progressing, "message").split("\"")
+    let .Some(owner) = bicuspid.json.list(pod, "metadata/ownerReferences").get_view(0) else { return .None }
+    if said.len() < 2 { return .None }
+    .Some(bicuspid.json.is(owner, "name", said[1]))
+}
+
+pub fn Pod.serves(pod: Pod) -> bool { pod.ready && !pod.terminating }
+
+/// Whether this Pod exists now and belongs to the workload.
+pub fn Pod.is_of(pod: Pod, id: bicuspid.Id) -> bool {
+    !pod.finished && pod.workload is .Some(own) && own == id
+}
+
+/// Waits for something it never got, so none of its containers has run.
+pub fn Pod.is_stuck(pod: Pod) -> bool { !pod.ready && pod.restarts == 0 && pod.problem is .Some(_) && !pod.finished }
+
+/// Whether it runs what its workload asks for now.
+pub fn Pod.is_up_to_date(pod: Pod, workload: bicuspid.topology.Workload) -> bool {
+    pod.is_current ?? (pod.image == workload.image)
+}
+
+/// The Pods of a workload that exist now, finished ones left out.
+pub fn Live.pods_of(live: Live, id: bicuspid.Id) -> Vec<view Pod> from { live } {
+    let found: Vec<view Pod> = []
+    for i in 0..live.pods.len() {
+        if live.pods.get_view(i) is .Some(pod) && pod.is_of(id) { found.push(pod) }
+    }
+    found
+}
+
+/// The counts in what Prometheus answers to a query, by the label `pod`.
+pub fn parse_prometheus(text: str) -> bicuspid.Named<Count> fails { bicuspid.Trouble } {
+    let value = std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "Prometheus の応答を読めません: ${e.format()}" } }
+    if !(bicuspid.json.at(value, "data/result") is .Some(result) && result is .List(_)) {
+        fail bicuspid.Trouble {
+            why: match bicuspid.json.text(value, "error") {
+                .Some(error) => "Prometheus がエラーを返しました: $error",
+                .None => "Prometheus の応答に結果がありません",
+            },
+        }
+    }
+    let all = bicuspid.json.list(value, "data/result")
+    let counts = bicuspid.Named<Count> {}
+    for one in all {
+        if bicuspid.json.text(one, "metric/pod") is .None {
+            fail bicuspid.Trouble { why: "Prometheus の結果に pod のラベルがありません。sum by (pod) (…) の形にしてください" }
+        }
+    }
+    for one in all {
+        let pod = bicuspid.json.text_of(one, "metric/pod")
+        let .Some(said) = bicuspid.json.list(one, "value").get_view(1) else { continue }
+        let .Some(said) = said.as_str_view() else { continue }
+        let number = std.num.parse_f64(said) catch { std.Malformed { .. } => continue }
+        if !number.is_finite() { continue }
+        // Only nothing at all is 0.
+        let part = if number > 0.0 { std.num.max(number.round().to_u64(), 1) } else { 0 }
+        let before: u64 = match counts.get(pod) { .Some(count) => count.value, .None => 0 }
+        counts.set(pod, Count { value: before + part, written_at: .None })
+    }
+    counts
+}
+
+/// Parses what the read-only Redis script in `exec` prints: one JSON object
+/// per relay of moq-wasm, or an empty table.
+pub fn parse_registry(output: str) -> bicuspid.Named<Count> fails { bicuspid.Trouble } {
+    let value = std.json.Value.parse(output.trim()) catch { e => fail bicuspid.Trouble { why: "Redis の応答を読めません: ${e.format()}" } }
+    let counts = bicuspid.Named<Count> {}
+    // Lua's cjson prints an empty table as `{}`.
+    let .List(relays) = value else { return counts }
+    for i in 0..relays.len() {
+        let relay = relays.get(i)
+        let id = bicuspid.json.text_of(relay, "relay_id")
+        if id.is_empty() { fail bicuspid.Trouble { why: "relay_id のない登録があります" } }
+        let sessions = std.num.parse_u64(bicuspid.json.text_of(relay, "client_sessions")) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail bicuspid.Trouble { why: "$id の client_sessions を読めません" },
+        }
+        counts.set(id, Count {
+            value: sessions,
+            leaving: bicuspid.json.is(relay, "status", "draining"),
+            written_at: of_millis(bicuspid.json.text_of(relay, "updated_at")),
+        })
+    }
+    counts
+}
+
+fn of_millis(text: str) -> Option<bicuspid.Time> {
+    let ms = std.num.parse_i64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    // A `Time` ends in the year 2262.
+    if ms.abs() > 9_000_000_000_000 { .None } else { .Some(bicuspid.Time { ns: ms * 1_000_000 }) }
+}
+
+fn Live.counts(live: Live) -> Option<view bicuspid.Named<Count>> {
+    match live.load {
+        .Some(Load { counts: .Known(counts), .. }) => .Some(counts),
+        _ => .None,
+    }
+}
+
+/// What a Pod carries, or `.None` when nobody can tell.
+pub fn Live.load_of(live: Live, pod: Pod) -> Option<u64> {
+    let .Some(counts) = live.counts() else { return .None }
+    if counts.get(pod.name) is .Some(count) {
+        // What an earlier Pod with its name wrote stays there for a while.
+        let is_own = match (count.written_at, pod.created_at) {
+            (.Some(written), .Some(created)) => written >= created,
+            _ => true,
+        }
+        if is_own { return .Some(count.value) }
+    }
+    // Nobody is sent to a Pod before it is Ready.
+    if !pod.ready && !pod.terminating && pod.restarts == 0 { .Some(0) } else { .None }
+}
+
+/// Whether the counts say anything about the Pods of a workload.
+pub fn Live.is_measured(live: Live, id: bicuspid.Id) -> bool {
+    let .Some(counts) = live.counts() else { return false }
+    for pod in live.pods {
+        if pod.is_of(id) && counts.has(pod.name) { return true }
+    }
+    false
+}
+
+/// What a workload carries, or `.None` when any of its Pods is unknown.
+pub fn Live.total_load(live: Live, id: bicuspid.Id) -> Option<u64> {
+    if live.counts() is .None { return .None }
+    let sum: u64 = 0
+    for pod in live.pods {
+        if !pod.is_of(id) { continue }
+        let .Some(load) = live.load_of(pod) else { return .None }
+        sum += load
+    }
+    .Some(sum)
+}
+
+/// The new Pods of a Deployment did not come up in time.
+pub fn Live.is_overdue(live: Live, id: bicuspid.Id) -> bool {
+    let .Some(object) = live.objects.get(id.kind, id.name) else { return false }
+    for condition in bicuspid.json.list(object, "status/conditions") {
+        if bicuspid.json.is(condition, "type", "Progressing") { return bicuspid.json.is(condition, "reason", "ProgressDeadlineExceeded") }
+    }
+    false
+}
+
+/// The external addresses of a Service or an Ingress.
+pub fn Live.addresses(live: Live, id: bicuspid.Id) -> Vec<str> {
+    let found: Vec<str> = []
+    let .Some(object) = live.objects.get(id.kind, id.name) else { return found }
+    for ingress in bicuspid.json.list(object, "status/loadBalancer/ingress") {
+        if bicuspid.json.text(ingress, "ip") is .Some(ip) && address(ip) is .Some(ip) { found.push(ip) }
+    }
+    found
+}
+
+/// In the one way of writing it that the resolver uses too.
+fn address(text: str) -> Option<str> {
+    let ip = std.sys.Ipv4Addr.parse(text) catch { std.Malformed { .. } => return address_v6(text) }
+    .Some(ip.text())
+}
+
+fn address_v6(text: str) -> Option<str> {
+    let ip = std.sys.Ipv6Addr.parse(text) catch { std.Malformed { .. } => return .None }
+    .Some(ip.text())
+}

@@ -1,0 +1,105 @@
+/// What takes time: reading the cluster and files. The window puts it in its
+/// outbox and goes on, and gets the answer later.
+namespace bicuspid.app
+
+/// Where to read, and with what.
+struct Spot { space: u64, tools: bicuspid.exec.Tools, environment: bicuspid.config.Environment }
+
+enum Job {
+    /// Asks the login shell where the programs are.
+    Discover(bicuspid.exec.Login),
+    /// Whether macOS is set to show less motion.
+    Motion,
+    /// Reads a recording or a saved review. A long one takes some seconds.
+    File { space: u64, title: str, path: str },
+    Resume { space: u64, folder: str },
+    /// `inputs` are the files of the review on 変更. The operator may still run
+    /// a command that no longer fits them.
+    Look { at: Spot, inputs: Vec<bicuspid.collect.InputDigest> },
+    Infra { at: Spot },
+    Diagnose { at: Spot },
+    Review { at: Spot, change: bicuspid.collect.Change },
+    ReviewPlan { at: Spot, plan: Option<str> },
+}
+
+struct Seen {
+    live: Result<bicuspid.live.Live, bicuspid.Trouble>
+    progress: Option<bicuspid.progress.Progress>
+    changed: Option<str>
+}
+
+linear enum Answer {
+    Tools { tools: bicuspid.exec.Tools },
+    Motion { is_still: bool },
+    File { space: u64, opened: Result<Space, bicuspid.Trouble> },
+    Resumed { space: u64, resumed: Resumed },
+    NotResumed { trouble: bicuspid.Trouble, space: u64, folder: str },
+    Look { space: u64, seen: Seen },
+    Infra { space: u64, resources: Result<Vec<bicuspid.tf.Resource>, bicuspid.Trouble> },
+    Checks { space: u64, checks: Vec<bicuspid.doctor.Check> },
+    Review { space: u64, reviewed: Result<Reviewed, bicuspid.Trouble> },
+}
+
+fn Spot.reader(s: Spot) -> bicuspid.reader.Reader from { s } { bicuspid.reader.Reader { tools: s.tools, environment: s.environment } }
+
+fn Spot.look(s: Spot, inputs: Vec<bicuspid.collect.InputDigest>) -> Seen needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let progress: Option<bicuspid.progress.Progress> = .None
+    if s.environment.terraform is .Some(terraform) && terraform.log is .Some(log) {
+        let text = try read(log)
+        if move text is .Ok(text) { progress = .Some(bicuspid.progress.Progress.parse(text, s.tools.salt)) }
+    }
+    Seen { live: try s.reader().live(), progress, changed: bicuspid.collect.changed_input(inputs) }
+}
+
+fn Spot.review(s: Spot, change: bicuspid.collect.Change) -> Reviewed needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bicuspid.Trouble } {
+    Reviewed.of(.Release(s.reader().review(change)?), .Cluster)
+}
+
+fn Spot.review_plan(s: Spot, plan: Option<str>) -> Reviewed needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    Reviewed.of(.Plan(s.reader().review_plan(plan)?), .Cluster)
+}
+
+fn opened(space: u64, title: str, path: str) -> Space needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    Space.file(space, title, read(path)?)?
+}
+
+fn Job.work(move j: Job) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match move j {
+        .Discover(login) => .Tools { tools: login.discover() },
+        .Motion => .Motion { is_still: system_is_still() },
+        .File { space, title, path } => .File { space, opened: try opened(space, title, path) },
+        .Resume { space, folder } => {
+            let resumed = Resumed.open(folder) catch { trouble => return .NotResumed { trouble, space, folder } }
+            .Resumed { space, resumed: move resumed }
+        },
+        .Look { at, inputs } => .Look { space: at.space, seen: at.look(inputs) },
+        .Infra { at } => .Infra { space: at.space, resources: try at.reader().state() },
+        .Diagnose { at } => .Checks { space: at.space, checks: at.reader().diagnose() },
+        .Review { at, change } => .Review { space: at.space, reviewed: try at.review(change) },
+        .ReviewPlan { at, plan } => .Review { space: at.space, reviewed: try at.review_plan(plan) },
+    }
+}
+
+/// An answer that nobody takes any more.
+fn Answer.drop(move a: Answer) needs { std.sys.Fs } {
+    match move a {
+        .Resumed { resumed, .. } => {
+            let Resumed { recorder, .. } = move resumed
+            recorder.leave()
+        },
+        .Tools { .. } | .Motion { .. } | .File { .. } | .NotResumed { .. } | .Look { .. } | .Infra { .. } | .Checks { .. } | .Review { .. } => {},
+    }
+}
+
+const PRACTICE: str = "練習：切り替えの記録"
+
+/// A real switch from blue to green, to learn the screens without a cluster.
+fn practice() -> str needs { std.sys.Fs, std.sys.Env } { shipped("practice.jsonl") ?? "fixtures/recordings/switch.jsonl" }
+
+/// What the bundle holds next to the program.
+fn shipped(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(program) = std.os.argv0_bytes() else { return .None }
+    let folder = std.path.parent(std.text.from_utf8_lossy(program)) catch { std.NotFound { .. } => return .None }
+    let path = std.path.join(folder, "../Resources/$name")
+    if is_there(path) { .Some(path) } else { .None }
+}

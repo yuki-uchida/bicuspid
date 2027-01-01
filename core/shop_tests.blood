@@ -1,0 +1,244 @@
+/// `examples/shop` on a real cluster: an Ingress, Deployments, a database and
+/// requests counted by Prometheus. Recorded with `bicuspid watch --save` while
+/// Helm applied `values/2-api.yaml`, `3-green.yaml` and `4-switch.yaml`.
+namespace bicuspid.rules
+
+priv fn recorded(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?
+    text.lines()[0].clone()
+}
+
+/// Where an object is in one part of a review, such as `after 7`.
+priv fn place(review: std.json.Value, side: str, kind: str, name: str) -> str {
+    let objects = bicuspid.json.list(review, side.replace(" ", "/"))
+    for i in 0..objects.len() {
+        if bicuspid.json.is(objects[i], "kind", kind) && bicuspid.json.is(objects[i], "metadata/name", name) { return "$side $i" }
+    }
+    assert false
+    ""
+}
+
+/// Puts JSON into an object on some sides of a review. The path begins with
+/// its kind and its name.
+priv fn edit(mut review: std.json.Value, sides: [str], path: str, json: str) fails { std.json.Bad } {
+    let words = path.split(" ")
+    let rest = std.text.join(words[2..].to_vec(), " ")
+    for side in sides { review = with(review, "${place(review, side, words[0], words[1])} $rest", json)? }
+}
+
+priv const BOTH: [str; 2] = ["before", "after"]
+priv const AFTER: [str; 1] = ["after"]
+priv const WEB: str = "Deployment shop-web-blue spec template spec containers 0"
+priv const API: str = "Deployment shop-api spec template spec containers 0"
+
+/// A rolling update of the api.
+priv fn rolling() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.Value.parse(recorded("rolling")?)? }
+
+priv fn judged(review: std.json.Value) -> bicuspid.assess.Assessment fails { bicuspid.Trouble } {
+    bicuspid.collect.Snapshot.parse(std.json.encode(review))?.assess()
+}
+
+/// One program has rules of its own. A release without it never hears of them.
+test "nothing is told of a program that is not there" {
+    provide { std.sys.Host } {
+        for name in ["rolling", "green", "switch"] {
+            let a = bicuspid.collect.Snapshot.parse(recorded(name)?)?.assess()
+            let told = "${std.json.encode(a.findings)} ${std.json.encode(a.passed)} ${a.phase.title()} ${a.phase.summary()} ${a.phase.next_step()} ${a.phase.way_back() ?? ""}"
+            for word in ["moq", "リレー", "GOAWAY", "セッション"] { assert !told.contains(word) }
+        }
+    }
+}
+
+test "rules that any release needs" {
+    provide { std.sys.Host } {
+        assert judged(rolling()?)?.findings.len() == 1
+
+        let review = rolling()?
+        let pods = bicuspid.json.list(review, "live/known/pods")
+        let .Some(at) = pods.find_index({ pod => bicuspid.json.is(pod, "workload/name", "shop-api") }) else { assert false }
+        let broken = with(with(review, "live known pods $at ready", "false")?, "live known pods $at problem", "\"CrashLoopBackOff\"")?
+        assert said(judged(broken)?, "health", .Caution).contains("shop-api: 3 台のうち 2 台が Ready（")
+
+        let review = rolling()?
+        for (side, flag) in [("before", "off"), ("after", "on")] {
+            review = with(review, "$side +", "{\"apiVersion\": \"v1\", \"kind\": \"ConfigMap\", \"metadata\": {\"name\": \"flags\"}, \"data\": {\"LOG_LEVEL\": \"$flag\"}}")?
+        }
+        edit(mut review, BOTH, "Deployment shop-worker spec template spec containers 0 envFrom", r#"[{"configMapRef": {"name": "flags"}}]"#)?
+        assert said(judged(review)?, "stale-settings", .Caution).contains("ConfigMap/flags を読む shop-worker")
+
+        let review = rolling()?
+        for (side, most) in [("before", "9"), ("after", "6")] {
+            review = with(review, "$side +", "{\"apiVersion\": \"autoscaling/v2\", \"kind\": \"HorizontalPodAutoscaler\", \"metadata\": {\"name\": \"web\"}, \"spec\": {\"scaleTargetRef\": {\"apiVersion\": \"apps/v1\", \"kind\": \"Deployment\", \"name\": \"shop-web-blue\"}, \"minReplicas\": 2, \"maxReplicas\": $most}}")?
+        }
+        edit(mut review, ["live known objects"], "Deployment shop-web-blue spec replicas", "5")?
+        let scaled = said(judged(review)?, "autoscaler", .Caution)
+        assert scaled.contains("いま 5 台 → 3 台") && scaled.contains("maxReplicas")
+
+        let review = with(rolling()?, "hooks +", r#"{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "migrate", "annotations": {"helm.sh/hook": "pre-upgrade"}}}"#)?
+        assert said(judged(review)?, "hooks", .Note).contains("適用の前: Job/migrate")
+    }
+}
+
+/// An edit of the side after the change, and what a rule says then.
+priv struct Case { path: str, json: str, rule: str, level: bicuspid.assess.Level, words: str }
+
+test "what one edit runs into" {
+    provide { std.sys.Host } {
+        let cases: Vec<Case> = [
+            Case { path: "$WEB readinessProbe", json: "null", rule: "readiness", level: .Caution, words: "shop-web-blue" },
+            Case { path: "$API readinessProbe", json: "null", rule: "readiness", level: .Caution, words: "shop-api" },
+            Case { path: "Deployment shop-api spec template spec nodeSelector", json: r#"{"cloud.google.com/gke-nodepool": "gpu"}"#, rule: "placement", level: .Unknown, words: "gke-nodepool=gpu" },
+            Case { path: "Deployment shop-worker spec replicas", json: "0", rule: "stop", level: .Caution, words: "shop-worker が止まります" },
+            Case { path: "$API image", json: "\"example.com/api:latest\"", rule: "image", level: .Caution, words: "example.com/api:latest" },
+            // What stands beside the program counts as well.
+            Case { path: "Deployment shop-api spec template spec containers +", json: r#"{"name": "proxy", "image": "example.com/proxy:latest"}"#, rule: "image", level: .Caution, words: "example.com/proxy:latest" },
+            // The Pods run, and yet nobody reaches them.
+            Case { path: "$WEB ports 0 name", json: "\"web\"", rule: "entry", level: .Stop, words: "shop-web:80: shop-web-blue →" },
+            Case { path: "$WEB ports 0 name", json: "\"web\"", rule: "entry", level: .Stop, words: "targetPort http: shop-web-blue" },
+            Case { path: "Service shop-web spec ports 0 targetPort", json: "\"web\"", rule: "entry", level: .Stop, words: "targetPort web: shop-web-blue" },
+            Case { path: "Service shop-api spec ports 0 targetPort", json: "\"web\"", rule: "entry", level: .Caution, words: "targetPort web: shop-api" },
+            Case { path: "Service shop-web spec ports 0 targetPort", json: "9899", rule: "entry-gap", level: .Caution, words: "9899 がありません" },
+            Case { path: "$WEB image", json: "\"ghcr.io/stefanprodan/podinfo:7.2.0\"", rule: "load", level: .Note, words: "shop-web-blue: " },
+        ]
+        for one in cases {
+            let review = rolling()?
+            edit(mut review, AFTER, one.path, one.json)?
+            assert said(judged(review)?, one.rule, one.level).contains(one.words)
+        }
+        let review = rolling()?
+        edit(mut review, BOTH, "$API readinessProbe", "null")?
+        assert said(judged(review)?, "readiness", .Note).contains("shop-api")
+    }
+}
+
+test "a port that leads nowhere" {
+    provide { std.sys.Host } {
+        let review = rolling()?
+        edit(mut review, AFTER, "$WEB ports 0 name", "\"web\"")?
+        assert !std.json.encode(judged(review)?.findings).contains("shop-api の targetPort")
+        let review = rolling()?
+        edit(mut review, AFTER, "Service shop-web spec ports 0 targetPort", "\"web\"")?
+        assert is_silent(judged(review)?, "addresses")
+
+        let review = rolling()?
+        for (side, port) in [("before", "http"), ("after", "web")] {
+            review = with(review, "$side +", "{\"apiVersion\": \"networking.k8s.io/v1\", \"kind\": \"Ingress\", \"metadata\": {\"name\": \"shop\"}, \"spec\": {\"rules\": [{\"host\": \"shop.example.com\", \"http\": {\"paths\": [{\"path\": \"/\", \"backend\": {\"service\": {\"name\": \"shop-web\", \"port\": {\"name\": \"$port\"}}}}]}}]}}")?
+        }
+        let a = judged(review)?
+        assert said(a, "entry", .Stop).contains("Ingress/shop shop.example.com/")
+        assert is_silent(a, "addresses")
+
+        // A new one, with a slip in the label it asks for.
+        let review = with(rolling()?, "after +", r#"{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "shop-admin"}, "spec": {"selector": {"app.kubernetes.io/name": "web", "color": "bleu"}, "ports": [{"name": "http", "port": 80, "targetPort": "http"}]}}"#)?
+        assert said(judged(review)?, "entry", .Caution).contains("Service/shop-admin:80")
+
+        // The same port by its number.
+        let review = rolling()?
+        edit(mut review, AFTER, "Service shop-web spec ports 0 targetPort", "9898")?
+        assert judged(review)?.findings.len() == 1
+    }
+}
+
+/// The review with one more port of the shop on both sides, and in its Pods.
+/// `more` is the rest of its JSON.
+priv fn two_ports(name: str, number: u64, more: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let review = rolling()?
+    edit(mut review, BOTH, "Service shop-web spec type", "\"LoadBalancer\"")?
+    edit(mut review, BOTH, "Service shop-web spec ports +", "{\"name\": \"$name\", \"port\": $number, \"targetPort\": \"$name\"$more}")?
+    edit(mut review, BOTH, "$WEB ports +", "{\"name\": \"$name\", \"containerPort\": $number$more}")?
+    review
+}
+
+test "each port can break alone" {
+    provide { std.sys.Host } {
+        // TCP on the same number still works.
+        let review = two_ports("quic", 80, r#", "protocol": "UDP""#)?
+        edit(mut review, AFTER, "$WEB ports 1 name", "\"h3\"")?
+        assert said(judged(review)?, "entry", .Stop).contains("Service/shop-web:80/UDP: shop-web-blue →")
+
+        // The number changes as well, so that nothing has the old name.
+        let review = two_ports("metrics", 9797, "")?
+        edit(mut review, AFTER, "Service shop-web spec ports 0 port", "8080")?
+        edit(mut review, AFTER, "Service shop-web spec ports 0 targetPort", "\"web\"")?
+        assert said(judged(review)?, "entry", .Stop).contains("Service/shop-web:80: shop-web-blue →")
+
+        // Behind an Ingress, only those who read the metrics notice.
+        let review = two_ports("metrics", 9797, "")?
+        edit(mut review, BOTH, "Service shop-web spec type", "\"ClusterIP\"")?
+        edit(mut review, AFTER, "$WEB ports 1 name", "\"stats\"")?
+        let a = judged(review)?
+        assert said(a, "entry", .Caution).contains("Service/shop-web:9797: shop-web-blue →")
+        assert !a.findings.any { one => one.level is .Stop }
+
+        // Nobody has used a port that is new on both sides.
+        let review = two_ports("metrics", 9797, "")?
+        edit(mut review, ["before"], "Service shop-web spec ports 1", "")?
+        edit(mut review, ["before"], "$WEB ports 1", "")?
+        assert !judged(review)?.findings.any { one => one.rule.starts_with("entry") }
+    }
+}
+
+/// A load balancer for one Pod, and the names of a headless Service.
+test "services for single pods" {
+    provide { std.sys.Host } {
+        for (spec, path, json, level, words) in [
+            (r#"{"type": "LoadBalancer", "selector": {"statefulset.kubernetes.io/pod-name": "shop-db-0"}, "ports": [{"port": 5432, "targetPort": 5432}]}"#,
+                "ports 0 targetPort", "\"pg\"", bicuspid.assess.Level.Stop, "targetPort pg: shop-db"),
+            (r#"{"clusterIP": "None", "selector": {"app.kubernetes.io/name": "db"}, "ports": [{"port": 5432}]}"#,
+                "selector app.kubernetes.io/name", "\"bd\"", bicuspid.assess.Level.Caution, "Service/db-0: 合う Pod がなくなります"),
+        ] {
+            let review = rolling()?
+            for side in BOTH { review = with(review, "$side +", "{\"apiVersion\": \"v1\", \"kind\": \"Service\", \"metadata\": {\"name\": \"db-0\"}, \"spec\": $spec}")? }
+            edit(mut review, AFTER, "Service db-0 spec $path", json)?
+            assert said(judged(review)?, "entry", level).contains(words)
+        }
+    }
+}
+
+/// Both sides fit in the end, but the Service turns first.
+test "a service that turns before its pods" {
+    provide { std.sys.Host } {
+        let missing = "いまの Pod に、このポートがありません"
+        for (service, container, key, port, level) in [
+            ("shop-web", WEB, "name", "\"web\"", bicuspid.assess.Level.Stop),
+            ("shop-web", WEB, "containerPort", "8080", bicuspid.assess.Level.Stop),
+            ("shop-api", API, "name", "\"web\"", bicuspid.assess.Level.Caution),
+        ] {
+            let review = rolling()?
+            edit(mut review, AFTER, "Service $service spec ports 0 targetPort", port)?
+            edit(mut review, AFTER, "$container ports 0 $key", port)?
+            assert said(judged(review)?, "entry-gap", level).contains(missing)
+        }
+        let review = rolling()?
+        edit(mut review, AFTER, "Service shop-web spec selector part", "\"shop\"")?
+        edit(mut review, AFTER, "Deployment shop-web-blue spec template metadata labels part", "\"shop\"")?
+        assert said(judged(review)?, "entry-gap", .Stop).contains("いまの Pod に、このラベルがありません")
+    }
+}
+
+/// The other half has a Service of its own, and the two change places.
+test "two services that change places" {
+    provide { std.sys.Host } {
+        let review = rolling()?
+        for (side, color, other) in [("before", "blue", "green"), ("after", "green", "blue")] {
+            for name in ["shop-web-blue", "shop-web-green"] { edit(mut review, [side.clone()], "Deployment $name spec replicas", "3")? }
+            edit(mut review, [side.clone()], "Service shop-web spec selector color", "\"$color\"")?
+            review = with(review, "$side +", "{\"apiVersion\": \"v1\", \"kind\": \"Service\", \"metadata\": {\"name\": \"shop-preview\"}, \"spec\": {\"type\": \"ClusterIP\", \"selector\": {\"app.kubernetes.io/name\": \"web\", \"color\": \"$other\"}, \"ports\": [{\"name\": \"http\", \"port\": 80, \"targetPort\": \"http\"}]}}")?
+        }
+        assert judged(review)?.phase.title() == "入口を shop-web-blue から shop-web-green へ切り替え"
+    }
+}
+
+/// What is not counted is said to be so.
+test "the load of what stops" {
+    provide { std.sys.Host } {
+        let review = rolling()?
+        edit(mut review, AFTER, "$WEB image", "\"ghcr.io/stefanprodan/podinfo:7.2.0\"")?
+        let counts = "live known load counts known"
+        let .Some(known) = bicuspid.json.at(review, counts.replace(" ", "/")) else { assert false }
+        let .Object { keys, .. } = known else { assert false }
+        let pods = [keys.get(i).clone() for i in 0..keys.len() if keys.get(i).starts_with("shop-web-blue")]
+        for pod in pods { review = with(review, "$counts $pod", "")? }
+        assert said(judged(review)?, "load", .Unknown).contains("数がない: shop-web-blue")
+    }
+}

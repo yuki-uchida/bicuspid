@@ -1,0 +1,451 @@
+/// What one entry of the sidebar knows: a live environment, or a file.
+namespace bicuspid.app
+
+enum Load<T> { Idle, Busy, Failed(str), Ready(T) }
+
+fn Load.is_busy<T>(l: Load<T>) -> bool { l is .Busy }
+
+fn Load.of<T>(move answer: Result<T, bicuspid.Trouble>) -> Load<T> {
+    match move answer { .Ok(value) => .Ready(move value), .Err(trouble) => .Failed(trouble.why) }
+}
+
+/// What Terraform manages, as a list and as a picture.
+struct Infra { resources: Vec<bicuspid.tf.Resource>, sites: Vec<bicuspid.estate.Site> }
+
+fn Infra.of(move resources: Vec<bicuspid.tf.Resource>) -> Infra {
+    Infra { sites: bicuspid.estate.estate(resources, []), resources }
+}
+
+/// A recording, or a saved review, which is a recording of one moment.
+struct Playback {
+    recording: bicuspid.recording.Recording
+    /// The state on screen.
+    at: u64 = 0
+    is_playing: bool = false
+    /// For how many more steps the state on screen stays while it plays.
+    hold: u64 = 0
+    /// The watch at every `STRIDE`th state seen so far, so that a step back
+    /// does not start all over.
+    marks: Vec<bicuspid.watch.Watch> = []
+}
+
+const STRIDE: u64 = 50
+/// When something happens, an eye needs time to follow it.
+const HOLD: u64 = 3
+
+fn Playback.length(p: Playback) -> u64 { p.recording.states.len() }
+
+/// Moves `watch` on to the state `at`, which follows the one it is at.
+fn Playback.show(mut p: Playback, mut watch: bicuspid.watch.Watch, at: u64) {
+    p.recording.show(mut watch, at)
+    if at == p.marks.len() * STRIDE { p.marks.push(watch.clone()) }
+}
+
+struct Space {
+    /// Results of background work find their space by this.
+    id: u64
+    title: str
+    detail: str
+    is_production: bool
+    /// `.None` for a file.
+    environment: Option<bicuspid.config.Environment> = .None
+    playback: Option<Playback> = .None
+    watch: Option<bicuspid.watch.Watch> = .None
+    /// Why the cluster cannot be read. `watch` still has the last good look.
+    lost: Option<str> = .None
+    /// Since when an answer is awaited.
+    reading: Option<u64> = .None
+    read_at: Option<u64> = .None
+    draft: Draft = Draft {}
+    reviewed: Load<Reviewed> = .Idle
+    infra: Load<Infra> = .Idle
+    progress: Option<bicuspid.progress.Progress> = .None
+    checks: Load<Vec<bicuspid.doctor.Check>> = .Idle
+    follow: Option<Follow> = .None
+    /// The change `watch` is about, whatever is reviewed next.
+    watched: Option<Watched> = .None
+    /// The folder of a change whose watch ended with Bicuspid.
+    unfinished: Option<str> = .None
+    /// Which workload has which colour, on every page.
+    tints: bicuspid.app.ink.Tints = bicuspid.app.ink.Tints {}
+    /// Terraform logs from before that are about something else.
+    opened_at: bicuspid.Time
+}
+
+/// What the review said about how the change goes on.
+@derive(Eq)
+struct Watched {
+    tool: bicuspid.review.Tool
+    way_back: Option<str>
+    /// Only the first half of a cutover leads to something else.
+    next: Option<str>
+}
+
+fn Watched.of(reviewed: Reviewed) -> Watched {
+    let next: Option<str> = .None
+    if reviewed.saved is .Release(snapshot) {
+        let phase = snapshot.assess().phase
+        if phase is .Prepare { .. } { next = .Some(phase.next_step()) }
+    }
+    Watched { tool: reviewed.review.tool, way_back: reviewed.review.way_back.clone(), next }
+}
+
+/// A change that is being applied and recorded.
+struct Follow {
+    since: bicuspid.Time
+    folder: str
+    /// Why the recording ends before the watch does.
+    broken: Option<str> = .None
+}
+
+/// The recording that goes with a `Follow`.
+linear struct Tape { space: u64, recorder: bicuspid.recording.Recorder }
+
+linear struct Tapes { all: Vec<Tape> }
+
+/// What the operator is about to review.
+@derive(Eq)
+struct Draft {
+    kind: Kind = .Upgrade
+    values: Vec<str> = []
+    /// Instead of the plan in the configuration.
+    plan: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+enum Kind {
+    Upgrade,
+    /// The `helm_release` of a Terraform plan, judged like an upgrade.
+    Release,
+    /// Everything a Terraform plan does to Google Cloud.
+    Plan,
+}
+
+const KINDS: [Kind; 3] = [.Upgrade, .Release, .Plan]
+
+fn Kind.label(k: Kind) -> str {
+    match k { .Upgrade => "Helm", .Release => "Terraform（リリースだけ）", .Plan => "Terraform（インフラ全体）" }
+}
+
+enum Saved { Release(bicuspid.collect.Snapshot), Plan(bicuspid.tf.Snapshot) }
+
+fn Saved.json(s: Saved) -> str {
+    match s { .Release(snapshot) => std.json.encode(snapshot), .Plan(snapshot) => std.json.encode(snapshot) }
+}
+
+struct Reviewed {
+    saved: Saved
+    review: bicuspid.review.Review
+    /// The change moment by moment, unless it is about something else than a
+    /// release.
+    beats: Vec<bicuspid.scene.Beat> = []
+    /// The same for the resources of a Terraform plan.
+    sites: Vec<bicuspid.estate.Site> = []
+    acknowledged: bicuspid.record.Acknowledged = bicuspid.record.Acknowledged {}
+    record: Option<bicuspid.record.Record> = .None
+    refused: Option<str> = .None
+    /// Why this no longer describes what would be applied.
+    stale: Option<str> = .None
+    /// The operator knows that this ends the watch of another change.
+    replaces: bool = false
+}
+
+fn Reviewed.of(move saved: Saved, origin: bicuspid.collect.Origin) -> Reviewed needs { std.sys.Clock } {
+    match move saved {
+        .Release(snapshot) => Reviewed {
+            review: snapshot.review(origin),
+            beats: bicuspid.scene.story(snapshot),
+            saved: .Release(snapshot),
+        },
+        .Plan(snapshot) => Reviewed {
+            review: snapshot.review(origin),
+            sites: bicuspid.estate.estate(snapshot.plan.resources, snapshot.plan.changes),
+            saved: .Plan(snapshot),
+        },
+    }
+}
+
+/// What to look at first: the change itself.
+fn Reviewed.first_beat(r: Reviewed) -> u64 { r.beats.find_index({ beat => beat.when is .Difference }) ?? 0 }
+
+/// How often the cluster is read while somebody watches it, in seconds.
+const WATCHING: u64 = 2
+const RESTING: u64 = 10
+
+fn Space.cluster(id: u64, move environment: bicuspid.config.Environment) -> Space needs { std.sys.Clock } {
+    Space {
+        id,
+        title: environment.title(),
+        detail: "${environment.context} / ${environment.namespace}",
+        is_production: environment.production,
+        draft: Draft { values: environment.values.clone() },
+        environment: .Some(move environment),
+        opened_at: bicuspid.Time.now(),
+    }
+}
+
+const NOT_OURS: str = "Bicuspid の記録でも確認ファイルでもありません"
+
+/// Opens a recording or a saved review.
+fn Space.file(id: u64, title: str, text: str) -> Space needs { std.sys.Clock } fails { bicuspid.Trouble } {
+    let recording = try bicuspid.recording.Recording.parse(text)
+    if move recording is .Ok(recording) { return Space.replay(id, title, move recording) }
+    let release = try bicuspid.collect.Snapshot.parse(text)
+    if move release is .Ok(snapshot) {
+        let states = seen(snapshot.live)
+        return Space.replay(id, title, bicuspid.recording.Recording { review: .Some(move snapshot), states: move states, gaps: [], ended: .Some("") })
+    }
+    let snapshot = bicuspid.tf.Snapshot.parse(text) catch {
+        bicuspid.Trouble { why } => fail bicuspid.Trouble { why: "$NOT_OURS: $why" }
+    }
+    let space = Space.replay(id, title, bicuspid.recording.Recording { review: .None, states: seen(snapshot.live), gaps: [], ended: .Some("") })
+    space.is_production = snapshot.production
+    space.detail = snapshot.title.clone()
+    space.infra = .Ready(Infra.of(snapshot.plan.resources.clone()))
+    space.show(Reviewed.of(.Plan(move snapshot), .File))
+    space
+}
+
+/// The one look that a saved review holds.
+fn seen(live: bicuspid.Fetched<bicuspid.live.Live>) -> Vec<bicuspid.live.Live> {
+    let states: Vec<bicuspid.live.Live> = []
+    if live.known() is .Some(live) { states.push(live.to_owned()) }
+    states
+}
+
+fn Space.replay(id: u64, title: str, move recording: bicuspid.recording.Recording) -> Space needs { std.sys.Clock } {
+    let review = recording.review.clone()
+    let space = Space {
+        id,
+        title: title.clone(),
+        detail: "",
+        is_production: false,
+        playback: .Some(Playback { recording: move recording }),
+        opened_at: bicuspid.Time.now(),
+    }
+    if move review is .Some(review) {
+        space.detail = review.place.title.clone()
+        space.is_production = review.place.production
+        space.show(Reviewed.of(.Release(move review), .File))
+    }
+    space.seek(0)
+    space
+}
+
+/// A review from a file, which is also what the watch is about.
+fn Space.show(mut s: Space, move reviewed: Reviewed) {
+    s.watched = .Some(Watched.of(reviewed))
+    s.reviewed = .Ready(move reviewed)
+}
+
+fn Space.live(s: Space) -> Option<view bicuspid.live.Live> {
+    if s.watch is .Some(watch) { .Some(watch.last) } else { .None }
+}
+
+/// Whether it is time to look again, `now` on the clock that only goes forward.
+fn Space.is_due(s: Space, is_watching: bool, now: u64) -> bool {
+    let pause = if is_watching || s.follow.is_some() { WATCHING } else { RESTING }
+    s.reading.is_none() && (s.read_at is .None || s.read_at is .Some(at) && now - at >= pause * 1000000000)
+}
+
+fn Tapes.place(t: Tapes, space: u64) -> Option<u64> { t.all.find_index({ tape => tape.space == space }) }
+
+/// Writes a look down. `is_eventful` is whether anything happened since the
+/// last one.
+fn Tapes.add(mut t: Tapes, mut s: Space, live: bicuspid.live.Live, is_eventful: bool) needs { std.sys.Fs } {
+    let .Some(at) = t.place(s.id) else { return }
+    t.all[at].recorder.add(live, is_eventful) catch { bicuspid.Trouble { why } => t.fail_with(mut s, why) }
+}
+
+fn Tapes.lose(mut t: Tapes, mut s: Space, gap: bicuspid.recording.Gap) needs { std.sys.Fs } {
+    let .Some(at) = t.place(s.id) else { return }
+    t.all[at].recorder.lose(gap) catch { bicuspid.Trouble { why } => t.fail_with(mut s, why) }
+}
+
+/// A full disk must not stop the view that the operator needs right now.
+fn Tapes.fail_with(mut t: Tapes, mut s: Space, why: str) needs { std.sys.Fs } {
+    t.let_go(s.id)
+    if s.follow.take() is .Some(follow) { s.follow = .Some(Follow { broken: .Some(why.clone()), ..follow }) }
+}
+
+fn Tapes.remove(mut t: Tapes, space: u64) -> Option<bicuspid.recording.Recorder> {
+    let .Some(at) = t.place(space) else { return .None }
+    let gone = try t.all.remove(at)
+    match move gone {
+        .Ok(tape) => {
+            let Tape { recorder, .. } = move tape
+            .Some(move recorder)
+        },
+        .Err(_) => .None,
+    }
+}
+
+/// Closes the file and leaves it as it is.
+fn Tapes.let_go(mut t: Tapes, space: u64) needs { std.sys.Fs } {
+    if t.remove(space) is .Some(recorder) { recorder.leave() }
+}
+
+/// Closes all files, at the end.
+fn Tapes.leave(move t: Tapes) needs { std.sys.Fs } {
+    let Tapes { all } = move t
+    for tape in move all {
+        let Tape { recorder, .. } = move tape
+        recorder.leave()
+    }
+}
+
+fn Space.lose(mut s: Space, mut tapes: Tapes, move gap: bicuspid.recording.Gap) needs { std.sys.Fs } {
+    tapes.lose(mut s, gap)
+    if s.watch.take() is .Some(watch) {
+        watch.lose(move gap)
+        s.watch = .Some(move watch)
+    }
+}
+
+/// Takes the answer of the cluster, and tells what nobody should miss.
+/// `changed` is about the inputs of the review on 変更.
+fn Space.take(mut s: Space, mut tapes: Tapes, move answer: Result<bicuspid.live.Live, bicuspid.Trouble>, changed: Option<str>) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    s.reading = .None
+    s.read_at = .Some(std.sys.Clock.now())
+    let state = match move answer {
+        .Ok(state) => move state,
+        .Err(trouble) => {
+            if s.lost is .None && s.live() is .Some(last) {
+                let since = last.taken_at
+                s.lose(mut tapes, bicuspid.recording.Gap { since, reason: trouble.why.clone() })
+            }
+            s.lost = .Some(trouble.why)
+            return .None
+        },
+    }
+    s.lost = .None
+    let pause = if s.follow.is_some() { WATCHING } else { RESTING }
+    let missed: Option<bicuspid.recording.Gap> = match s.watch { .Some(watch) => watch.missed(state.taken_at, pause.to_i64()), .None => .None }
+    if move missed is .Some(gap) { s.lose(mut tapes, move gap) }
+    let news = s.look(mut tapes, move state)
+    s.note_stale(changed)
+    news
+}
+
+fn Space.note_stale(mut s: Space, changed: Option<str>) {
+    let .Some(watch) = s.watch else { return }
+    let .Ready(reviewed) = std.mem.replace(mut s.reviewed, .Idle) else { return }
+    let outdated: Option<str> = if reviewed.saved is .Release(snapshot) { snapshot.outdated(watch.last) } else { .None }
+    reviewed.stale = if reviewed.record is .None {
+        if outdated is .Some(_) { outdated } else { changed.clone() }
+    } else if outdated is .Some(_) {
+        // Once it is handed out, a new revision is the change itself, unless
+        // somebody else was faster.
+        if watch.is_as_reviewed() is .Some(false) { .Some("確認した変更と違うものが適用されました") } else { .None }
+    } else { changed.clone() }
+    s.reviewed = .Ready(move reviewed)
+}
+
+const ENDED: str = "変更が終わりました。「ライブ」で結果を確かめてください"
+const DISTURBED: str = "変更が終わった後で、Pod の状態が変わりました。「ライブ」を見てください"
+
+fn Space.look(mut s: Space, mut tapes: Tapes, move state: bicuspid.live.Live) -> Option<str> needs { std.sys.Fs } {
+    let .Some(watch) = s.watch.take() else {
+        // The cluster could not be read before the change was approved.
+        let watch = match (s.follow.is_some(), s.reviewed) {
+            (true, .Ready(reviewed)) => bicuspid.watch.Watch.new(move state, reviewed.release()),
+            _ => bicuspid.watch.Watch.new(move state, .None),
+        }
+        tapes.add(mut s, watch.last, true)
+        s.watch = .Some(move watch)
+        return .None
+    }
+    let had_ended = watch.finished_at.is_some()
+    let was_finished = watch.is_finished()
+    let is_eventful = watch.push(move state) > 0
+    tapes.add(mut s, watch.last, is_eventful)
+    let news: Option<str> = if !had_ended && watch.finished_at.is_some() {
+        .Some(ENDED)
+    } else if had_ended && was_finished && !watch.is_finished() {
+        .Some(DISTURBED)
+    } else { .None }
+    s.watch = .Some(move watch)
+    news
+}
+
+fn Reviewed.release(r: Reviewed) -> Option<view bicuspid.collect.Snapshot> {
+    if r.saved is .Release(snapshot) { .Some(snapshot) } else { .None }
+}
+
+/// Whether the change that is being watched still has something to come.
+fn Space.is_under_way(s: Space) -> bool {
+    if s.follow is .None { return false }
+    if s.watch is .Some(watch) && watch.has_review() { return !watch.is_finished() }
+    !(s.current_progress() is .Some(progress) && progress.outcome is .Done)
+}
+
+fn Space.stop_following(mut s: Space, mut tapes: Tapes, reason: str) needs { std.sys.Fs } {
+    s.follow = .None
+    // What was seen is on the disk already.
+    if tapes.remove(s.id) is .Some(recorder) { let _ = try recorder.finish(reason) }
+}
+
+/// What Terraform reports. The log of an apply from before the change, or from
+/// before Bicuspid was opened, says nothing about now.
+fn Space.current_progress(s: Space) -> Option<view bicuspid.progress.Progress> {
+    let since = match s.follow { .Some(follow) => follow.since, .None => s.opened_at }
+    let .Some(progress) = s.progress else { return .None }
+    if progress.last_at is .Some(at) && at >= since { .Some(progress) } else { .None }
+}
+
+/// Shows the state `at` of a recording, with everything before it.
+fn Space.seek(mut s: Space, to: u64) {
+    let .Some(playback) = s.playback.take() else { return }
+    if playback.length() > 0 {
+        if playback.marks.is_empty() {
+            let first = playback.recording.states[0].clone()
+            playback.marks.push(match playback.recording.review {
+                .Some(review) => bicuspid.watch.Watch.new(move first, .Some(review)),
+                .None => bicuspid.watch.Watch.new(move first, .None),
+            })
+        }
+        let to = std.num.min(to, playback.length() - 1)
+        let mark = std.num.min(to / STRIDE, playback.marks.len() - 1)
+        let watch = playback.marks[mark].clone()
+        for at in mark * STRIDE + 1..=to { playback.show(mut watch, at) }
+        playback.at = to
+        s.watch = .Some(move watch)
+    }
+    s.playback = .Some(move playback)
+}
+
+fn Space.pause(mut s: Space) {
+    if s.playback.take() is .Some(playback) {
+        playback.is_playing = false
+        s.playback = .Some(move playback)
+    }
+}
+
+fn Space.toggle_playing(mut s: Space) {
+    let .Some(playback) = s.playback.take() else { return }
+    playback.is_playing = !playback.is_playing
+    playback.hold = 0
+    let is_over = playback.is_playing && playback.at + 1 == playback.length()
+    s.playback = .Some(move playback)
+    if is_over { s.seek(0) }
+}
+
+/// One step of a recording that is playing.
+fn Space.advance(mut s: Space) {
+    if !(s.playback is .Some(playing) && playing.is_playing) { return }
+    let .Some(playback) = s.playback.take() else { return }
+    if playback.hold > 0 {
+        playback.hold -= 1
+    } else {
+        let next = playback.at + 1
+        let watch = s.watch.take()
+        if next < playback.length() && move watch is .Some(watch) {
+            let told = watch.events.len()
+            playback.show(mut watch, next)
+            playback.at = next
+            if watch.events.len() > told { playback.hold = HOLD }
+            s.watch = .Some(move watch)
+        } else { playback.is_playing = false }
+    }
+    s.playback = .Some(move playback)
+}

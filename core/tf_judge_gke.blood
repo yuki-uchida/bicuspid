@@ -1,0 +1,328 @@
+/// The rules about GKE: clusters, node pools and what runs on them.
+namespace bicuspid.tf.judge
+
+const NODE_POOLS: str = "GKE ドキュメント「Add and manage node pools」"
+const CLUSTER_UPGRADES: str = "GKE ドキュメント「Standard cluster upgrades」"
+const TAINTS: str = "Kubernetes ドキュメント「Taints and Tolerations」"
+
+const CLUSTER: [str; 1] = ["google_container_cluster"]
+const NODE_POOL: [str; 1] = ["google_container_node_pool"]
+
+fn cluster(mut case: Case, mut report: bicuspid.assess.Report) {
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "GKE クラスタがなくなります",
+        impact: "クラスタの中のものがすべて止まります。作り直しても、中身は戻りません。",
+        action: "別のクラスタを先に作り、接続を移してから消します。",
+        evidence: case.whole(CLUSTER, deletes, .Stopped),
+        source: PROVIDER,
+    })
+    let is_zonal = case.items.any { item => item.is_one_of(CLUSTER) && bicuspid.json.text_of(item.change.before, "location").count("-") == 2 }
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "クラスタのコントロールプレーンが更新されることがあります",
+        impact: if is_zonal {
+            "ゾーンクラスタなので、更新の間は Kubernetes API が止まり、kubectl も helm も使えません。動いている Pod はほぼそのまま動きます。"
+        } else {
+            "リージョンクラスタなので、Kubernetes API は使えたままです。ノードはこの変更だけでは入れ替わりません。"
+        },
+        action: "リリースの適用と同じ時間に重ねません。",
+        evidence: case.fields(CLUSTER, ["min_master_version", "release_channel"], .Settings),
+        source: CLUSTER_UPGRADES,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "クラスタに接続できる場所が変わります",
+        impact: "新しい設定に入っていない場所からは、kubectl・helm・Bicuspid がつながらなくなります。動いている Pod はそのままです。",
+        action: "運用で使う接続元と CI が、変更後の許可に入っていることを確かめます。",
+        evidence: case.fields(CLUSTER, ["master_authorized_networks_config", "private_cluster_config", "control_plane_endpoints_config"], .Settings),
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "クラスタに直接書かれたノードの設定が変わります",
+        impact: "ノードが入れ替わり、その上の Pod が移ります。",
+        action: "ノードプールは google_container_node_pool に分けると、影響の範囲を絞れます。",
+        evidence: case.fields(CLUSTER, ["node_config", "node_pool", "node_version", "initial_node_count"], .Restarted),
+        source: NODE_POOLS,
+    })
+}
+
+/// What runs on a pool now.
+struct OnPool {
+    nodes: u64
+    /// The Pods that take connections.
+    serving: Vec<str>
+    others: u64
+    /// The nodes that Pods of one workload need, because no two share one.
+    apart: u64
+}
+
+/// `.None` when it cannot be told.
+fn on_pool(live: Option<view bicuspid.live.Live>, pool: str) -> Option<OnPool> {
+    let .Some(live) = live else { return .None }
+    let .Known(all) = live.nodes else { return .None }
+    let nodes = bicuspid.distinct([node.name.clone() for node in all if node.pool is .Some(own) && own == pool])
+    if nodes.is_empty() { return .None }
+    let topology = bicuspid.topology.Topology.now(live)
+    let serves = topology.serving()
+    let found = OnPool { nodes: nodes.len(), serving: [], others: 0, apart: 0 }
+    // The workload of each Pod here.
+    let here: Vec<bicuspid.Id> = []
+    for pod in live.pods {
+        let is_here = !pod.finished && pod.node is .Some(node) && nodes.contains(node)
+        if !is_here { continue }
+        if pod.workload is .Some(id) { here.push(id.clone()) }
+        let is_serving = pod.workload is .Some(id) && serves.contains(id)
+        if !is_serving {
+            found.others += 1
+            continue
+        }
+        let carried: Option<str> = match live.load_of(pod) {
+            .Some(count) => match live.load { .Some(load) => .Some("（$count ${load.name}）"), .None => .None },
+            .None => .None,
+        }
+        found.serving.push("${pod.name}${carried ?? ""}")
+    }
+    for one in topology.workloads {
+        // A DaemonSet follows the nodes.
+        if !one.is_one_per_node() || one.id.kind == "DaemonSet" { continue }
+        found.apart = std.num.max(found.apart, here.fold(0) { n, id => if id == one.id { n + 1 } else { n } })
+    }
+    .Some(found)
+}
+
+fn OnPool.is_quiet(now: OnPool) -> bool { now.serving.is_empty() }
+
+fn described(now: Option<OnPool>) -> str {
+    let .Some(now) = now else { return "このプールで今何が動いているかは読めていない" }
+    if now.is_quiet() { return "ノード ${now.nodes} 台で、このリリースの Pod ${now.others} 個が動いている（接続を受けるものはない）" }
+    "ノード ${now.nodes} 台で、接続を受ける Pod が動いている: ${std.text.join(now.serving, "・")}"
+}
+
+fn node_pool(mut case: Case, mut report: bicuspid.assess.Report) {
+    lost_pools(mut case, mut report)
+    // GKE changes these on the running nodes.
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "ノードのラベルが変わります",
+        impact: "ノードは入れ替わりません。nodeSelector が合わなくなった Pod は、次に起動するときに置き場所がなくなります。",
+        action: "チャートの nodeSelector と合っていることを確かめます。",
+        evidence: case.fields(NODE_POOL, ["node_config.labels"], .Settings),
+        source: NODE_POOLS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "ノードのネットワークタグが変わります",
+        impact: "タグを宛先にしたファイアウォールの規則は、タグが外れたノードにはすぐに効かなくなります。許可の規則なら、外からの接続が届かなくなります。",
+        action: "ファイアウォールの target_tags と、変更後のタグが合っていることを確かめます。",
+        evidence: case.fields(NODE_POOL, ["node_config.tags"], .Settings),
+        source: NODE_POOLS,
+    })
+    taints(mut case, mut report)
+    changed_pools(mut case, mut report)
+}
+
+fn lost_pools(mut case: Case, mut report: bicuspid.assess.Report) {
+    let unread: Vec<str> = []
+    let serving: Vec<str> = []
+    let quiet: Vec<str> = []
+    for item in mut case.items {
+        if !item.whole || !item.is_one_of(NODE_POOL) || !deletes(item) { continue }
+        let line = item.claim(.Stopped)
+        let now = on_pool(case.live, item.change.name())
+        let is_ahead = item.change.action is .CreateThenDelete
+        let lines: Vec<str> = [move line, described(now)]
+        match now {
+            .None => unread.append_move(move lines),
+            .Some(now) => if now.is_quiet() || is_ahead { quiet.append_move(move lines) } else { serving.append_move(move lines) },
+        }
+    }
+    let gone = "ノードプールがなくなります"
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "接続を受ける Pod が動いているノードプールがなくなります",
+        impact: "代わりのノードができる前に、このプールの Pod がすべて止まります。",
+        action: "新しい名前でノードプールを足し、Pod を移してから、古いプールを消します。",
+        evidence: move serving,
+        source: NODE_POOLS,
+    })
+    say(mut report, .Unknown, bicuspid.assess.Said {
+        title: gone.clone(),
+        impact: "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Bicuspid は確かめられていません。",
+        action: "このプールで動いている Pod を調べ、ほかのプールに空きがあることを確かめます。",
+        evidence: move unread,
+        source: NODE_POOLS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: move gone,
+        impact: "このプールの Pod は、ほかのノードに移ります。空きがなければ起動できずに待ちます。",
+        action: "移る先のノードに空きがあることを確かめます。",
+        evidence: move quiet,
+        source: NODE_POOLS,
+    })
+}
+
+fn changed_pools(mut case: Case, mut report: bicuspid.assess.Report) {
+    let recreated: Vec<str> = []
+    let is_serving = false
+    let resized: Vec<str> = []
+    let too_few: Vec<str> = []
+    let unread_empty: Vec<str> = []
+    let automatic: Vec<str> = []
+    for item in mut case.items {
+        if !item.is_one_of(NODE_POOL) { continue }
+        let lines = item.claim_fields(["node_config", "version"], .Restarted)
+        if !lines.is_empty() {
+            let now = on_pool(case.live, item.change.name())
+            is_serving = is_serving || !(now is .Some(now) && now.is_quiet())
+            lines.push(described(now))
+            recreated.append_move(move lines)
+        }
+        // GKE adds and removes the nodes of a zone.
+        let sizes = item.claim_fields(["node_count", "initial_node_count", "autoscaling", "node_locations"], .Scaled)
+        if !sizes.is_empty() {
+            let now = on_pool(case.live, item.change.name())
+            let most = most_nodes(item, now)
+            if most is .Some(most) { sizes.push("変更後のノードは最大 $most 台") }
+            sizes.push(described(now))
+            if most is .Some(most) && now is .Some(now) && most < now.apart {
+                item.explain(.Stopped)
+                too_few.append_move(move sizes)
+            } else if most is .Some(0) && now is .None {
+                unread_empty.append_move(move sizes)
+            } else {
+                resized.append_move(move sizes)
+            }
+        }
+        automatic.append_move(item.claim_fields(["upgrade_settings", "management", "node_drain_config"], .Settings))
+    }
+    automatic.append_move(case.fields(CLUSTER, ["maintenance_policy"], .Settings))
+    say(mut report, .Note, bicuspid.assess.Said {
+        title: "GKE がノードを自動で更新する条件が変わります",
+        impact: "適用しただけでは、動いているものは変わりません。自動更新が始まると、ノードが入れ替わり、その上の Pod は別のノードに移ります。",
+        action: "自動更新がリリースの適用や利用の多い時間に重ならないことを、メンテナンスの時間帯で確かめます。",
+        evidence: move automatic,
+        source: CLUSTER_UPGRADES,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "ノードが 1 台ずつ入れ替わります",
+        impact: if is_serving {
+            "Terraform には「変更」と出ますが、このプールのノードはすべて作り直しになります。上の Pod はそのたびに止まり、接続が切れて、別のノードで起動します。何度も移る Pod もあります。適用するとすぐ始まり、メンテナンスの時間帯は待ちません。"
+        } else {
+            "Terraform には「変更」と出ますが、このプールのノードはすべて作り直しになり、上の Pod は別のノードに移ります。適用するとすぐ始まり、メンテナンスの時間帯は待ちません。"
+        },
+        action: "接続の少ない時間に行い、ライブでノードと Pod の動きを見ます。リリースの適用とは重ねません。",
+        evidence: move recreated,
+        source: NODE_POOLS,
+    })
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "ノードの台数が、1 ノードに 1 台だけ置かれる Pod より少なくなります",
+        impact: "なくなったノードの Pod は止まり、置けるノードがないので戻れません。",
+        action: "その Pod を別のノードプールへ移すか、台数を減らしてから、ノードを減らします。",
+        evidence: move too_few,
+        source: NODE_POOLS,
+    })
+    say(mut report, .Unknown, bicuspid.assess.Said {
+        title: "ノードプールのノードが 0 台になります",
+        impact: "このプールの Pod はすべて止まります。接続を受けるものがあるかどうかを、Bicuspid は確かめられていません。",
+        action: "このプールで動いている Pod を調べ、ほかのプールに空きがあることを確かめます。",
+        evidence: move unread_empty,
+        source: NODE_POOLS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "ノードの台数が変わります",
+        impact: "減らすと、そのノードの Pod は止まって別のノードへ移ります。空きがなければ起動できずに待ちます。",
+        action: "変更後のノードに、Pod の数と、適用のときに一時的に増える数が収まることを確かめます。リージョンクラスタの台数はゾーンごとの数です。",
+        evidence: move resized,
+        source: NODE_POOLS,
+    })
+}
+
+/// The most nodes a pool can have after the change, when the plan tells.
+fn most_nodes(item: Item, now: Option<OnPool>) -> Option<u64> {
+    let after = item.change.after
+    if bicuspid.json.number(after, "autoscaling/0/total_max_node_count") is .Some(total) && total > 0 { return .Some(total) }
+    let is_scaling = bicuspid.json.at(after, "autoscaling/0") is .Some(scaling) && scaling.is_object()
+    let .Some(in_a_zone) = bicuspid.json.number(after, if is_scaling { "autoscaling/0/max_node_count" } else { "node_count" }) else { return .None }
+    if in_a_zone == 0 { return .Some(0) }
+    let zones = bicuspid.json.list(after, "node_locations").len()
+    if zones > 0 { return .Some(in_a_zone * zones) }
+    // As many as the nodes that run now say.
+    let .Some(before) = bicuspid.json.number(item.change.before, "node_count") else { return .None }
+    let .Some(now) = now else { return .None }
+    if before == 0 { .None } else { .Some(in_a_zone * ((now.nodes + before - 1) / before)) }
+}
+
+/// GKE changes taints on the running nodes, and NoExecute throws Pods out at
+/// once: no drain, no PodDisruptionBudget.
+fn taints(mut case: Case, mut report: bicuspid.assess.Report) {
+    let evicted: Vec<str> = []
+    let pushed_out: Vec<str> = []
+    let blocked: Vec<str> = []
+    for item in mut case.items {
+        if !item.is_one_of(NODE_POOL) { continue }
+        let before = bicuspid.json.list(item.change.before, "node_config/0/taint")
+        let expelling: Vec<std.json.Value> = []
+        for taint in bicuspid.json.list(item.change.after, "node_config/0/taint") {
+            let is_new = before.find_index({ one => bicuspid.json.is_same(one, taint) }) is .None
+            if is_new && bicuspid.json.is(taint, "effect", "NO_EXECUTE") { expelling.push(taint.to_owned()) }
+        }
+        let lines = item.claim_fields(["node_config.taint"], if expelling.is_empty() { .Settings } else { .Stopped })
+        if lines.is_empty() { continue }
+        if expelling.is_empty() {
+            blocked.append_move(move lines)
+            continue
+        }
+        let now = on_pool(case.live, item.change.name())
+        lines.push(described(now))
+        let is_harmless = now is .Some(now) && now.is_quiet() || (expelling.all { taint => is_tolerated(case.live, taint) })
+        if is_harmless { pushed_out.append_move(move lines) } else { evicted.append_move(move lines) }
+    }
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "接続を受ける Pod が、ノードから一斉に追い出されます",
+        impact: "NO_EXECUTE の taint は、toleration のない Pod をすぐに追い出します。PodDisruptionBudget は効かず、このプールの Pod がまとめて止まります。",
+        action: "Pod に toleration を付けて先に適用するか、新しいノードプールを足して Pod を移します。",
+        evidence: move evicted,
+        source: TAINTS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "ノードから Pod が追い出されます",
+        impact: "NO_EXECUTE の taint は、toleration のない Pod をすぐに追い出します。",
+        action: "追い出される Pod が止まってよいこと、ほかのノードに空きがあることを確かめます。",
+        evidence: move pushed_out,
+        source: TAINTS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "ノードの taint が変わります",
+        impact: "今動いている Pod はそのままです。toleration が合わない Pod は、次に起動するときに置き場所がなくなります。次のリリースやノードの更新で困ります。",
+        action: "チャートの tolerations と合っていることを確かめます。",
+        evidence: move blocked,
+        source: TAINTS,
+    })
+}
+
+/// Whether everything that takes connections can stay on a node with this.
+fn is_tolerated(live: Option<view bicuspid.live.Live>, taint: std.json.Value) -> bool {
+    let .Some(live) = live else { return false }
+    let topology = bicuspid.topology.Topology.now(live)
+    let serving = topology.serving()
+    if serving.is_empty() { return false }
+    for one in topology.workloads {
+        if !serving.contains(one.id) { continue }
+        let can_stay = false
+        for toleration in bicuspid.json.list(one.template, "spec/tolerations") { can_stay = can_stay || tolerates(toleration, taint) }
+        if !can_stay { return false }
+    }
+    true
+}
+
+fn tolerates(toleration: std.json.Value, taint: std.json.Value) -> bool {
+    // `tolerationSeconds` only delays it.
+    if !is_nothing(toleration.get_view("tolerationSeconds")) { return false }
+    if !is_nothing(toleration.get_view("effect")) && !bicuspid.json.is(toleration, "effect", "NoExecute") { return false }
+    let holds_any = bicuspid.json.is(toleration, "operator", "Exists")
+    if holds_any && is_nothing(toleration.get_view("key")) { return true }
+    has_same(toleration, taint, "key") && (holds_any || has_same(toleration, taint, "value"))
+}
+
+/// Leaving it out and `null` are the same.
+fn has_same(a: std.json.Value, b: std.json.Value, key: str) -> bool {
+    match (a.get_view(key), b.get_view(key)) {
+        (.Some(a), .Some(b)) => bicuspid.json.is_same(a, b),
+        (a, b) => is_nothing(a) && is_nothing(b),
+    }
+}

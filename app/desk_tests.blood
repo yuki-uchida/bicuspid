@@ -1,0 +1,283 @@
+/// A machine with a team's configuration and a cluster of its own: programs
+/// that answer what a real cluster answered after step 1 of an update. And
+/// somebody who sits in front of the window.
+namespace bicuspid.app
+
+/// The content of every Secret in the recorded answers, plain and in base64.
+const SECRETS: [str; 2] = ["PLANTED-SECRET", "UExBTlRFRC1TRUNSRVQ"]
+const ANSWERS: str = "fixtures/cluster"
+const TERRAFORM: str = "fixtures/terraform"
+const OLD: [str; 2] = ["moqt-relay-0", "moqt-relay-1"]
+
+struct Desk { folder: str }
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, std.bytes.of_str(text))? }
+
+fn Desk.furnish(folder: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let desk = Desk { folder: folder.clone() }
+    std.sys.Fs.make_dir_all("$folder/bin")?
+    std.sys.Fs.make_dir_all("$folder/chart")?
+    for name in ["after.yaml", "before.yaml", "nodes.json", "pods.json", "registry.json", "secrets.txt", "status.json", "workloads.json", "bin/helm", "bin/kubectl"] {
+        let _ = std.sys.Fs.copy_file("$ANSWERS/$name", "$folder/$name")?
+    }
+    put("$folder/chart/Chart.yaml", "name: moq-wasm\n")?
+    put("$folder/next.yaml", "# after\n")?
+    desk.configure("")?
+    desk.release("before.yaml", 9)?
+    desk
+}
+
+fn Desk.configure(d: Desk, more: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = "schema = 1\n[[environment]]\nname = \"production\"\nlabel = \"東京本番\"\nproduction = true\n"
+    let place = "context = \"gke\"\nnamespace = \"moqt\"\nrelease = \"moqt\"\nchart = \"chart\"\nvalues = [\"next.yaml\"]\n"
+    put(d.config(), "$head$place[environment.load]\nsource = \"moq-wasm\"\n$more")?
+}
+
+fn Desk.config(d: Desk) -> str { "${d.folder}/bicuspid.toml" }
+
+fn Desk.read(d: Desk, name: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.Value.parse(std.sys.Fs.read_text("${d.folder}/$name")?)?
+}
+
+fn Desk.write(d: Desk, name: str, value: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } { put("${d.folder}/$name", value.encode())? }
+
+/// What `helm status` answers once this is applied.
+fn Desk.release(d: Desk, manifest: str, revision: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let status = with(d.read("status.json")?, "version", std.json.Value.from_u64(revision))
+    d.write("status.json", with(status, "manifest", .Str { value: std.sys.Fs.read_text("${d.folder}/$manifest")? }))?
+}
+
+fn Desk.set_revision(d: Desk, revision: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    d.write("status.json", with(d.read("status.json")?, "version", std.json.Value.from_u64(revision)))?
+}
+
+/// The cluster once the reviewed change is through.
+fn Desk.apply(d: Desk) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let _ = std.sys.Fs.copy_file("${d.folder}/after.yaml", "${d.folder}/before.yaml")?
+    d.release("after.yaml", 10)?
+    let pods = d.read("pods.json")?
+    d.write("pods.json", changed(pods, "", { _path, one => if is_old(one, "metadata/name") { .Drop } else { .Keep } }))?
+    let registry = d.read("registry.json")?
+    assert bicuspid.json.text_of(registry, "0/relay_id") == "moqt-relay-next-1"
+    d.write("registry.json", changed(registry, "", { path, one =>
+        if is_old(one, "relay_id") { .Drop } else if path == "/0/client_sessions" { .Set(.Str { value: "22" }) } else { .Keep }
+    }))?
+    let workloads = d.read("workloads.json")?
+    let (set, service) = ("", "")
+    let all = bicuspid.json.list(workloads, "items")
+    for i in 0..all.len() {
+        if all.get_view(i) is .Some(one) && bicuspid.json.text_of(one, "metadata/name") == "moqt-relay" {
+            if bicuspid.json.text_of(one, "kind") == "StatefulSet" { set = "/items/$i" } else { service = "/items/$i" }
+        }
+    }
+    d.write("workloads.json", changed(workloads, "", { path, one =>
+        if is_old(one, "metadata/name") {
+            .Drop
+        } else if path == "$set/spec/replicas" {
+            .Set(std.json.Value.from_u64(0))
+        } else if path == "$set/metadata/generation" || path == "$set/status/observedGeneration" {
+            .Set(std.json.Value.from_u64(7))
+        } else if path == "$service/spec/selector/moq-wasm.io/relay-group" {
+            .Set(.Str { value: "next" })
+        } else {
+            .Keep
+        }
+    }))?
+}
+
+fn is_old(one: std.json.Value, path: str) -> bool {
+    one.is_object() && bicuspid.json.text(one, path) is .Some(name) && OLD.find_index({ old => old == name }) is .Some(_)
+}
+
+enum Edit { Keep, Drop, Set(std.json.Value) }
+
+/// A copy in which `edit` may drop or replace whatever it is shown.
+fn changed(v: std.json.Value, path: str, edit: |str, std.json.Value| -> Edit) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let made = std.json.ObjectBuilder { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+            for i in 0..keys.len() {
+                let inner = "$path/${keys.get(i)}"
+                match edit(inner, values.get(i)) {
+                    .Keep => made.push(keys.get(i), changed(values.get(i), inner, edit)),
+                    .Drop => {},
+                    .Set(other) => made.push(keys.get(i), other),
+                }
+            }
+            made.finish()
+        },
+        .List { items } => {
+            let made = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                let inner = "$path/$i"
+                match edit(inner, items.get(i)) {
+                    .Keep => made.push(changed(items.get(i), inner, edit)),
+                    .Drop => {},
+                    .Set(other) => made.push(other.clone()),
+                }
+            }
+            .List { items: move made }
+        },
+        _ => v.clone(),
+    }
+}
+
+/// With another value under `key`, which may not be there yet.
+fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let made = std.json.ObjectBuilder { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != key { made.push(keys.get(i), values.get(i)) }
+        }
+    }
+    made.push(key, value)
+    made.finish()
+}
+
+/// Everything that Bicuspid wrote about the changes, in order.
+fn Desk.records(d: Desk) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let records = "${d.folder}/home/records"
+    if !is_there(records) { return found }
+    for folder in std.sys.Fs.list(records)? {
+        for file in std.sys.Fs.list("$records/${folder.name}")? { found.push("$records/${folder.name}/${file.name}") }
+    }
+    found.sort()
+    found
+}
+
+/// The recording of the last change.
+fn Desk.recording(d: Desk) -> bicuspid.recording.Recording needs { std.sys.Fs } fails { std.sys.IoError, bicuspid.Trouble } {
+    let last = ""
+    for path in d.records()? { if path.ends_with(bicuspid.recording.FILE_NAME) { last = path.clone() } }
+    bicuspid.recording.Recording.parse(read(last)?)?
+}
+
+/// Somebody in front of a window.
+linear struct Seat { app: App, tapes: Tapes, scene: ui.Scene<Msg>, shell: ui.FakeShell }
+
+fn Desk.sit(d: Desk, config: Option<str>, wide: f32 = 1360.0, high: f32 = 900.0) -> Seat needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let app = App.start(Home { folder: "${d.folder}/home" }, config, [])
+    // Neither the programs nor the taste of the machine that runs the tests.
+    let _ = app.take_jobs()
+    app.tools = .Some(bicuspid.exec.Tools { path: "${d.folder}/bin:/usr/bin:/bin", salt: bicuspid.hide.Salt.random() })
+    app.size = ui.Size { w: wide, h: high }
+    let seat = Seat { app: move app, tapes: Tapes { all: [] }, scene: ui.Scene.open<Msg>(8192, wide, high), shell: ui.FakeShell {} }
+    seat.send(.Refresh)
+    seat
+}
+
+/// Does what was asked for, and draws what came of it.
+fn Seat.work(mut s: Seat) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } {
+    loop {
+        let jobs = s.app.take_jobs()
+        if jobs.is_empty() { break }
+        for job in move jobs { s.app.take(mut s.tapes, job.work()) }
+        s.app.set_stage()
+    }
+    s.draw()
+}
+
+fn Seat.draw(mut s: Seat) {
+    for _ in 0..60 {
+        s.scene.invalidate()
+        let _ = s.scene.step_with(s.app, mut s.shell, ui.OutlineText {}, { app, mut v => app.draw(mut v) })
+        if !s.app.settle(mut s.scene) { break }
+    }
+}
+
+fn Seat.send(mut s: Seat, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let cmds = ui.Cmds.new<Msg>()
+    s.app.on(mut s.tapes, move msg, mut cmds)
+    s.work()
+}
+
+/// What a hand or a key at the window asks for.
+fn Seat.input(mut s: Seat, input: ui.Input) -> Vec<Msg> {
+    let heard: Vec<Msg> = []
+    let app: view App = s.app
+    s.scene.input_with(mut heard, input, { _, mut v => app.draw(mut v) }, { mut heard, move msg, move cmds => { heard.push(move msg); move cmds } })
+    heard
+}
+
+/// `page/top/banner/review`, below the window. `#3` is the third in a row.
+fn id_of(path: str) -> ui.Id {
+    let id = ui.key("window").child("middle")
+    for part in path.split("/") {
+        let place: Option<u64> = if part.starts_with("#") { try std.num.parse_u64(part[1..]) } else { .None }
+        id = if place is .Some(at) { id.index(at) } else { id.child(part) }
+    }
+    id
+}
+
+fn Seat.shows(s: Seat, path: str) -> bool { s.scene.rect_of(id_of(path)) is .Some(_) }
+
+/// Scrolls the page until `path` is in sight. What is out of sight takes no
+/// click.
+fn Seat.reach(mut s: Seat, path: str) needs { std.test.Asserts } {
+    let .Some(there) = s.scene.rect_of(id_of(path)) else { std.test.fail_msg("nothing at $path"); return }
+    if !path.starts_with(sheet(s, "")) { return }
+    let .Some(page) = s.scene.rect_of(s.app.sheet_id()) else { return }
+    if there.y >= page.y && there.y + there.h <= page.y + page.h { return }
+    let _ = s.input(.Pan { x: page.x + 2.0, y: page.y + page.h / 2.0, dy: there.y - page.y - 20.0 })
+    s.draw()
+}
+
+/// What a click on `path` asks for.
+fn Seat.press(mut s: Seat, path: str) -> Vec<Msg> needs { std.test.Asserts } {
+    s.reach(path)
+    s.input(.Activate { id: id_of(path) })
+}
+
+fn Seat.click(mut s: Seat, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.test.Asserts } {
+    let heard = s.press(path)
+    if heard.is_empty() { std.test.fail_msg("$path does nothing") }
+    for msg in move heard { s.send(move msg) }
+}
+
+/// The one that is open. There has to be one.
+fn Seat.space(s: Seat) -> view Space from { s } { s.app.spaces[s.app.current_place() ?? s.app.spaces.len()] }
+
+fn Seat.reviewed(s: Seat) -> view Reviewed from { s } {
+    let .Some(reviewed) = s.space().reviewed.ready() else {
+        let none: Vec<view Reviewed> = []
+        return none[0]
+    }
+    reviewed
+}
+
+/// Closes the window. A recording that still runs has no end then.
+fn Seat.leave(move s: Seat) needs { std.sys.Fs } {
+    let Seat { tapes, .. } = move s
+    tapes.leave()
+}
+
+/// Ticks off every point that needs it, and tells how many there were.
+fn Seat.accept_all(mut s: Seat) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let count: u64 = 0
+    for i in 0..s.reviewed().review.findings.len() {
+        if s.reviewed().review.findings[i].level.needs_ack() {
+            s.send(.Accept(i))
+            count += 1
+        }
+    }
+    count
+}
+
+/// Reviews the change of the configuration and accepts every point of it.
+fn Seat.review(mut s: Seat) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.test.Asserts } {
+    s.send(.Turn(.Change))
+    s.send(.Review)
+    assert s.accept_all() > 0
+    s.send(.Reviewer("Aoi"))
+}
+
+/// Why no command was handed out.
+fn Seat.refusal(s: Seat) -> str needs { std.test.Asserts } {
+    assert s.reviewed().record is .None
+    s.reviewed().refused.clone() ?? ""
+}
+
+/// Where something is that scrolls with the page.
+fn sheet(s: Seat, path: str) -> str { "page/${s.app.sheet_key()}/$path" }
+fn Load.ready<T>(l: Load<T>) -> Option<view T> { if l is .Ready(value) { .Some(value) } else { .None } }

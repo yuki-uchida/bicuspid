@@ -1,0 +1,102 @@
+/// The Rust version wrote down what it makes of the recordings. This one has to
+/// make the same of them.
+namespace bicuspid.app.golden
+
+fn or<T: std.Show>(value: Option<T>) -> str {
+    match value { .Some(value) => "$value", .None => "-" }
+}
+
+fn list<T: std.Show>(items: Vec<T>) -> str {
+    std.text.join(items.map { item => "$item" }, ",")
+}
+
+fn role(r: bicuspid.scene.Role) -> str {
+    match r { .Serving => "Serving", .Standby => "Standby", .Down => "Down", .Internal => "Internal", .Stopped => "Stopped" }
+}
+
+fn state(s: bicuspid.scene.State) -> str {
+    match s { .Ready => "Ready", .Starting => "Starting", .Draining => "Draining", .Problem => "Problem", .Missing => "Missing", .Planned(fate) => "Planned(${fate.label()})" }
+}
+
+fn owner(s: bicuspid.scene.Scene, name: str) -> str {
+    for group in s.groups {
+        for pod in group.pods {
+            if pod.name == name { return "$name@${group.id}" }
+        }
+    }
+    name.clone()
+}
+
+fn told(s: bicuspid.scene.Scene) -> str {
+    let out = "summary ${s.summary()}\nmeasure ${or(s.measure)} ${s.is_rate}\ntotal ${or(s.total_load())}\n"
+    for id in s.front { out.push("front $id\n") }
+    for e in s.entries {
+        out.push("entry ${e.id} outside=${e.is_outside} ports=${list(e.ports)} hosts=${list(e.hosts)} addresses=${list(e.addresses)} targets=${list(e.targets)}\n")
+    }
+    for g in s.groups {
+        out.push("group ${g.id} ${role(g.role)} tag=${g.tag} measured=${g.is_measured} load=${or(g.load)}\n")
+        for p in g.pods {
+            let addresses = match p.addresses { .Some(all) => list(all), .None => "-" }
+            out.push("  ${p.name} [${p.short}] ${state(p.state)} old=${p.is_old} tag=${p.tag} node=${or(p.node)} addresses=$addresses load=${or(p.load)} restarts=${p.restarts} problem=${or(p.problem)}\n")
+        }
+    }
+    for link in s.links { out.push("link ${link.from} -> ${link.to}\n") }
+    match s.nodes {
+        .Unavailable(reason) => out.push("nodes unknown: $reason\n"),
+        .Known(nodes) => for n in nodes {
+            let pods = std.text.join([if pod is .Pod(name) { owner(s, name) } else { "" } for pod in n.pods], ",")
+            out.push("node ${n.node} pool=${or(n.pool)} zone=${or(n.zone)} ready=${n.ready} schedulable=${n.schedulable} free=${n.free} pods=$pods\n")
+        },
+    }
+    out
+}
+
+/// Widths and heights, from a large window to one with hardly any room.
+const SIZES: [(f32, f32); 5] = [(1306.0, 860.0), (1060.0, 560.0), (1306.0, 420.0), (760.0, 500.0), (420.0, 200.0)]
+
+fn tenths(value: f32) -> i64 { std.f32.round(value * 10.0).to_i64() }
+
+fn laid(s: bicuspid.scene.Scene) -> str {
+    let out = ""
+    for size in SIZES {
+        let (width, room) = size
+        let frame = bicuspid.app.flow.arrange(s, width, room, 0)
+        out.push("layout ${width.to_i64()}x${room.to_i64()} fit=${frame.fit} height=${tenths(frame.height)} tiles=${list(frame.tiles)}\n")
+        for one in frame.boxes {
+            out.push("  ${one.key} ${tenths(one.at.x)},${tenths(one.at.y)},${tenths(one.at.w)},${tenths(one.at.h)}\n")
+        }
+    }
+    out
+}
+
+/// The states of a recording, the one that was reviewed first.
+fn looks(name: str) -> Vec<bicuspid.live.Live> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    let recording = bicuspid.recording.Recording.parse(std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?)?
+    let looks: Vec<bicuspid.live.Live> = []
+    if recording.review is .Some(review) && review.live is .Known(live) { looks.push(live.clone()) }
+    looks.append_cloned(recording.states)
+    looks
+}
+
+/// Tells of the first line that is another one, or nothing when all are alike.
+fn difference(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    let golden = std.sys.Fs.read_text("app/golden/$name.txt")?
+    let wanted = golden.lines_views()
+    let own = ""
+    let looks = looks(name)?
+    for i in 0..looks.len() {
+        let scene = bicuspid.scene.Scene.now(looks[i])
+        own.push("look $i\n${told(scene)}${laid(scene)}")
+    }
+    let own = own.lines_views()
+    for i in 0..std.num.min(own.len(), wanted.len()) {
+        if own[i] != wanted[i] { return "$name, line $i\n  Rust:  ${wanted[i]}\n  Blood: ${own[i]}" }
+    }
+    if own.len() == wanted.len() { "" } else { "$name: ${own.len()} lines instead of ${wanted.len()}" }
+}
+
+test "the switch of a blue/green pair" { provide { std.sys.Host } { assert difference("switch")? == "" } }
+test "a rolling update" { provide { std.sys.Host } { assert difference("rolling")? == "" } }
+test "clients that move" { provide { std.sys.Host } { assert difference("moved")? == "" } }
+test "a watch that lost the cluster" { provide { std.sys.Host } { assert difference("cut-off")? == "" } }
+test "a new pair" { provide { std.sys.Host } { assert difference("green")? == "" } }

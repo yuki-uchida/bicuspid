@@ -1,0 +1,158 @@
+/// Reads YAML into the values that JSON has.
+namespace bicuspid.documents
+
+fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value {
+    let text = doc.as_str(id) ?? ""
+    if !(doc.scalar_style(id) is .Plain) { return .Str { value: move text } }
+    if doc.is_null(id) { return .Null }
+    if doc.as_bool(id) is .Some(value) { return .Bool { value } }
+    if doc.as_u64(id) is .Some(value) { return std.json.Value.from_u64(value) }
+    if doc.as_i64(id) is .Some(value) { return std.json.Value.from_i64(value) }
+    if doc.as_f64(id) is .Some(value) { return std.json.Value.from_f64(value) }
+    .Str { value: move text }
+}
+
+/// The members that `<<` takes in: those of a map, or of each map in a list.
+fn merge(taken: std.json.Value, mut into: Vec<(str, std.json.Value)>) {
+    match taken {
+        .Object { keys, values } => for i in 0..keys.len() { into.push((keys.get(i).clone(), values.get(i).clone())) },
+        .List { items } => for i in 0..items.len() { merge(items.get(i), mut into) },
+        _ => {},
+    }
+}
+
+fn value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value {
+    match doc.kind(id) {
+        .Map => {
+            let members: Vec<(str, std.json.Value)> = []
+            let merged: Vec<(str, std.json.Value)> = []
+            // A key and its value follow each other.
+            let at = doc.first_child(id)
+            while at is .Some(key) {
+                let .Some(entry) = doc.next_child(id, key) else { break }
+                let name = doc.as_str(key) ?? ""
+                if name == "<<" && doc.scalar_style(key) is .Plain { merge(value(doc, entry), mut merged) } else { members.push((move name, value(doc, entry))) }
+                at = doc.next_child(id, entry)
+            }
+            // What the map says itself comes first, then the earlier of two merged.
+            for one in move merged {
+                if members.find_index({ own => own.0 == one.0 }) is .None { members.push(move one) }
+            }
+            bicuspid.json.object(move members)
+        },
+        .Seq => {
+            let items: buf<std.json.Value> = std.buf.new()
+            let at = doc.first_child(id)
+            while at is .Some(item) {
+                items.push(value(doc, item))
+                at = doc.next_child(id, item)
+            }
+            .List { items: move items }
+        },
+        .Scalar => scalar(doc, id),
+        .Alias => match doc.resolve(id) { .Some(meant) => value(doc, meant), .None => .Null },
+        .Doc => .Null,
+    }
+}
+
+/// Every document of a stream. An empty one is left out.
+pub fn yaml_values(text: str) -> Vec<std.json.Value> fails { bicuspid.Trouble } {
+    let doc = yaml.parse_all(text) catch { e => fail bicuspid.Trouble { why: "$e" } }
+    let found: Vec<std.json.Value> = []
+    for i in 0..doc.doc_count() {
+        if doc.doc_root(i) is .Some(root) {
+            let one = value(doc, root)
+            if !one.is_null() { found.push(move one) }
+        }
+    }
+    found
+}
+
+/// The one document of a text.
+pub fn yaml_value(text: str) -> std.json.Value fails { bicuspid.Trouble } {
+    let doc = yaml.parse_all(text) catch { e => fail bicuspid.Trouble { why: "$e" } }
+    let .Some(root) = doc.doc_root(0) else { return .Null }
+    if doc.doc_count() > 1 { fail bicuspid.Trouble { why: "YAML の文書が 2 つ以上あります" } }
+    value(doc, root)
+}
+
+/// Whether YAML reads it as this text and as nothing else. The words are those
+/// that older versions of YAML take for yes and no.
+fn is_plain(text: str) -> bool {
+    if text.contains("\n") || text == "<<" || text == "=" { return false }
+    if (match text.lower() { "y" | "n" | "yes" | "no" | "on" | "off" => true, _ => false }) { return false }
+    (try yaml_value(text)).ok() is .Some(read) && read.as_str_view() is .Some(same) && same == text
+}
+
+fn quoted(text: str) -> str { std.json.encode(text) }
+
+fn put_yaml(value: std.json.Value, indent: u64, mut out: str) {
+    let margin = " ".repeat(indent)
+    match value {
+        .Object { keys, values } => for i in 0..keys.len() {
+            // The first member stands after the dash of a list.
+            if i > 0 { out.push(margin) }
+            let key = keys.get(i)
+            out.push(if is_plain(key) && !key.contains(":") { key.clone() } else { quoted(key) })
+            out.push(":")
+            put_entry(values.get(i), indent, mut out)
+        },
+        .List { items } => for i in 0..items.len() {
+            if i > 0 { out.push(margin) }
+            out.push("-")
+            let item = items.get(i)
+            if (item.is_object() || item.is_array()) && item.len() > 0 {
+                out.push(" ")
+                put_yaml(item, indent + 2, mut out)
+            } else {
+                put_entry(item, indent, mut out)
+            }
+        },
+        _ => {},
+    }
+}
+
+/// What follows a key or a dash.
+fn put_entry(value: std.json.Value, indent: u64, mut out: str) {
+    if (value.is_object() || value.is_array()) && value.len() > 0 {
+        // A list stands as far left as its key.
+        let inner = if value.is_object() { indent + 2 } else { indent }
+        out.push("\n")
+        out.push(" ".repeat(inner))
+        put_yaml(value, inner, mut out)
+        return
+    }
+    out.push(" ")
+    let .Some(text) = value.as_str() else {
+        out.push(value.encode())
+        out.push("\n")
+        return
+    }
+    if !text.contains("\n") || !can_be_block(text) {
+        out.push(if is_plain(text) { text.clone() } else { quoted(text) })
+        out.push("\n")
+        return
+    }
+    let body = text.trim_matches("\n")
+    out.push(if text.ends_with("\n") { "|\n" } else { "|-\n" })
+    for line in body.lines_views() {
+        if !line.is_empty() {
+            out.push(" ".repeat(indent + 2))
+            out.push(line)
+        }
+        out.push("\n")
+    }
+}
+
+/// Whether it can stand line by line, without a hint on where lines begin.
+fn can_be_block(text: str) -> bool {
+    if text.starts_with(" ") || text.starts_with("\n") || text.ends_with("\n\n") { return false }
+    std.text.find_byte_from(text, 0, { c => c < ' ' && c != '\n' && c != '\t' }) is .None
+}
+
+/// `value`, an object, as people write YAML.
+pub fn to_yaml(value: std.json.Value) -> str {
+    let out = ""
+    put_yaml(value, 0, mut out)
+    out
+}

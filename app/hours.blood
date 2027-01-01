@@ -1,0 +1,55 @@
+/// The clock on the wall. Drawing needs it for every time that is shown, and
+/// `ui` lets only the program itself ask the machine: so what the time zone
+/// does is read once, before anything is drawn.
+namespace bicuspid.app
+
+const DAY: i64 = 86400
+/// How far back recordings are told apart from summer to winter.
+const YEARS: i64 = 10
+
+/// So many seconds ahead of UTC from this second on.
+struct Offset { from: i64, ahead: i64 }
+
+struct Hours {
+    now: bicuspid.Time
+    /// In order. Before the first one, the first one holds.
+    offsets: Vec<Offset> = []
+}
+
+fn Hours.of_machine() -> Hours needs { std.sys.Clock } {
+    let now = bicuspid.Time.now()
+    let last = now.ns / 1000000000 + 400 * DAY
+    let at = last - (YEARS + 1) * 366 * DAY
+    let offsets: Vec<Offset> = [Offset { from: at, ahead: offset(at) }]
+    while at < last {
+        let before = offsets[offsets.len() - 1].ahead
+        let next = at + 7 * DAY
+        if offset(next) != before {
+            // The second at which it changed.
+            let (old, new) = (at, next)
+            while new - old > 1 {
+                let middle = old + (new - old) / 2
+                if offset(middle) == before { old = middle } else { new = middle }
+            }
+            offsets.push(Offset { from: new, ahead: offset(new) })
+        }
+        at = next
+    }
+    Hours { now, offsets }
+}
+
+fn Hours.show(h: Hours, at: bicuspid.Time, form: str) -> str {
+    let ahead: i64 = if h.offsets.is_empty() { 0 } else { h.offsets[0].ahead }
+    for one in h.offsets {
+        if one.from * 1000000000 <= at.ns { ahead = one.ahead }
+    }
+    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: at.ns + ahead * 1000000000 }), form)
+}
+
+/// `12:34:56`
+fn Hours.clock(h: Hours, at: bicuspid.Time) -> str { h.show(at, "%H:%M:%S") }
+
+/// With the date unless it is the day of `today`.
+fn Hours.stamp(h: Hours, at: bicuspid.Time, today: bicuspid.Time) -> str {
+    if h.show(at, "%Y-%m-%d") == h.show(today, "%Y-%m-%d") { h.clock(at) } else { h.show(at, "%m/%d %H:%M") }
+}

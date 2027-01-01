@@ -1,0 +1,380 @@
+namespace bicuspid.scene
+
+fn set(name: str) -> bicuspid.Id { bicuspid.Id.new("StatefulSet", name) }
+
+fn deployment(name: str) -> bicuspid.Id { bicuspid.Id.new("Deployment", name) }
+
+fn old() -> bicuspid.Id { set("moqt-relay") }
+
+fn new() -> bicuspid.Id { set("moqt-relay-next") }
+
+fn recorded(name: str) -> bicuspid.recording.Recording needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    bicuspid.recording.Recording.parse(std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?)?
+}
+
+fn last(recording: bicuspid.recording.Recording) -> Scene { Scene.now(recording.states[recording.states.len() - 1]) }
+
+/// What the chart of moq-wasm renders, see scripts/render-scenarios.sh.
+fn manifests(name: str) -> bicuspid.Manifests needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    bicuspid.Manifests.parse_yaml(std.sys.Fs.read_text("fixtures/rendered/$name.yaml")?, bicuspid.hide.Salt {})?
+}
+
+/// A healthy cluster that runs exactly this, with three empty nodes.
+fn healthy(move objects: bicuspid.Manifests) -> bicuspid.live.Live fails { std.json.Bad } {
+    let topology = bicuspid.topology.Topology.of(objects, .None)
+    let pods: Vec<bicuspid.live.Pod> = []
+    let counts = bicuspid.Named<bicuspid.live.Count> {}
+    // The relays first, each on a node of its own.
+    for is_relay in [true, false] {
+        for workload in topology.running() {
+            if workload.is_stateful() != is_relay { continue }
+            for ordinal in 0..workload.replicas {
+                let name = if is_relay { "${workload.id.name}-$ordinal" } else { "${workload.id.name}-5d9c7b64f8-${ordinal}wxyz" }
+                let node = if is_relay { pods.len() } else { 0 }
+                pods.push(bicuspid.live.Pod {
+                    name: name.clone(),
+                    workload: .Some(workload.id.clone()),
+                    is_current: .None,
+                    node: .Some("node-$node"),
+                    ready: true,
+                    terminating: false,
+                    image: workload.image.clone(),
+                    restarts: 0,
+                    problem: .None,
+                    uid: name.clone(),
+                    finished: false,
+                    created_at: .None,
+                    ready_at: .None,
+                    stopping_at: .None,
+                })
+                if !is_relay { continue }
+                counts.set(name, bicuspid.live.Count { value: 10, written_at: .None })
+                let first: u64 = if workload.id == old() { 10 } else { 20 }
+                give_address(mut objects, name, "203.0.113.${ordinal + first}")?
+            }
+        }
+    }
+    let labels = bicuspid.Named<str> {}
+    labels.set("cloud.google.com/gke-nodepool", "relay-pool")
+    let nodes = [bicuspid.live.Node {
+        name: "node-$index",
+        pool: .Some("relay-pool"),
+        zone: .None,
+        ready: true,
+        schedulable: true,
+        labels: labels.clone(),
+        allocatable: .Some(bicuspid.live.Resources { cpu_millis: 8000, memory: 34359738368 }),
+    } for index in 0..counts.len() + 3]
+    bicuspid.live.Live {
+        taken_at: bicuspid.Time { ns: 0 },
+        release: bicuspid.live.Release { revision: 7, status: "deployed", updated: .None, description: .None, content: .None },
+        objects: move objects,
+        pods: move pods,
+        nodes: .Known(move nodes),
+        load: .Some(bicuspid.live.Load { name: "セッション", counts: .Known(move counts) }),
+    }
+}
+
+/// The load balancer of this Service has its address.
+fn give_address(mut objects: bicuspid.Manifests, service: str, ip: str) fails { std.json.Bad } {
+    for object in mut objects.all {
+        if object.id == bicuspid.Id.new("Service", service) {
+            let rest = object.value.encode()
+            object.value = std.json.Value.parse("{\"status\":{\"loadBalancer\":{\"ingress\":[{\"ip\":\"$ip\"}]}},${rest[1..]}")?
+        }
+    }
+}
+
+/// The recorded review with another change, on a healthy cluster.
+fn reviewed(before: str, after: str) -> bicuspid.collect.Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, bicuspid.Trouble } {
+    let .Some(review) = recorded("moved")?.review else { fail bicuspid.Trouble { why: "the recording has no review" } }
+    bicuspid.collect.Snapshot {
+        before: manifests(before)?,
+        after: manifests(after)?,
+        live: .Known(healthy(manifests(before)?)?),
+        hooks: bicuspid.Manifests {},
+        endpoints: bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> {},
+        ..review.clone()
+    }
+}
+
+fn pods(s: Scene, id: bicuspid.Id) -> Vec<Replica> {
+    if s.group(id) is .Some(group) { group.pods.clone() } else { [] }
+}
+
+fn states(s: Scene, id: bicuspid.Id) -> Vec<State> { [pod.state for pod in pods(s, id)] }
+
+fn role_of(s: Scene, id: bicuspid.Id) -> Option<Role> { if s.group(id) is .Some(group) { .Some(group.role) } else { .None } }
+
+/// What a Pod carries in this picture.
+fn load(s: Scene, name: str) -> Option<u64> {
+    for group in s.groups {
+        for pod in group.pods {
+            if pod.name == name { return pod.load }
+        }
+    }
+    .None
+}
+
+test "short names tell Pods apart" {
+    let cases: [(str, str); 4] = [
+        ("shop-web-7d9f8b6c5d-x2x9q", "x2x9q"),
+        ("shop-web-0", "0"),
+        ("shop-web の新しい Pod 2", "新 2"),
+        ("shop-web の Pod 3", "3"),
+    ]
+    for (name, expected) in cases { assert short(name, "shop-web") == expected }
+}
+
+test "the picture follows a cutover" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let first = Scene.now(recording.states[0])
+    assert role_of(first, new()) == .Some(.Serving) && role_of(first, old()) == .Some(.Standby)
+    assert first.summary() == "外からの接続は moqt-relay-next（2 台）が受けています。moqt-relay（2 台）は待機中です。いまは合わせて 21 セッションです。"
+
+    let .Some(review) = recording.review else { assert false }
+    let planned = Scene.planned(review)
+    assert planned.entries[0].targets == [old()]
+    assert states(planned, new()) == [.Planned(.Stops), .Planned(.Stops)]
+    assert states(planned, old()) == [.Planned(.Keeps), .Planned(.Keeps)]
+    assert role_of(planned, new()) == .Some(.Stopped) && role_of(planned, old()) == .Some(.Serving)
+
+    assert recording.states.any({ state => states(Scene.now(state), new()).contains(.Draining) })
+    let last = last(recording)
+    assert states(last, new()).is_empty()
+    assert role_of(last, old()) == .Some(.Serving)
+}
+
+test "nodes show their relay or that they are free" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let state = recording.states[recording.states.len() - 1].clone()
+    let scene = Scene.now(state)
+    let .Known(places) = scene.nodes else { assert false }
+    let relays: u64 = 0
+    for pod in state.pods {
+        if !pod.is_of(old()) { continue }
+        relays += 1
+        let on = Key.Pod(pod.name.clone())
+        assert places.any({ place => pod.node is .Some(node) && node == place.node && place.pods.contains(on) })
+    }
+    assert relays == 2
+    assert places.count({ place => place.free }) == 1
+    let .Some(redis) = scene.group(deployment("moqt-redis")) else { assert false }
+    assert redis.role == .Internal && redis.ready() == 1
+}
+
+test "the picture knows who calls whom" {
+    let scene = Scene.planned(provide { std.sys.Host } { reviewed("prepared", "cutover")? })
+    let calls: [(bicuspid.Id, str); 5] = [
+        (old(), "moqt-redis"),
+        (old(), "moqt-vts"),
+        (new(), "moqt-vts"),
+        (deployment("moqt-bot-dispatcher"), "moqt-vts"),
+        // In the ConfigMap it reads.
+        (deployment("moqt-bot-dispatcher"), "moqt-recorder"),
+    ]
+    for (from, to) in calls { assert scene.links.contains(Link { from: .Group(from.clone()), to: .Group(deployment(to)) }) }
+    assert !scene.links.any({ link => link.from == link.to })
+}
+
+test "the picture marks what a change touches" {
+    let cases: [(str, str, Key, Option<Mark>); 8] = [
+        ("steady", "prepared", .Group(new()), .Some(.Adds)),
+        ("steady", "prepared", .Pod("moqt-relay-next-0"), .Some(.Adds)),
+        ("steady", "prepared", .Pod("moqt-relay-0"), .None),
+        ("prepared", "cutover", .Entry(bicuspid.Id.new("Service", "moqt-relay")), .Some(.Redirects)),
+        ("prepared", "cutover", .Pod("moqt-relay-0"), .Some(.Removes)),
+        ("prepared", "cutover", .Pod("moqt-relay-next-0"), .None),
+        ("steady", "ingest-image", .Group(deployment("moqt-ingest-gateway")), .Some(.Replaces)),
+        ("steady", "ingest-image", .Group(deployment("moqt-vts")), .None),
+    ]
+    for (before, after, key, mark) in cases {
+        let scene = Scene.planned(provide { std.sys.Host } { reviewed(before, after)? })
+        assert scene.mark(key) == mark
+    }
+}
+
+// A change the picture has no place for must not get lost.
+test "every change is in the picture or counted" {
+    let cases: [(str, str); 6] = [
+        ("single", "prepared"),
+        ("prepared", "cutover"),
+        ("cutover", "single"),
+        ("single", "scaled"),
+        ("cutover", "no-shared-address"),
+        ("cutover", "dispatcher-store"),
+    ]
+    for (before, after) in cases {
+        let review = provide { std.sys.Host } { reviewed(before, after)? }
+        let scene = Scene.planned(review)
+        let changes = review.assess().changes
+        assert !changes.is_empty()
+        for change in changes {
+            let name = "${change.id}"
+            assert scene.marks.any({ marked => marked.object == name }) || scene.elsewhere.contains(name)
+        }
+    }
+}
+
+/// All that the relays carry. `.None` when one of them is unknown.
+fn relayed(s: Scene) -> Option<u64> {
+    let loads: Vec<Option<u64>> = []
+    for group in s.groups {
+        for pod in group.pods {
+            if pod.name.contains("relay") { loads.push(pod.load) }
+        }
+    }
+    sum(loads)
+}
+
+test "the story of a cutover moves every session" {
+    let story = story(provide { std.sys.Host } { reviewed("prepared", "cutover")? })
+    assert [beat.when for beat in story] == [.Now, .Difference, .Applied, .Settled]
+    let .Some(before) = relayed(story[0].scene) else { assert false }
+    assert before > 0
+    assert relayed(story[3].scene) == .Some(before)
+    assert pods(story[2].scene, old()).any({ pod => pod.name == "moqt-relay-0" && pod.state == .Draining && pod.load == .Some(10) })
+    // The old relays are gone, and their group is still in the picture.
+    assert role_of(story[3].scene, old()) == .Some(.Stopped)
+    assert pods(story[3].scene, old()).is_empty()
+}
+
+test "the story says when nobody can take new clients" {
+    let cases: [(str, str, u64, str); 2] = [("steady", "cutover", 2, "受けられる Pod がありません"), ("prepared", "outage", 3, "切れたまま")]
+    for (before, after, at, words) in cases {
+        let story = story(provide { std.sys.Host } { reviewed(before, after)? })
+        assert story[at].text.contains(words)
+    }
+    let story = story(provide { std.sys.Host } { reviewed("steady", "prepared")? })
+    assert story[2].text.starts_with("いま接続を受けている Pod には触れません。moqt-relay-next の 3 台が起動し始めます。")
+}
+
+// What nobody could count is not made up afterwards.
+test "the story does not invent a count" {
+    let recording = provide { std.sys.Host } { recorded("moved")? }
+    let .Some(review) = recording.review else { assert false }
+    let .Known(live) = review.live.clone() else { assert false }
+    live.load = .Some(bicuspid.live.Load { name: "セッション", counts: .Unavailable("no") })
+    let story = story(bicuspid.collect.Snapshot { live: .Known(live), ..review.clone() })
+    let last = story[story.len() - 1].clone()
+    let serving = [group.clone() for group in last.scene.groups if group.role == .Serving]
+    assert !serving.is_empty()
+    assert !serving.any({ group => group.pods.any({ pod => pod.load is .Some(_) }) })
+    assert last.text.contains("分かりません")
+}
+
+// A change that does not touch a broken relay does not repair it.
+test "what is broken now is still broken afterwards" {
+    let review = provide { std.sys.Host } { reviewed("steady", "ingest-image")? }
+    let .Known(live) = review.live.clone() else { assert false }
+    for pod in mut live.pods {
+        if pod.name == "moqt-relay-0" {
+            pod.ready = false
+            pod.problem = .Some("CrashLoopBackOff")
+        }
+    }
+    let story = story(bicuspid.collect.Snapshot { live: .Known(live), ..review })
+    for beat in story {
+        let relays = pods(beat.scene, old())
+        assert relays[0].state == .Problem
+        assert relays[0].problem == .Some("CrashLoopBackOff")
+        assert relays[1].state != .Problem
+    }
+    for beat in story[2..] { assert beat.text.contains("動いていない 1 台") }
+}
+
+// Only who is told to go goes. Who stays keeps its clients.
+test "clients nobody moves stay where they are" {
+    for after in ["prepared-fewer", "cutover"] {
+        let story = story(provide { std.sys.Host } { reviewed("prepared", after)? })
+        let kept: u64 = 0
+        for group in story[1].scene.groups {
+            for pod in group.pods {
+                if pod.state != .Planned(.Keeps) { continue }
+                kept += 1
+                if load(story[0].scene, pod.name) is .Some(was) {
+                    assert load(story[3].scene, pod.name) is .Some(will) && will >= was
+                }
+            }
+        }
+        assert kept > 0
+    }
+}
+
+test "an address that goes is in the picture until then" {
+    let review = provide { std.sys.Host } { reviewed("cutover", "no-shared-address")? }
+    assert Scene.planned(review).mark(.Entry(bicuspid.Id.new("Service", "moqt-relay"))) == .Some(.Removes)
+    let seen = [beat.scene.entries.any({ entry => entry.id.name == "moqt-relay" }) for beat in story(review)]
+    assert seen == [true, true, false, false]
+}
+
+// Until it stops, a relay takes up the node it is on.
+test "a restarting relay is on its node" {
+    let review = provide { std.sys.Host } { reviewed("steady", "in-place-image")? }
+    let planned = pods(Scene.planned(review), old())
+    assert planned.len() == 3
+    assert planned.all({ relay => relay.state == .Planned(.Replaced) && relay.node is .Some(_) })
+    let story = story(review)
+    assert pods(story[2].scene, old()).all({ relay => relay.node is .Some(_) })
+    // Kubernetes decides where it comes back.
+    assert pods(story[3].scene, old()).all({ relay => relay.node is .None })
+}
+
+test "a finding points at what it is about" {
+    let review = provide { std.sys.Host } { reviewed("prepared", "cutover")? }
+    let scene = Scene.planned(review)
+    let pointed: u64 = 0
+    for finding in review.assess().findings {
+        let keys = scene.about(finding)
+        if !keys.is_empty() { pointed += 1 }
+        if finding.evidence.any({ line => line.contains("relay-next-1.example.com") }) { assert keys.contains(.Pod("moqt-relay-next-1")) }
+    }
+    assert pointed > 0
+}
+
+/// The version of the api, and those of its Pods.
+fn versions(s: Scene) -> str {
+    let .Some(api) = s.group(deployment("shop-api")) else { return "" }
+    "${api.tag}: ${std.text.join([pod.tag.clone() for pod in api.pods], " ")}"
+}
+
+test "a rolling update of something inside" {
+    let recording = provide { std.sys.Host } { recorded("rolling")? }
+    let .Some(review) = recording.review else { assert false }
+    let story = story(review)
+    assert story[2].text == "いま接続を受けている Pod には触れません。shop-api は、順に新しい Pod へ入れ替わっていきます。"
+    // The old Pods keep their version until they are gone.
+    assert versions(story[1].scene) == "7.0.0 → 7.1.0: 7.0.0 7.0.0 7.0.0"
+    assert versions(story[2].scene) == "7.1.0: 7.0.0 7.0.0 7.0.0 7.1.0"
+    assert versions(story[3].scene) == "7.1.0: 7.1.0 7.1.0 7.1.0"
+}
+
+test "the other half starts and takes over" {
+    let green = last(provide { std.sys.Host } { recorded("green")? })
+    assert role_of(green, deployment("shop-web-green")) == .Some(.Standby)
+
+    let recording = provide { std.sys.Host } { recorded("switch")? }
+    assert Scene.now(recording.states[0]).summary() == "外からの接続は shop-web-blue（3 台）が受けています。shop-web-green（3 台）は待機中です。いまは合わせて 54 リクエスト/秒です。"
+    assert last(recording).summary() == "外からの接続は shop-web-green（3 台）が受けています。いまは合わせて 50 リクエスト/秒です。"
+}
+
+fn titles(a: bicuspid.assess.Assessment, level: bicuspid.assess.Level) -> Vec<str> {
+    [finding.title.clone() for finding in a.findings if finding.level == level]
+}
+
+test "what is said of the updates of a shop" {
+    let cases: [(str, bicuspid.assess.Level, Vec<str>); 3] = [
+        ("rolling", .Caution, []),
+        ("rolling", .Note, ["shop-api の 3 台が、順に入れ替わります"]),
+        ("switch", .Caution, ["入口の切り替えと同時に、前の側が止まります"]),
+    ]
+    for (name, level, expected) in cases {
+        let .Some(review) = provide { std.sys.Host } { recorded(name)? }.review else { assert false }
+        assert titles(review.assess(), level) == expected
+    }
+    // The api runs the same image already, which says nothing about the pair.
+    for name in ["rolling", "green"] {
+        let .Some(review) = provide { std.sys.Host } { recorded(name)? }.review else { assert false }
+        assert review.assess().verdict == .Clear
+    }
+}

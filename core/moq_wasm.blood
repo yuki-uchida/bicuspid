@@ -1,0 +1,505 @@
+/// What the relays of moq-wasm do that Kubernetes does not tell: they send their
+/// clients to a public name before they stop. Runs only when a release has one.
+namespace bicuspid.moq_wasm
+
+const GROUP_LABEL: str = "moq-wasm.io/relay-group"
+/// The relay's own default of `RELAY_DRAIN_TIMEOUT_SECS`.
+const DEFAULT_DRAIN_SECS: u64 = 30
+/// Before GOAWAY the relay waits up to 1 s, and after the drain up to 3 s for
+/// the last packets (docs/architecture/relay/architecture.md, "Shutdown").
+const DRAIN_MARGIN_SECS: u64 = 4
+
+const README_UPDATE: str = "moq-wasm chart README「Updating the relays without downtime」"
+const README_INSTALL: str = "moq-wasm chart README「Install」"
+const RELAY_SHUTDOWN: str = "docs/architecture/relay/architecture.md「Shutdown (Drain & GOAWAY)」"
+
+pub fn run(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    if !c.before.workloads.any({ one => hands_over(one) }) && !c.after.workloads.any({ one => hands_over(one) }) { return }
+    let rules: [(str, fn(bicuspid.rules.Context, mut bicuspid.assess.Report) -> ()); 9] = [
+        ("goaway", goaway),
+        ("open-address", open_address),
+        ("public-host", public_host),
+        ("endpoint", endpoint),
+        ("certificate", certificate),
+        ("relay-url", relay_url),
+        ("redis", redis),
+        ("affinity", affinity),
+        ("stop-time", stop_time),
+    ]
+    for rule in rules {
+        report.rule = rule.0.clone()
+        let check = rule.1
+        check(c, mut report)
+    }
+}
+
+/// Its Pods move their clients to others before they stop.
+pub fn hands_over(workload: bicuspid.topology.Workload) -> bool { workload.labels.has(GROUP_LABEL) }
+
+/// How long a Pod waits for its clients to move. One that stops earlier has
+/// none left.
+pub fn drain_secs(workload: bicuspid.topology.Workload) -> Option<u64> {
+    if hands_over(workload) { .Some(Relay.of(workload).drain_secs) } else { .None }
+}
+
+/// The relays of one group.
+struct Relay {
+    workload: view bicuspid.topology.Workload
+    /// `RELAY_PUBLIC_HOST`, with `$(POD_INDEX)` not expanded.
+    public_host: Option<str>
+    drain_secs: u64
+    self_signed: bool
+}
+
+/// A Pod, and its public `host:port`.
+struct PublicName { pod: str, host: str }
+
+/// The value of a variable of the relay. Of two with the same name, the last
+/// one counts.
+fn variable(pod: std.json.Value, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    let .Some(container) = bicuspid.json.list(pod, "containers").get_view(0) else { return .None }
+    for entry in bicuspid.json.list(container, "env") {
+        if bicuspid.json.is(entry, "name", name) { found = bicuspid.json.owned(entry, "value") }
+    }
+    found
+}
+
+fn secret_of(pod: std.json.Value, volume: str) -> Option<str> {
+    for entry in bicuspid.json.list(pod, "volumes") {
+        if bicuspid.json.is(entry, "name", volume) { return bicuspid.json.owned(entry, "secret/secretName") }
+    }
+    .None
+}
+
+fn Relay.of(workload: bicuspid.topology.Workload) -> Relay from { workload } {
+    let relay = Relay { workload, public_host: .None, drain_secs: DEFAULT_DRAIN_SECS, self_signed: false }
+    let .Some(pod) = workload.template.get_view("spec") else { return relay }
+    if variable(pod, "RELAY_PUBLIC_HOST") is .Some(host) && host != "" { relay.public_host = .Some(host.clone()) }
+    if variable(pod, "RELAY_DRAIN_TIMEOUT_SECS") is .Some(text) && bicuspid.topology.as_number(text) is .Some(secs) { relay.drain_secs = secs }
+    relay.self_signed = secret_of(pod, "tls") is .Some(tls) && secret_of(pod, "inner-tls") is .Some(inner) && tls == inner
+    relay
+}
+
+fn Relay.name(r: Relay) -> str { r.workload.id.name.clone() }
+
+fn expanded(pattern: str, ordinal: u64) -> str { pattern.replace("$(POD_INDEX)", "$ordinal") }
+
+fn Relay.public_hosts(r: Relay) -> Vec<PublicName> {
+    let .Some(host) = r.public_host else { return [] }
+    [PublicName { pod: "${r.workload.id.name}-$ordinal", host: expanded(host, ordinal) } for ordinal in 0..r.workload.replicas]
+}
+
+/// The longest a relay takes to stop.
+fn Relay.stop_secs(r: Relay) -> u64 { r.drain_secs + DRAIN_MARGIN_SECS }
+
+/// Whether `host` (no port) names relay `ordinal`.
+fn Relay.is_named(r: Relay, ordinal: u64, host: str) -> bool {
+    if host.starts_with("${r.workload.id.name}-$ordinal.") { return true }
+    r.public_host is .Some(pattern) && bicuspid.topology.host_of(expanded(pattern, ordinal)) == host
+}
+
+fn running(topology: bicuspid.topology.Topology) -> Vec<Relay> from { topology } {
+    let found: Vec<Relay> = []
+    for one in topology.running() {
+        if hands_over(one) { found.push(Relay.of(one)) }
+    }
+    found
+}
+
+/// One relay of a group.
+struct Member { group: bicuspid.Id, ordinal: u64 }
+
+/// The relay that a host names, whether or not it runs.
+fn relay_named(topology: bicuspid.topology.Topology, host: str) -> Option<Member> {
+    for one in topology.workloads {
+        if !hands_over(one) { continue }
+        let relay = Relay.of(one)
+        // Far past the highest count, so that a relay scaled away still matches.
+        for ordinal in 0..64 {
+            if relay.is_named(ordinal, host) { return .Some(Member { group: one.id.clone(), ordinal }) }
+        }
+    }
+    .None
+}
+
+/// What people notice when a service around the relays restarts.
+const SERVICES: [(str, bicuspid.assess.Level, str); 12] = [
+    ("vts", .Caution, "認証が止まる間、リレーへの新しい接続は失敗します。接続中のセッションは続きます。"),
+    ("redis", .Caution, "リレー間の経路情報が消え、リレーが登録し直すまで約 5 秒、別のリレーの配信を新しく視聴できません。"),
+    ("ingest-gateway", .Caution, "取り込み中の RTMP・RTMPS・SRT の配信がすべて切れます。配信側の再接続が必要です。"),
+    ("bot-dispatcher", .Note, "再起動の間、ボットと録画を開始できません。動作中のボットは続きます。"),
+    ("recorder", .Note, "再生中の録画が切れることがあります。録画中の Job は続きます。"),
+    ("temporary-apps", .Note, "再起動の間、一時アプリのトークンを発行できません。"),
+    ("observability", .Note, "統計の表示が一時的に止まります。"),
+    ("otel-collector", .Note, "再起動の間のログとトレースが欠けることがあります。"),
+    ("clickhouse", .Note, "統計とログの保存と表示が一時的に止まります。"),
+    ("hyperdx", .Note, "ログの検索画面が一時的に止まります。"),
+    ("hyperdx-mongo", .Note, "ログの検索画面が一時的に止まります。"),
+    ("qdrant", .Note, "録画の検索が一時的に止まります。"),
+]
+
+pub fn impact(workload: bicuspid.topology.Workload) -> Option<(bicuspid.assess.Level, str)> {
+    // The chart puts its name into the image of every service of its own.
+    if !workload.image.contains("moq-wasm/") && !hands_over(workload) { return .None }
+    let .Some(name) = workload.labels.get("app.kubernetes.io/name") else { return .None }
+    for one in SERVICES {
+        if one.0 == name { return .Some((one.1, one.2.clone())) }
+    }
+    .None
+}
+
+fn is_relay(topology: bicuspid.topology.Topology, id: bicuspid.Id) -> bool {
+    topology.workload(id) is .Some(one) && hands_over(one)
+}
+
+/// Clients leave a relay when it tells them to, and only a relay that stops
+/// does.
+fn goaway(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    match c.phase {
+        .Switch { from, .. } => if from.any({ id => is_relay(c.before, id) }) {
+            report.add(.Stop, bicuspid.assess.Said {
+                title: "入口だけが切り替わり、旧リレーが動き続けます",
+                impact: "旧リレーは GOAWAY を送りません。共有アドレスで接続中のクライアントは通信が切れ、アイドルタイムアウト（最大 30 秒）まで再接続しません。",
+                action: "同じ適用で、旧グループ（${bicuspid.phase.list(from)}）の replicas も 0 にします。",
+                source: README_UPDATE,
+            })
+        },
+        .Cutover { from, .. } => if from.any({ id => is_relay(c.before, id) }) {
+            report.pass("旧リレーは、止まる前に GOAWAY でクライアントを移す")
+        },
+        _ => {}
+    }
+}
+
+/// The Service over the relays.
+fn shared(topology: bicuspid.topology.Topology) -> Option<view bicuspid.topology.Service> {
+    for one in topology.services {
+        if one.pod is .Some(_) || one.is_headless || !one.is_outside() { continue }
+        if one.targets.any({ id => is_relay(topology, id) }) { return .Some(one) }
+    }
+    .None
+}
+
+fn open_address(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    let .Some(old) = shared(c.before) else { return }
+    let .Some(new) = shared(c.after) else { return }
+    let .Some(group) = old.selector.get(GROUP_LABEL) else { return }
+    if new.selector.has(GROUP_LABEL) { return }
+    report.add(.Caution, bicuspid.assess.Said {
+        title: "共有アドレスが、すべてのグループへ接続を渡すようになります",
+        impact: "いまの接続先は変わりません。次に足すグループのリレーは、確認する前に新しいクライアントを受けます。",
+        action: "BG で更新し続けるなら、relay.service.shared.group を空にしません。",
+        evidence: ["relay.service.shared.group: $group → 空（全グループ）"],
+        source: README_UPDATE,
+    })
+}
+
+/// GOAWAY tells clients the public name, so a wrong one loses them.
+fn public_host(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    let relays = running(c.after)
+    let count = relays.fold(0) { n, relay => n + relay.workload.replicas }
+    // One relay has nowhere to send its clients anyway.
+    if count < 2 { return }
+    let level: bicuspid.assess.Level = if c.phase.cuts_connections() { .Stop } else { .Caution }
+    let is_wrong = false
+    let owners = bicuspid.Named<Vec<str>> {}
+    for relay in relays {
+        let replicas = relay.workload.replicas
+        for one in relay.public_hosts() {
+            let groups: Vec<str> = match owners.get(one.host) { .Some(groups) => groups.to_owned(), .None => [] }
+            if !groups.contains(relay.workload.id.name) { groups.push(relay.name()) }
+            owners.set(one.host, groups)
+        }
+        let problem = match relay.public_host {
+            .None => "公開名が空です。リレーの既定値 localhost が使われます",
+            .Some(host) => if replicas > 1 && !host.contains("$(POD_INDEX)") { "$replicas 台が同じ公開名 $host を名乗ります" } else { continue },
+        }
+        is_wrong = true
+        report.add(level, bicuspid.assess.Said {
+            title: "${relay.name()} の publicHost が正しくありません",
+            impact: "GOAWAY はこの名前へクライアントを移します。別のリレーや localhost へ案内され、再接続に失敗します。",
+            action: "publicHost を relay-$(POD_INDEX).example.com:443 のように、リレーごとに違う名前にします。",
+            evidence: [problem],
+            source: README_INSTALL,
+        })
+    }
+    let shared = ["${one.0}: ${bicuspid.rules.join(one.1)}" for one in owners.all if one.1.len() > 1]
+    if shared.len() > 0 {
+        is_wrong = true
+        report.add(level, bicuspid.assess.Said {
+            title: "新旧のグループが同じ公開名を使っています",
+            impact: "GOAWAY で案内された先が旧リレーになり、クライアントが移れません。",
+            action: "グループごとに違う publicHost にします（例: relay-next-$(POD_INDEX).example.com:443）。",
+            evidence: shared,
+            source: README_UPDATE,
+        })
+    }
+    if !is_wrong { report.pass("GOAWAY で案内する公開名はリレーごとに違う") }
+}
+
+/// Names that public DNS never knows.
+fn is_internal(host: str) -> bool { host.ends_with(".cluster.local") || host.ends_with(".internal") || host.ends_with(".local") }
+
+/// Clients follow GOAWAY to the public names of these groups, so DNS and TLS
+/// must work there: the ones a switch sends them to, and the ones whose relays
+/// restart one after another. The relays run already, so their addresses exist.
+fn named_in_goaway(before: bicuspid.topology.Topology, after: bicuspid.topology.Topology, phase: bicuspid.phase.Phase) -> Vec<Relay> from { after } {
+    let named: Vec<bicuspid.Id> = match phase {
+        .Cutover { to, .. } | .Switch { to, .. } => to.clone(),
+        _ => [],
+    }
+    for id in before.serving() {
+        if before.workload(id) is .Some(old) && after.workload(id) is .Some(new) && new.replicas > 0 && !bicuspid.json.is_same(old.template, new.template) {
+            named.push(id.clone())
+        }
+    }
+    let found: Vec<Relay> = []
+    for id in bicuspid.distinct(move named) {
+        if after.workload(id) is .Some(one) && hands_over(one) { found.push(Relay.of(one)) }
+    }
+    found
+}
+
+/// The names `probe` has to look at.
+pub fn hosts_to_probe(before: bicuspid.topology.Topology, after: bicuspid.topology.Topology) -> Vec<str> {
+    let hosts: Vec<str> = []
+    for relay in named_in_goaway(before, after, bicuspid.phase.Phase.classify(before, after)) {
+        for one in relay.public_hosts() { hosts.push(one.host.clone()) }
+    }
+    hosts
+}
+
+fn endpoint(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    for target in named_in_goaway(c.before, c.after, c.phase) {
+        let name = target.name()
+        let wrong: Vec<str> = []
+        let unknown: Vec<str> = []
+        for one in target.public_hosts() {
+            let pod = "${one.pod}（${one.host}）"
+            let .Some(endpoint) = c.input.endpoints.get(one.host) else {
+                unknown.push("$pod: 調べていません")
+                continue
+            }
+            match endpoint {
+                .Unavailable(reason) => if is_internal(bicuspid.topology.host_of(one.host)) {
+                    unknown.push("$pod: クラスタやネットワークの中だけの名前なので、ここからは確かめられません（${reason}）")
+                } else {
+                    wrong.push("$pod: $reason")
+                },
+                .Known(found) => {
+                    let expected: Vec<str> = match c.live() { .Some(live) => live.addresses(bicuspid.Id.new("Service", one.pod)), .None => [] }
+                    if expected.is_empty() {
+                        unknown.push("$pod: ロードバランサーの IP がまだ分かりません")
+                    } else if bicuspid.are_apart(found.addresses, expected) {
+                        wrong.push("$pod: DNS は ${std.text.join(found.addresses, ", ")}、ロードバランサーの IP は ${std.text.join(expected, ", ")}")
+                    }
+                    if !target.self_signed && found.tls.reason() is .Some(reason) { wrong.push("$pod: $reason") }
+                }
+            }
+        }
+        if wrong.len() > 0 {
+            report.add(.Stop, bicuspid.assess.Said {
+                title: "$name の公開名に接続できません",
+                impact: "GOAWAY を受けたクライアントはこの名前へつなぎ直すため、移動に失敗します。",
+                action: "DNS を各リレーの外部 IP に向け、証明書にこの名前を入れます。",
+                evidence: wrong,
+                source: README_INSTALL,
+            })
+        } else if unknown.is_empty() && target.public_host is .Some(_) {
+            report.pass("$name の公開名は DNS も証明書も正しい")
+        }
+        if unknown.len() > 0 {
+            report.add(.Unknown, bicuspid.assess.Said {
+                title: "$name の公開名を確かめていません",
+                impact: "DNS や証明書が違うと、GOAWAY を受けたクライアントが、案内された先へ移れません。",
+                action: "各公開名の DNS と証明書を手元で確かめます。",
+                evidence: unknown,
+                source: README_INSTALL,
+            })
+        }
+    }
+    let .Prepare { workloads } = c.phase else { return }
+    let hosts: Vec<str> = []
+    for relay in running(c.after) {
+        if !workloads.contains(relay.workload.id) { continue }
+        for one in relay.public_hosts() { hosts.push(one.host.clone()) }
+    }
+    if hosts.is_empty() { return }
+    report.add(.Note, bicuspid.assess.Said {
+        title: "切り替えの前に、新しい公開名の DNS と証明書が必要です",
+        impact: "切り替えのとき、GOAWAY がこの名前を案内します。",
+        action: "適用後に各リレーの外部 IP を DNS に登録し、証明書にこの名前を入れます。Bicuspid は切り替えの確認で両方を確かめます。",
+        evidence: hosts,
+        source: README_INSTALL,
+    })
+}
+
+fn certificate(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    let self_signed = [relay.name() for relay in running(c.after) if relay.self_signed]
+    if self_signed.is_empty() { return }
+    let replaced = [
+        one.old.id.name.clone() for one in c.kept()
+            if hands_over(one.old) && hands_over(one.new) && !Relay.of(one.old).self_signed && Relay.of(one.new).self_signed
+    ]
+    if replaced.len() > 0 {
+        report.add(.Stop, bicuspid.assess.Said {
+            title: "リレーの証明書が、自己署名に変わります",
+            impact: "ブラウザは接続できなくなります。",
+            action: "relay.tls.secretName を、今の証明書の Secret に戻します。",
+            evidence: ["対象: ${bicuspid.rules.join(replaced)}"],
+            source: README_INSTALL,
+        })
+        return
+    }
+    report.add(.Caution, bicuspid.assess.Said {
+        title: "リレーが自己署名証明書を使います",
+        impact: "ブラウザは接続できず、ほかのクライアントも証明書の検証を切る必要があります。",
+        action: "本番では relay.tls.secretName に証明書の Secret を指定します。",
+        evidence: ["対象: ${bicuspid.rules.join(self_signed)}"],
+        source: README_INSTALL,
+    })
+}
+
+fn is_between_words(c: u8) -> bool { c == ' ' || c == '=' || c == ',' || c == '"' || c == '\'' }
+
+/// Every URL in the settings.
+fn collect_urls(value: std.json.Value, mut found: Vec<str>) {
+    match value {
+        .Str { value: text } => {
+            // Job manifests sit in ConfigMaps as JSON text.
+            if (text.starts_with("{") || text.starts_with("[")) && (try std.json.Value.parse(text)) is .Ok(nested) {
+                collect_urls(nested, mut found)
+                return
+            }
+            let start: u64 = 0
+            while start < text.len() {
+                let end = text.find_byte_from(start, is_between_words) ?? text.len()
+                let word = text[start..end]
+                if word.contains("://") { found.push(word.clone()) }
+                start = end + 1
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() { collect_urls(items.get(i), mut found) }
+        }
+        .Object { values, .. } => {
+            for i in 0..values.len() { collect_urls(values.get(i), mut found) }
+        }
+        .Null | .Bool { .. } | .Number { .. } => {}
+    }
+}
+
+fn relay_url(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    let broken: Vec<str> = []
+    let is_checked = false
+    for one in c.input.after.all {
+        let id = one.id
+        if id.kind != "Deployment" && id.kind != "ConfigMap" && id.kind != "StatefulSet" || is_relay(c.after, id) { continue }
+        let urls: Vec<str> = []
+        collect_urls(one.value, mut urls)
+        for url in urls {
+            let host = bicuspid.topology.host_of(url)
+            // The old topology names relays the new one may have dropped.
+            let named = relay_named(c.after, host)
+            if named is .None { named = relay_named(c.before, host) }
+            let .Some(relay) = named else { continue }
+            is_checked = true
+            let runs: u64 = match c.after.workload(relay.group) { .Some(now) => now.replicas, .None => 0 }
+            if relay.ordinal >= runs { broken.push("$id → ${host}（${relay.group.name} は変更後 $runs 台）") }
+        }
+    }
+    if broken.is_empty() {
+        if is_checked { report.pass("録画や配信の取り込みが使うリレーは変更後も動く") }
+        return
+    }
+    report.add(.Stop, bicuspid.assess.Said {
+        title: "relayUrl が、止まるリレーを指しています",
+        impact: "録画、ボット、配信の取り込みがリレーに接続できなくなります。",
+        action: "同じ適用で relayUrl を新しいグループのリレーか共有アドレスに変えます。空の場合の既定値は main の 1 台目です。",
+        evidence: bicuspid.distinct(move broken),
+        source: README_UPDATE,
+    })
+}
+
+fn has_redis(topology: bicuspid.topology.Topology) -> bool {
+    for one in topology.running() {
+        if one.labels.get("app.kubernetes.io/name") is .Some(name) && name == "redis" { return true }
+    }
+    false
+}
+
+fn redis(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    let comes = has_redis(c.after)
+    if has_redis(c.before) == comes { return }
+    let restarted = [one.old.id.name.clone() for one in c.kept() if hands_over(one.old)]
+    if restarted.is_empty() { return }
+    let how = if comes {
+        "リレーが 2 台以上になるかグループができると、チャートは経路の登録先として Redis を足し、リレーに REDIS_URL を渡します。"
+    } else {
+        "リレーが 1 台だけになると、チャートは Redis を外し、リレーから REDIS_URL を消します。"
+    }
+    report.add(.Caution, bicuspid.assess.Said {
+        title: if comes { "Redis が加わり、現用のリレーが 1 回再起動します" } else { "Redis がなくなり、現用のリレーが 1 回再起動します" },
+        impact: "${how}接続中のクライアントは切れ、移る先もありません。",
+        action: "クライアントの少ない時間に適用します。",
+        evidence: ["再起動するグループ: ${bicuspid.rules.join(restarted)}"],
+        source: README_UPDATE,
+    })
+}
+
+fn affinity(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    let .Some(old) = shared(c.before) else { return }
+    let .Some(new) = shared(c.after) else { return }
+    let is = old.client_ip_affinity
+    let will = new.client_ip_affinity
+    // The README asks for the live value, which a chart downgrade can change.
+    if c.live() is .Some(live) && live.objects.get("Service", old.name) is .Some(actual) { is = bicuspid.json.is(actual, "spec/sessionAffinity", "ClientIP") }
+    if is == will { return }
+    if is {
+        report.add(.Stop, bicuspid.assess.Said {
+            title: "共有アドレスの sessionAffinity がなくなります",
+            impact: "GKE のロードバランサーは UDP の接続を追わなくなり、つながっているセッションのパケットが、そのセッションを持たないリレーへ流れます。",
+            action: "sessionAffinity: ClientIP を付けるバージョンのチャートを使います。",
+            evidence: ["sessionAffinity: ClientIP → None"],
+            source: "moq-wasm chart の templates/relay.yaml",
+        })
+    } else if c.phase is .Cutover { .. } {
+        report.add(.Note, bicuspid.assess.Said {
+            title: "共有アドレスの sessionAffinity も変わります",
+            impact: "この変更だけなら約 25 秒後に接続が切れますが、旧リレーが先に GOAWAY で移すため、切り替えと同時が正しい順序です。",
+            action: "このまま切り替えと同じ適用で行います。",
+            evidence: ["sessionAffinity: None → ClientIP"],
+            source: README_UPDATE,
+        })
+    } else {
+        report.add(.Stop, bicuspid.assess.Said {
+            title: "sessionAffinity の変更で、接続中のクライアントが切れます",
+            impact: "約 25 秒後に、共有アドレスで接続したセッションの大半が切れます。",
+            action: "この適用では今のチャートのバージョンを使い、チャートの更新は、旧リレーを止める適用で行います。",
+            evidence: ["sessionAffinity: None → ClientIP"],
+            source: README_UPDATE,
+        })
+    }
+}
+
+fn stop_time(c: bicuspid.rules.Context, mut report: bicuspid.assess.Report) {
+    let is_checked = false
+    let is_short = false
+    for relay in running(c.before) {
+        let old = relay.workload
+        // A Pod stops by the rules it was started with.
+        if c.after.workload(old.id) is .Some(new) && new.replicas >= old.replicas && bicuspid.json.is_same(old.template, new.template) { continue }
+        is_checked = true
+        if relay.stop_secs() <= old.grace_secs { continue }
+        is_short = true
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "${relay.name()} は、クライアントを移し終える前に強制終了されます",
+            impact: "残ったクライアントは通知なしに切れ、アイドルタイムアウトまで気づきません。",
+            action: "RELAY_DRAIN_TIMEOUT_SECS を terminationGracePeriodSeconds より 5 秒以上短くします。",
+            evidence: ["停止に最大 ${relay.stop_secs()} 秒必要 / 猶予 ${old.grace_secs} 秒"],
+            source: RELAY_SHUTDOWN,
+        })
+    }
+    if is_checked && !is_short { report.pass("停止の猶予は、クライアントを移す時間より長い") }
+}

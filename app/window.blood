@@ -1,0 +1,640 @@
+/// The window: which space and page are open, and the work behind them.
+///
+/// Nothing in here waits. What takes time goes into `outbox`, and what needs
+/// the desktop into `asks`; `main` does both and brings the answers.
+namespace bicuspid.app
+
+@derive(Copy, Eq)
+enum Page { Now, Change, Live }
+
+const PAGES: [Page; 3] = [.Now, .Change, .Live]
+
+fn Page.label(p: Page) -> str { match p { .Now => "現状", .Change => "変更", .Live => "ライブ" } }
+
+const LOOKS: [Look; 2] = [.Picture, .List]
+
+fn Look.label(l: Look) -> str { match l { .Picture => "図", .List => "一覧" } }
+
+enum Msg {
+    /// Comes again and again: things move, and time passes.
+    Frame,
+    Size { w: f32, h: f32 },
+    /// The room of the picture, as it is laid out.
+    Quit,
+
+    Select(u64),
+    Turn(Page),
+    Refresh,
+    CloseFile,
+    Practice,
+    SetLook(Look),
+    ToggleMotion,
+    Dismiss(u64),
+    /// Down to what the page tells below the picture.
+    Below,
+
+    AskConfig,
+    AskNewConfig,
+    AskFiles,
+    AskValues,
+    AskPlan,
+    ShowRecords,
+    ShowDocs,
+    /// What came of asking.
+    Config(str),
+    Files(Vec<str>),
+    Values(Vec<str>),
+    Plan(str),
+    Told(str),
+
+    /// A thing in the picture, or what is chosen is let go.
+    Choose(Option<bicuspid.scene.Key>),
+    Site(Option<str>),
+    ShowBeat(u64),
+    Tour,
+
+    ReadInfra,
+    Diagnose,
+
+    SetKind(Kind),
+    DropValue(u64),
+    ResetValues,
+    Review,
+    PointAt(u64),
+    Accept(u64),
+    TogglePassed,
+    ToggleRow(u64),
+    Reviewer(str),
+    Approve,
+    Copy(str),
+    SaveReport,
+    SaveReview,
+
+    StopFollowing,
+    ShowFolder,
+    Resume,
+    CloseUnfinished,
+    Play,
+    Step(i64),
+    Seek(u64),
+}
+
+/// What only the desktop can do.
+enum Ask {
+    Config,
+    NewConfig,
+    Files,
+    Values,
+    Plan,
+    Copy(str),
+    Reveal(str),
+    Docs,
+    Report { name: str, review: bicuspid.review.Review, record: Option<bicuspid.record.Record> },
+    Save { name: str, text: str },
+}
+
+/// News, for as long as it takes to read it.
+struct News { id: u64, text: str, since: f32 }
+
+/// A file that is still being read.
+struct Opening { space: u64, title: str }
+
+struct App {
+    hours: Hours
+    home: Home
+    settings: Settings
+    /// Unknown until the login shell has answered.
+    tools: Option<bicuspid.exec.Tools> = .None
+    config: Option<str> = .None
+    config_error: Option<str> = .None
+    spaces: Vec<Space> = []
+    opening: Vec<Opening> = []
+    next_id: u64 = 0
+    selected: Option<u64> = .None
+    page: Page = .Now
+    open_rows: Vec<u64> = []
+    passed_open: bool = false
+    stage: bicuspid.app.stage.Stage = bicuspid.app.stage.Stage.empty(1060.0, 560.0)
+    /// The moment of a change that is on the stage, once somebody chose one.
+    beat: Option<u64> = .None
+    /// Since when that moment is shown, while they follow by themselves.
+    tour: Option<f32> = .None
+    /// How far down the page is still to move.
+    glide: f32 = 0.0
+    /// The resource somebody clicked on.
+    site: Option<str> = .None
+    news: Vec<News> = []
+    outbox: Vec<Job> = []
+    asks: Vec<Ask> = []
+    size: ui.Size = ui.Size { w: WIDE, h: HIGH }
+    /// Seconds since the start.
+    clock: f32 = 0.0
+    ticked: f32 = -1.0
+    /// The last time `tick` ran, on the clock of what is waited for.
+    woke: u64 = 0
+    system_is_still: bool = false
+}
+
+const WIDE: f32 = 1360.0
+const HIGH: f32 = 900.0
+/// How often recordings go on, and clusters are looked at.
+const TICK: f32 = 0.5
+/// Long enough to read a sentence and see where things went.
+const BEAT: f32 = 4.5
+const NEWS: f32 = 9.0
+
+/// With what the program was started: a configuration, and files to open.
+fn App.start(home: Home, config: Option<str>, files: Vec<str>) -> App needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let app = App { hours: Hours.of_machine(), settings: home.load(), home: Home { folder: home.folder.clone() } }
+    app.stage.is_still = app.settings.still
+    app.outbox.push(.Discover(bicuspid.exec.Login.capture()))
+    app.outbox.push(.Motion)
+    let last: Option<str> = match config { .Some(path) => .Some(path.clone()), .None => app.settings.config.clone() }
+    if last is .Some(path) { app.open_config(path) }
+    for path in files { app.open_file(path) }
+    app
+}
+
+/// What is to be done while the window goes on.
+fn App.take_jobs(mut a: App) -> Vec<Job> { std.mem.replace(mut a.outbox, []) }
+
+/// What only macOS can do for the operator.
+fn App.take_asks(mut a: App) -> Vec<Ask> { std.mem.replace(mut a.asks, []) }
+
+fn App.place(a: App, id: u64) -> Option<u64> { a.spaces.find_index({ space => space.id == id }) }
+
+fn App.current(a: App) -> Option<view Space> {
+    let .Some(id) = a.selected else { return .None }
+    for space in a.spaces {
+        if space.id == id { return .Some(space) }
+    }
+    .None
+}
+
+fn App.current_place(a: App) -> Option<u64> { if a.selected is .Some(id) { a.place(id) } else { .None } }
+
+fn App.tell(mut a: App, move text: str) {
+    a.next_id += 1
+    a.news.push(News { id: a.next_id, text: move text, since: a.clock })
+}
+
+fn App.select(mut a: App, id: Option<u64>) {
+    a.selected = id
+    a.open_rows = []
+    a.passed_open = false
+    a.show_beat(.None)
+    a.site = .None
+    a.ticked = a.clock - TICK
+}
+
+fn App.show_beat(mut a: App, beat: Option<u64>) {
+    a.beat = beat
+    a.tour = .None
+}
+
+fn App.open_config(mut a: App, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    // Someone may be watching a change in the old one.
+    if a.spaces.find_index({ space => space.follow.is_some() }) is .Some(at) {
+        let title = a.spaces[at].title.clone()
+        return a.tell("$title の見守りを終えてから、設定を開いてください")
+    }
+    let config = try load_config(path)
+    a.config = .Some(path.clone())
+    let files: Vec<Space> = []
+    for space in move std.mem.replace(mut a.spaces, []) {
+        if space.playback.is_some() { files.push(move space) }
+    }
+    match move config {
+        .Ok(config) => {
+            a.config_error = .None
+            a.settings.config = .Some(path.clone())
+            a.remember()
+            // Environments come before files.
+            for environment in config.environments {
+                a.next_id += 1
+                let space = Space.cluster(a.next_id, environment.clone())
+                space.unfinished = unfinished(a.home.records(), environment.name)
+                if space.unfinished.is_some() { a.tell("${space.title}: 前の変更の見守りが、途中で終わっています") }
+                a.spaces.push(move space)
+            }
+        },
+        .Err(trouble) => a.config_error = .Some(trouble.why),
+    }
+    for space in move files { a.spaces.push(move space) }
+    a.select(if a.spaces.is_empty() { .None } else { .Some(a.spaces[0].id) })
+}
+
+fn load_config(path: str) -> bicuspid.config.Config needs { std.sys.Fs, std.sys.Env } fails { bicuspid.Trouble } { bicuspid.config.Config.load(path)? }
+
+/// Only convenience is lost when this fails.
+fn App.remember(a: App) needs { std.sys.Fs } { let _ = try a.home.save(a.settings) }
+
+fn App.open_file(mut a: App, path: str) {
+    let name = std.path.file_name(path) catch { std.NotFound { .. } => path }
+    let title = if (try name.rsplit_once(".")) is .Ok(parts) && parts.before != "" { parts.before.clone() } else { name.clone() }
+    a.add_file(title, path)
+}
+
+fn App.add_file(mut a: App, title: str, path: str) {
+    a.next_id += 1
+    a.opening.push(Opening { space: a.next_id, title: title.clone() })
+    a.outbox.push(.File { space: a.next_id, title: title.clone(), path: path.clone() })
+}
+
+/// Where the environment `id` is read, unless it is a file or the programs are
+/// not known yet.
+fn App.spot(a: App, id: u64) -> Option<Spot> {
+    let .Some(tools) = a.tools else { return .None }
+    let .Some(at) = a.place(id) else { return .None }
+    let .Some(environment) = a.spaces[at].environment else { return .None }
+    .Some(Spot { space: id, tools: tools.clone(), environment: environment.clone() })
+}
+
+/// Every half second, and whenever somebody turns to something else.
+fn App.tick(mut a: App) needs { std.sys.Clock } {
+    a.ticked = a.clock
+    for i in 0..a.spaces.len() { a.spaces[i].advance() }
+    a.advance_tour()
+    let now = std.sys.Clock.now()
+    a.woke = now
+    for i in 0..a.spaces.len() {
+        let id = a.spaces[i].id
+        let is_open = a.selected is .Some(selected) && selected == id
+        if !is_open && a.spaces[i].follow.is_none() { continue }
+        if !a.spaces[i].is_due(a.page is .Live, now) { continue }
+        let .Some(at) = a.spot(id) else { continue }
+        let inputs = match a.spaces[i].reviewed { .Ready(reviewed) => reviewed.review.inputs.clone(), _ => [] }
+        a.spaces[i].reading = .Some(now)
+        a.outbox.push(.Look { at: move at, inputs: move inputs })
+    }
+    if a.page is .Now && a.current_place() is .Some(i) {
+        let has_terraform = a.spaces[i].environment is .Some(environment) && environment.terraform.is_some()
+        if has_terraform && a.spaces[i].infra is .Idle { a.read_infra() }
+    }
+}
+
+fn App.read_infra(mut a: App) {
+    let .Some(i) = a.current_place() else { return }
+    let .Some(at) = a.spot(a.spaces[i].id) else { return }
+    a.spaces[i].infra = .Busy
+    a.outbox.push(.Infra { at: move at })
+}
+
+/// The next moment, when they follow by themselves.
+fn App.advance_tour(mut a: App) {
+    let .Some(since) = a.tour else { return }
+    if a.clock - since < BEAT { return }
+    let (at, count) = a.beats()
+    a.tour = if at + 1 < count { .Some(a.clock) } else { .None }
+    if at + 1 < count { a.beat = .Some(at + 1) }
+}
+
+/// The moment that is shown, and how many there are.
+fn App.beats(a: App) -> (u64, u64) {
+    if a.current() is .Some(space) && space.reviewed is .Ready(reviewed) { return (a.beat_of(reviewed), reviewed.beats.len()) }
+    (0, 0)
+}
+
+fn App.beat_of(a: App, reviewed: Reviewed) -> u64 {
+    std.num.min(a.beat ?? reviewed.first_beat(), std.num.max(reviewed.beats.len(), 1) - 1)
+}
+
+fn App.toggle_tour(mut a: App) {
+    if a.tour.is_some() {
+        a.tour = .None
+        return
+    }
+    let (at, count) = a.beats()
+    // From the start, unless somebody stopped in the middle.
+    if a.beat is .None || at + 1 >= count { a.beat = .Some(0) }
+    a.tour = .Some(a.clock)
+}
+
+/// A changed draft needs a new review.
+fn App.edit(mut a: App, change: |mut Draft| -> ()) {
+    let .Some(i) = a.current_place() else { return }
+    if a.spaces[i].reviewed.is_busy() { return }
+    change(mut a.spaces[i].draft)
+    a.spaces[i].reviewed = .Idle
+}
+
+fn App.review(mut a: App) {
+    let .Some(i) = a.current_place() else { return }
+    let change = try a.spaces[i].change()
+    let is_plan = a.spaces[i].draft.kind is .Plan
+    let plan = a.spaces[i].draft.plan.clone()
+    let .Some(at) = a.spot(a.spaces[i].id) else { return }
+    if is_plan {
+        a.outbox.push(.ReviewPlan { at: move at, plan: move plan })
+    } else {
+        match move change {
+            .Ok(change) => a.outbox.push(.Review { at: move at, change: move change }),
+            .Err(trouble) => {
+                a.spaces[i].reviewed = .Failed(trouble.why)
+                return
+            },
+        }
+    }
+    a.spaces[i].reviewed = .Busy
+}
+
+fn App.accept(mut a: App, finding: u64) {
+    let .Some(i) = a.current_place() else { return }
+    let .Ready(reviewed) = std.mem.replace(mut a.spaces[i].reviewed, .Idle) else { return }
+    if reviewed.record.is_none() && finding < reviewed.review.findings.len() {
+        reviewed.acknowledged.toggle(reviewed.review.findings[finding])
+    }
+    a.spaces[i].reviewed = .Ready(move reviewed)
+}
+
+/// Opens what a finding is about, or goes to its words when it is nowhere in
+/// the picture.
+fn App.point_at(mut a: App, finding: u64) -> bool {
+    let first = 0u64
+    if a.current() is .Some(space) && space.reviewed is .Ready(reviewed) {
+        if reviewed.beats.is_empty() { return false }
+        first = reviewed.first_beat()
+    }
+    a.show_beat(.Some(first))
+    a.set_stage()
+    a.stage.point_at(finding)
+}
+
+/// A name for a file about this space.
+fn file_name(title: str, extension: str) -> str needs { std.sys.Clock } {
+    let now = std.time.format_civil(local(bicuspid.Time.now()), "%Y%m%d-%H%M")
+    "${title.replace("/", "-").replace(":", "-")}-$now.$extension"
+}
+
+fn App.save(mut a: App, is_report: bool) needs { std.sys.Clock } {
+    let .Some(space) = a.current() else { return }
+    let .Ready(reviewed) = space.reviewed else { return }
+    let ask: Ask = if is_report {
+        .Report { name: file_name(space.title, "md"), review: reviewed.review.clone(), record: reviewed.record.clone() }
+    } else {
+        .Save { name: file_name(space.title, "json"), text: reviewed.saved.json() }
+    }
+    a.asks.push(move ask)
+}
+
+fn App.close_file(mut a: App) {
+    let .Some(i) = a.current_place() else { return }
+    if a.spaces[i].playback.is_none() { return }
+    let _ = try a.spaces.remove(i)
+    a.select(if a.spaces.is_empty() { .None } else { .Some(a.spaces[0].id) })
+}
+
+fn App.is_still(a: App) -> bool { a.settings.still || a.system_is_still }
+
+fn App.toggle_motion(mut a: App) needs { std.sys.Fs } {
+    let is_still = !a.is_still()
+    // Whoever turns it on here wants it, whatever macOS says.
+    a.system_is_still = false
+    a.settings.still = is_still
+    a.stage.is_still = is_still
+    a.remember()
+    a.tell(if is_still { "図の動きを止めました。変わったときは、すぐに次の形になります" } else { "図が動くようにしました" })
+}
+
+/// Hands the stage what the page is about to show.
+fn App.set_stage(mut a: App) {
+    let .Some(i) = a.current_place() else { return }
+    let .Some(at) = a.moment(a.spaces[i]) else { return }
+    if a.stage.shows(at) { return }
+    let names = names(a.spaces[i])
+    a.spaces[i].tints.learn(names)
+    if a.picture(a.spaces[i], at) is .Some(picture) { a.stage.show(move picture) }
+}
+
+/// Which moment of what the page shows.
+fn App.moment(a: App, space: Space) -> Option<bicuspid.app.stage.Moment> {
+    if a.page is .Change {
+        let .Ready(reviewed) = space.reviewed else { return .None }
+        if reviewed.beats.is_empty() { return .None }
+        // A review made again is about something else, not a later moment.
+        return .Some(bicuspid.app.stage.Moment { space: space.id, about: reviewed.review.taken_at.ns, moment: a.beat_of(reviewed).to_i64() })
+    }
+    let .Some(live) = space.live() else { return .None }
+    .Some(bicuspid.app.stage.Moment { space: space.id, about: 0, moment: live.taken_at.ns })
+}
+
+fn App.picture(a: App, space: Space, at: bicuspid.app.stage.Moment) -> Option<bicuspid.app.stage.Picture> {
+    if a.page is .Change && space.reviewed is .Ready(reviewed) {
+        let beat = reviewed.beats[at.moment.to_u64()].clone()
+        return .Some(bicuspid.app.stage.Picture {
+            at,
+            is_overlay: beat.scene.marks.len() > 0,
+            is_expected: beat.when.is_expected(),
+            scene: beat.scene.clone(),
+            tints: space.tints.clone(),
+            findings: reviewed.review.findings.clone(),
+            changes: reviewed.review.changes.clone(),
+        })
+    }
+    let .Some(watch) = space.watch else { return .None }
+    .Some(bicuspid.app.stage.Picture { at, scene: watch.scene(), tints: space.tints.clone(), events: watch.events.clone() })
+}
+
+/// The workloads that need a colour of their own, in all scenes of a space.
+fn names(space: Space) -> Vec<str> {
+    let names: Vec<str> = []
+    if space.watch is .Some(watch) { add_names(watch.scene(), mut names) }
+    if space.reviewed is .Ready(reviewed) {
+        for beat in reviewed.beats { add_names(beat.scene, mut names) }
+    }
+    names
+}
+
+fn add_names(scene: bicuspid.scene.Scene, mut names: Vec<str>) {
+    for group in scene.groups {
+        if scene.front.contains(group.id) || group.is_measured || bicuspid.app.ink.wanted(group.id.name).is_some() { names.push(group.id.name.clone()) }
+    }
+}
+
+/// What came of the work.
+fn App.take(mut a: App, mut tapes: Tapes, move answer: Answer) needs { std.sys.Fs, std.sys.Clock } {
+    match move answer {
+        .Tools { tools } => {
+            a.tools = .Some(move tools)
+            a.ticked = a.clock - TICK
+        },
+        .Motion { is_still } => {
+            a.system_is_still = is_still
+            a.stage.is_still = a.is_still()
+        },
+        .File { space, opened } => {
+            a.opening.retain { one => one.space != space }
+            match move opened {
+                .Ok(opened) => {
+                    a.page = if opened.playback is .Some(playback) && playback.length() > 1 { .Live } else { .Change }
+                    a.spaces.push(move opened)
+                    a.select(.Some(space))
+                },
+                .Err(trouble) => a.tell(trouble.why),
+            }
+        },
+        .Resumed { space, resumed } => {
+            a.opening.retain { one => one.space != space }
+            if a.place(space) is .Some(i) { a.spaces[i].resume(mut tapes, move resumed) } else { Answer.Resumed { space, resumed: move resumed }.drop() }
+        },
+        .NotResumed { trouble, space, folder } => {
+            if a.place(space) is .Some(i) && a.spaces[i].follow is .None { a.spaces[i].unfinished = .Some(move folder) }
+            a.opening.retain { one => one.space != space }
+            a.tell(trouble.why)
+        },
+        .Look { space, seen } => a.take_look(mut tapes, space, move seen),
+        .Infra { space, resources } => if a.place(space) is .Some(i) {
+            a.spaces[i].infra = match move resources { .Ok(resources) => .Ready(Infra.of(move resources)), .Err(trouble) => .Failed(trouble.why) }
+        },
+        .Checks { space, checks } => if a.place(space) is .Some(i) { a.spaces[i].checks = .Ready(move checks) },
+        .Review { space, reviewed } => {
+            a.open_rows = []
+            a.show_beat(.None)
+            if a.place(space) is .Some(i) { a.spaces[i].reviewed = Load.of(move reviewed) }
+        },
+    }
+}
+
+fn App.take_look(mut a: App, mut tapes: Tapes, space: u64, move seen: Seen) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(i) = a.place(space) else { return }
+    let Seen { live, progress, changed } = move seen
+    let news: Vec<str> = []
+    if a.spaces[i].take(mut tapes, move live, changed) is .Some(one) { news.push(move one) }
+    // Once it failed, it may be told again and again.
+    let was_running = a.spaces[i].progress is .Some(before) && before.outcome is .Running
+    if was_running && progress is .Some(now) && now.outcome is .Failed { news.push("Terraform の適用が途中で失敗しました") }
+    a.spaces[i].progress = move progress
+    // The operator may be on another page.
+    let title = a.spaces[i].title.clone()
+    for one in news { a.tell("$title: $one") }
+}
+
+fn App.on(mut a: App, mut tapes: Tapes, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    match move msg {
+        .Frame => if a.clock - a.ticked >= TICK { a.tick() },
+        .Size { w, h } => a.size = ui.Size { w, h },
+        .Quit => cmds.quit(),
+
+        .Select(id) => a.select(.Some(id)),
+        .Turn(page) => {
+            a.page = page
+            a.ticked = a.clock - TICK
+        },
+        .Refresh => if a.current_place() is .Some(i) {
+            a.spaces[i].read_at = .None
+            a.tick()
+        },
+        .CloseFile => a.close_file(),
+        .Practice => a.add_file(PRACTICE, practice()),
+        .SetLook(look) => {
+            a.settings.look = look
+            a.remember()
+        },
+        .ToggleMotion => a.toggle_motion(),
+        .Dismiss(id) => a.news.retain { one => one.id != id },
+        .Below => a.go_below(),
+
+        .AskConfig => a.asks.push(.Config),
+        .AskNewConfig => a.asks.push(.NewConfig),
+        .AskFiles => a.asks.push(.Files),
+        .AskValues => a.asks.push(.Values),
+        .AskPlan => a.asks.push(.Plan),
+        .ShowRecords => {
+            let records = a.home.records()
+            let made = try create_private_folder(records)
+            if made is .Ok(_) { a.asks.push(.Reveal(records)) }
+        },
+        .ShowDocs => a.asks.push(.Docs),
+        .Config(path) => a.open_config(path),
+        .Files(paths) => for path in paths { a.open_file(path) },
+        .Values(paths) => a.edit { mut draft => for path in paths { draft.values.push(path.clone()) } },
+        .Plan(path) => a.edit { mut draft => draft.plan = .Some(path.clone()) },
+        .Told(text) => a.tell(move text),
+
+        .Choose(key) => a.stage.select(key),
+        .Site(address) => a.site = if a.site == address { .None } else { move address },
+        .ShowBeat(at) => a.show_beat(.Some(at)),
+        .Tour => a.toggle_tour(),
+
+        .ReadInfra => a.read_infra(),
+        .Diagnose => if a.current_place() is .Some(i) && a.spot(a.spaces[i].id) is .Some(at) {
+            a.spaces[i].checks = .Busy
+            a.outbox.push(.Diagnose { at: move at })
+        },
+
+        .SetKind(kind) => a.edit { mut draft => draft.kind = kind },
+        .DropValue(at) => a.edit { mut draft => { let _ = try draft.values.remove(at) } },
+        .ResetValues => if a.current() is .Some(space) && space.environment is .Some(environment) {
+            let values = environment.values.clone()
+            a.edit { mut draft => draft.values = values.clone() }
+        },
+        .Review => a.review(),
+        .PointAt(finding) => if !a.point_at(finding) { a.go_below() },
+        .Accept(finding) => a.accept(finding),
+        .TogglePassed => a.passed_open = !a.passed_open,
+        .ToggleRow(row) => if a.open_rows.contains(row) { a.open_rows.retain { one => one != row } } else { a.open_rows.push(row) },
+        .Reviewer(name) => a.settings.reviewer = move name,
+        .Approve => if a.current_place() is .Some(i) {
+            let reviewer = a.settings.reviewer.clone()
+            a.spaces[i].approve(mut tapes, reviewer, a.home.records())
+            a.remember()
+        },
+        .Copy(text) => a.asks.push(.Copy(move text)),
+        .SaveReport => a.save(true),
+        .SaveReview => a.save(false),
+
+        .StopFollowing => if a.current_place() is .Some(i) { a.spaces[i].stop_following(mut tapes, "「見守りを終える」が押されました") },
+        .ShowFolder => if a.current() is .Some(space) && space.follow is .Some(follow) { a.asks.push(.Reveal(follow.folder.clone())) },
+        .Resume => a.resume(),
+        .CloseUnfinished => a.close_unfinished(),
+        .Play => if a.current_place() is .Some(i) { a.spaces[i].toggle_playing() },
+        .Step(by) => if a.current() is .Some(space) && space.playback is .Some(playback) {
+            a.seek(if by > 0 { playback.at + 1 } else { std.num.max(playback.at, 1) - 1 })
+        },
+        .Seek(at) => a.seek(at),
+    }
+    a.set_stage()
+}
+
+fn App.seek(mut a: App, at: u64) {
+    let .Some(i) = a.current_place() else { return }
+    a.spaces[i].pause()
+    a.spaces[i].seek(at)
+}
+
+/// A long recording takes some seconds to read.
+fn App.resume(mut a: App) {
+    let .Some(i) = a.current_place() else { return }
+    let .Some(folder) = a.spaces[i].unfinished.take() else { return }
+    a.page = .Live
+    a.opening.push(Opening { space: a.spaces[i].id, title: "途中の見守り" })
+    a.outbox.push(.Resume { space: a.spaces[i].id, folder: move folder })
+}
+
+fn App.close_unfinished(mut a: App) needs { std.sys.Fs } {
+    let .Some(i) = a.current_place() else { return }
+    let .Some(folder) = a.spaces[i].unfinished.take() else { return }
+    bicuspid.recording.close(folder, "Bicuspid を終了した後は、見守っていません") catch {
+        bicuspid.Trouble { why } => {
+            a.spaces[i].unfinished = .Some(move folder)
+            a.tell(move why)
+        }
+    }
+}
+
+fn App.go_below(mut a: App) { a.glide = a.stage.height + MARGIN }
+
+/// How far the page moves now on its way down.
+fn App.roll(mut a: App) -> f32 {
+    let step = if a.is_still() || a.glide < 4.0 { a.glide } else { std.f32.max(a.glide * 0.3, 4.0) }
+    a.glide -= step
+    step
+}
+
+/// Lets time pass. `clock` is in seconds since the start.
+fn App.pass(mut a: App, clock: f32, now: bicuspid.Time) {
+    a.clock = clock
+    a.hours.now = now
+    a.stage.step(clock)
+    a.news.retain { one => clock - one.since < NEWS }
+}

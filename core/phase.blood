@@ -1,0 +1,173 @@
+/// The kind of change, in the words of those who connect.
+namespace bicuspid.phase
+
+/// The one thing a change does that matters most to those who connect.
+@derive(Eq, std.Json) @std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Phase {
+    /// No release yet.
+    Install,
+    /// An address that led somewhere leads nowhere.
+    Outage { from: Vec<bicuspid.Id> },
+    /// New connections go to `to`, and `from` stops.
+    Cutover { from: Vec<bicuspid.Id>, to: Vec<bicuspid.Id> },
+    /// New connections go to `to`, and `from` keeps running.
+    Switch { from: Vec<bicuspid.Id>, to: Vec<bicuspid.Id> },
+    /// Some of what takes connections stops.
+    Shrink { workloads: Vec<bicuspid.Id> },
+    /// New Pods take over from old ones, and connections with them. With
+    /// `at_once`, all old Pods stop before the first new one starts.
+    Replace { workloads: Vec<bicuspid.Id>, at_once: bool },
+    /// New workloads start and take connections at once.
+    Expand { workloads: Vec<bicuspid.Id> },
+    /// The other half of a blue/green pair starts, and nobody reaches it yet.
+    Prepare { workloads: Vec<bicuspid.Id> },
+    /// The number of Pods that take connections changes.
+    Scale { workloads: Vec<bicuspid.Id> },
+    /// Only what nobody outside connects to changes.
+    Inside { workloads: Vec<bicuspid.Id> },
+    /// What runs stays as it is.
+    Untouched,
+}
+
+/// The addresses that lead to entirely other workloads afterwards.
+fn moves(before: bicuspid.topology.Topology, after: bicuspid.topology.Topology) -> (Vec<bicuspid.Id>, Vec<bicuspid.Id>) {
+    let moved = bicuspid.topology.leads(before, after)
+    moved.retain { one => one.old.len() > 0 && one.new.len() > 0 && bicuspid.are_apart(one.old, one.new) }
+    // Those inside, such as one to look at the other half, may well turn the
+    // other way at the same time.
+    let any_entry = moved.find_index({ one => before.entry(one.door.id) is .Some(_) }) is .Some(_)
+    let from: Vec<bicuspid.Id> = []
+    let to: Vec<bicuspid.Id> = []
+    for one in moved {
+        if any_entry && before.entry(one.door.id) is .None { continue }
+        from.append_cloned(one.old)
+        to.append_cloned(one.new)
+    }
+    (bicuspid.distinct(move from), bicuspid.distinct(move to))
+}
+
+fn running(topology: bicuspid.topology.Topology) -> Vec<bicuspid.Id> { [one.id.clone() for one in topology.running()] }
+
+pub fn Phase.classify(before: bicuspid.topology.Topology, after: bicuspid.topology.Topology) -> Phase {
+    let ran = running(before)
+    let runs = running(after)
+    if ran.is_empty() { return if runs.is_empty() { .Untouched } else { .Install } }
+    let served = before.serving()
+    let serves = after.serving()
+    // An entry that goes with what stood behind it was meant to go.
+    let cut: Vec<bicuspid.Id> = []
+    for entry in before.entries {
+        if after.entry(entry.id) is .Some(now) && after.behind(now).is_empty() { cut.append_cloned(before.behind(entry)) }
+    }
+    if cut.len() > 0 { return .Outage(bicuspid.distinct(move cut)) }
+    if served.len() > 0 && serves.is_empty() { return .Outage(served) }
+    let (from, to) = moves(before, after)
+    if from.len() > 0 {
+        return if bicuspid.are_apart(from, runs) { .Cutover { from, to } } else { .Switch { from, to } }
+    }
+    let stopped = [id.clone() for id in served if !runs.contains(id)]
+    if stopped.len() > 0 { return .Shrink(stopped) }
+    let replaced: Vec<bicuspid.Id> = []
+    let scaled: Vec<bicuspid.Id> = []
+    let inside: Vec<bicuspid.Id> = []
+    let at_once = true
+    for new in after.workloads {
+        let old = before.workload(new.id)
+        let had: u64 = match old { .Some(old) => old.replicas, .None => 0 }
+        let changes = old is .Some(old) && is_replaced(old, new)
+        if had != new.replicas || changes { inside.push(new.id.clone()) }
+        if had == 0 || !serves.contains(new.id) { continue }
+        if changes {
+            replaced.push(new.id.clone())
+            if new.rollout != bicuspid.topology.Rollout.Recreate { at_once = false }
+        }
+        if had != new.replicas { scaled.push(new.id.clone()) }
+    }
+    if replaced.len() > 0 { return .Replace { workloads: move replaced, at_once } }
+    let started = [id.clone() for id in runs if !ran.contains(id)]
+    let expanded = [id.clone() for id in started if serves.contains(id)]
+    if expanded.len() > 0 { return .Expand(expanded) }
+    let prepared = [id.clone() for id in started if after.is_standby(id)]
+    if prepared.len() > 0 { return .Prepare(prepared) }
+    if scaled.len() > 0 { return .Scale(scaled) }
+    for old in before.workloads {
+        if old.replicas > 0 && after.workload(old.id) is .None { inside.push(old.id.clone()) }
+    }
+    if inside.is_empty() { .Untouched } else { .Inside(bicuspid.distinct(move inside)) }
+}
+
+pub fn Phase.title(p: Phase) -> str {
+    match p {
+        .Install => "新規インストール",
+        .Outage { from } => "${list(from)} につながらなくなる",
+        .Cutover { from, to } => "${list(from)} から ${list(to)} へ切り替え、前の側を止める",
+        .Switch { from, to } => "入口を ${list(from)} から ${list(to)} へ切り替え",
+        .Shrink { workloads } => "接続を受けている ${list(workloads)} を止める",
+        .Replace { workloads, at_once } => if at_once { "${list(workloads)} を全部止めてから入れ替え" } else { "${list(workloads)} を順に入れ替え" },
+        .Expand { workloads } => "${list(workloads)} を追加し、すぐに接続を受ける",
+        .Prepare { workloads } => "切り替え先の ${list(workloads)} を用意",
+        .Scale { workloads } => "${list(workloads)} の台数を変更",
+        .Inside { workloads } => "内側の ${list(workloads)} だけを変更",
+        .Untouched => "動いている Pod は変わらない",
+    }
+}
+
+/// What those who connect notice.
+pub fn Phase.summary(p: Phase) -> str {
+    match p {
+        .Install => "まだだれも接続していません。",
+        .Outage { .. } => "新しい接続ができなくなります。",
+        .Cutover { .. } => "新しい接続は新しい側へ向かいます。前の側の Pod は止まるので、そこにつながっている接続は切れます。",
+        .Switch { .. } => "新しい接続は新しい側へ向かいます。いまの接続は、切れるまで前の側に残ります。",
+        .Shrink { .. } => "止まる Pod の接続は切れ、つなぎ直すと残る側へ向かいます。",
+        .Replace { at_once, .. } => if at_once {
+            "前の Pod がすべて止まり、新しい Pod が Ready になるまで、つながりません。"
+        } else {
+            "前の Pod が少しずつ止まり、そのたびにその Pod の接続が切れます。新しい接続は、Ready の Pod が受けます。"
+        },
+        .Expand { .. } => "新しい Pod は、Ready になるとすぐ接続を受けます。",
+        .Prepare { .. } => "接続を受けている Pod には触れません。",
+        .Scale { .. } => "増える Pod は Ready になると接続を受け、減る Pod の接続は切れます。",
+        .Inside { .. } => "外から直接つながる Pod は変わりません。変わるものを呼び出している側に、影響が出ることがあります。",
+        .Untouched => "いまの接続に影響する変更はありません。",
+    }
+}
+
+pub fn Phase.next_step(p: Phase) -> str {
+    match p {
+        .Install => "適用したら「ライブ」で全台の起動を待ち、入口のアドレスに DNS を向けます。",
+        .Outage { .. } => "このまま適用せず、values を直します。",
+        .Cutover { .. } => "適用したら「ライブ」で、前の側が止まり終わるまで見届けます。",
+        .Switch { .. } => "適用したら「ライブ」で新しい側を確かめます。問題がなければ、別の適用で前の側を止めます。",
+        .Prepare { .. } => "全台が Ready になったら動きを確かめ、入口を切り替える変更を確認します。",
+        .Shrink { .. } | .Replace { .. } | .Expand { .. } | .Scale { .. } | .Inside { .. } => "適用したら「ライブ」で、変わる Pod が Ready になるまで見届けます。",
+        .Untouched => "適用したら「ライブ」で、Pod が変わらないことを見ます。",
+    }
+}
+
+/// How to return once the change is applied. Nothing where it must not be
+/// applied in the first place.
+pub fn Phase.way_back(p: Phase) -> Option<str> {
+    match p {
+        .Outage { .. } | .Untouched => .None,
+        .Install => .Some("DNS を向ける前なら、helm uninstall してやり直せます。"),
+        .Prepare { .. } => .Some("前の values を確認して適用すれば戻ります。接続を受けている Pod には触れません。"),
+        .Switch { .. } => .Some("前の側が動いている間は、入口の向き先を戻すだけで戻れます。前の values を確認して適用します。"),
+        // `helm rollback` points the address at Pods that have yet to start. On
+        // a real cluster it had no ready Pod meanwhile.
+        .Cutover { .. } => .Some("helm rollback は使いません。止めた側が起動し終わるまで、入口の先が空になります。先に前の側を起動し、Ready になってから入口を戻します。"),
+        .Shrink { .. } | .Replace { .. } | .Expand { .. } | .Scale { .. } | .Inside { .. } => .Some("前の values を確認して適用すれば戻ります。そのときも Pod が入れ替わります。"),
+    }
+}
+
+/// Whether Pods that take connections stop.
+pub fn Phase.cuts_connections(p: Phase) -> bool { p is .Outage { .. } | .Cutover { .. } | .Shrink { .. } | .Replace { .. } | .Scale { .. } }
+
+/// Whether applying `new` puts new Pods in the place of the old ones.
+pub fn is_replaced(old: bicuspid.topology.Workload, new: bicuspid.topology.Workload) -> bool {
+    if old.replicas == 0 || new.replicas == 0 || new.rollout is .OnDelete { return false }
+    if new.is_stateful() && new.partition >= new.replicas { return false }
+    !bicuspid.json.is_same(old.template, new.template)
+}
+
+pub fn list(ids: Vec<bicuspid.Id>) -> str { std.text.join([id.name.clone() for id in ids], "・") }

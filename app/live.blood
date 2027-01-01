@@ -1,0 +1,509 @@
+/// ライブ: how the cluster moves, step by step.
+namespace bicuspid.app
+
+/// As many events are listed.
+const EVENTS: u64 = 200
+const LATEST: f32 = 330.0
+
+fn App.live_sheet(a: App, space: Space) -> Sheet {
+    if space.watch is .None { return Sheet { has_body: true } }
+    Sheet { has_top: true, has_body: a.settings.look is .List, more: "推移とできごと", has_foot: true }
+}
+
+fn App.live_body(a: App, space: Space, mut v: ui.View<Msg>) {
+    let .Some(watch) = space.watch else { return a.waiting(space, mut v) }
+    let scene = watch.scene()
+    release_list(scene, space.tints, most_load(scene), a.inner(), mut v)
+}
+
+/// Everything that happened, in order.
+fn events_of(space: Space) -> Vec<bicuspid.watch.Event> {
+    let events: Vec<bicuspid.watch.Event> = match space.watch { .Some(watch) => watch.events.clone(), .None => [] }
+    if space.current_progress() is .Some(progress) { events.append_cloned(progress.events) }
+    events.sort_by { a, b => a.at.cmp(b.at) }
+    events
+}
+
+fn App.live_top(a: App, space: Space, mut v: ui.View<Msg>) {
+    a.lost(space, mut v)
+    let .Some(watch) = space.watch else { return }
+    if space.playback is .Some(playback) { ends(playback, mut v) }
+    if space.follow is .Some(follow) {
+        v.row("follow", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            muted(mut v, "text", match follow.broken {
+                .None => "動きを記録しています。ほかの画面に移っても続きます。Bicuspid を終了すると止まり、次に開いたときに続きから見守れます。",
+                .Some(why) => "記録は途中で止まりました。画面の表示は続きます。$why",
+            }, 12.0)
+            button(mut v, "show-folder", Button { label: "記録を開く", icon: .Some(.FolderOpen), is_small: true }, .ShowFolder)
+            button(mut v, "stop-follow", Button { label: "見守りを終える", is_small: true }, .StopFollowing)
+        }
+    }
+    let steps = watch.steps()
+    if watch.finished_at is .Some(at) { finished(space, at, watch, steps, a.hours, mut v) }
+    if steps.len() > 0 { pipeline(steps, a.inner(), mut v) }
+}
+
+fn App.live_more(a: App, space: Space, mut v: ui.View<Msg>) {
+    let .Some(watch) = space.watch else { return }
+    let progress = space.current_progress()
+    // Until the operator starts the command, there is nothing to show yet.
+    let has_log = space.environment is .Some(environment) && environment.terraform is .Some(terraform) && terraform.log is .Some(_)
+    let is_awaited = space.follow is .Some(_) && has_log && space.watched is .Some(watched) && watched.tool is .Terraform
+    if is_awaited || progress is .Some(_) {
+        card(mut v, "terraform", { mut v =>
+            terraform(progress, a.hours, mut v)
+            if space.reviewed is .Ready(reviewed) && reviewed.sites.len() > 0 {
+                a.estate(reviewed.sites, Sight { is_plan: true, progress }, a.inner() - 32.0, mut v)
+            }
+        })
+    }
+    let events = events_of(space)
+    let has_load = watch.last.load is .Some(_)
+    let room = if has_load { a.inner() - 416.0 } else { a.inner() }
+    v.row("beside", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+        if has_load { v.col("load", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v => load_card(watch, a.hours, space.tints, room, mut v) } }
+        v.col("events", ui.Box { w: .Fixed { pt: if has_load { 400.0 } else { room } }, h: .Hug }) { mut v => timeline(events, a.hours, watch.last.taken_at, mut v) }
+    }
+    if space.watched is .Some(watched) && watched.way_back is .Some(way_back) { muted(mut v, "way-back", "戻すとき: $way_back") }
+}
+
+fn App.live_foot(a: App, space: Space, mut v: ui.View<Msg>) {
+    let .Some(watch) = space.watch else { return }
+    let told = if a.inner() < 900.0 { 260.0 } else { LATEST }
+    let room = a.inner() - told - 20.0
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
+        v.col("trend", ui.Box { w: .Fixed { pt: room }, h: .Hug, gap: 4.0 }) { mut v =>
+            if space.playback is .Some(playback) {
+                player(playback, watch, a.hours, space.tints, room, mut v)
+            } else {
+                v.stack("line", ui.Box.fixed(room, 56.0)) { mut v => trend(watch, .None, space.tints, room, 56.0).show(mut v, room, 56.0) }
+            }
+        }
+        latest(events_of(space), a.hours, watch.last.taken_at, told, mut v)
+    }
+}
+
+fn player(playback: Playback, watch: bicuspid.watch.Watch, hours: Hours, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) {
+    let (at, all) = (playback.at, playback.length())
+    let label = if playback.is_playing { "一時停止" } else if at + 1 >= all { "もう一度見る" } else { "再生" }
+    let state = if at < all { "${hours.clock(playback.recording.states[at].taken_at)} の状態" } else { "" }
+    let controls: f32 = 350.0
+    v.row("player", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
+        v.row("controls", ui.Box { w: .Fixed { pt: controls }, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            button(mut v, "play", Button { label, icon: .Some(if playback.is_playing { .Pause } else { .Play }), tone: .Primary, is_small: true }, .Play)
+            button(mut v, "step-back", Button { name: "1 つ戻る", icon: .Some(.ChevronLeft), is_small: true }, .Step(-1))
+            button(mut v, "step", Button { name: "1 つ進む", icon: .Some(.ChevronRight), is_small: true }, .Step(1))
+            say(mut v, "count", "記録 ${at + 1} / $all", 12.5, bicuspid.app.ink.FAINT)
+            say(mut v, "state", state, 12.5, bicuspid.app.ink.FAINT)
+        }
+        if all > 1 {
+            let room = wide - controls - 20.0
+            v.col("track", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
+                v.stack("line", ui.Box.fixed(room, 34.0)) { mut v => trend(watch, .Some(playback), tints, room, 34.0).show(mut v, room, 34.0) }
+                v.stack("marks", ui.Box.fixed(room, 10.0)) { mut v => marks(playback, watch.events, room).show(mut v, room, 10.0) }
+                scrubber(mut v, "slider", "記録の中の時刻", at, all, room) { at => .Seek(at) }
+            }
+        }
+    }
+}
+
+/// How a recording ends, when there is something to say about it.
+fn ends(playback: Playback, mut v: ui.View<Msg>) {
+    let .Some(reason) = playback.recording.ended else {
+        alert(mut v, "cut-short", bicuspid.app.ink.WARN, "この記録は、終わりが欠けています", "記録している途中で Bicuspid が止まったか、ファイルが壊れています。この記録からは、その後にどうなったかは分かりません。bicuspid watch を Ctrl+C で止めたときも、こうなります。")
+        return
+    }
+    if playback.at + 1 == playback.length() && reason != "" { muted(mut v, "ended", "記録はここまでです。$reason。", 12.0) }
+}
+
+/// The place of the first state that is not before `at`.
+fn index_of(states: Vec<bicuspid.live.Live>, at: bicuspid.Time) -> u64 {
+    states.find_index({ state => state.taken_at >= at }) ?? states.len()
+}
+
+/// The names of all that was counted, in order.
+fn names_of(samples: Vec<bicuspid.watch.Sample>) -> Vec<str> {
+    let names: Vec<str> = []
+    for sample in samples {
+        for (name, _) in sample.groups.all { if !names.contains(name) { names.push(name.clone()) } }
+    }
+    names.sort()
+    names
+}
+
+/// A group while it could be counted: how far along each look was, and how
+/// much. Where nobody could count, one ends and the next begins.
+struct Known { at: Vec<f32> = [], counts: Vec<u64> = [] }
+
+fn known_parts(watch: bicuspid.watch.Watch, name: str, place: |bicuspid.Time| -> f32) -> Vec<Known> {
+    let parts: Vec<Known> = []
+    let is_open = false
+    for sample in watch.samples {
+        if sample.groups.get(name) is .Some(count) {
+            if !is_open { parts.push(Known {}) }
+            let last = parts.len() - 1
+            parts[last].at.push(place(sample.at))
+            parts[last].counts.push(count)
+            // Nobody looked from here to the next look.
+            is_open = watch.gaps.find_index({ gap => gap.0 == sample.at }) is .None
+        } else { is_open = false }
+    }
+    parts
+}
+
+fn most_of(samples: Vec<bicuspid.watch.Sample>) -> u64 {
+    let most: u64 = 0
+    for sample in samples {
+        for (_, count) in sample.groups.all { most = std.num.max(most, count) }
+    }
+    most
+}
+
+/// How far along a look is, from the first to the last one.
+fn along(watch: bicuspid.watch.Watch, at: bicuspid.Time) -> f32 {
+    if watch.samples.is_empty() { return 0.0 }
+    let first = watch.samples[0].at
+    let all = std.num.max(watch.samples[watch.samples.len() - 1].at.ns - first.ns, 1000000000)
+    ((at.ns - first.ns).to_f64() / all.to_f64()).to_f32()
+}
+
+/// What was counted for each group up to now, on the same scale of time as the
+/// slider. Where nobody could count there is no line.
+fn trend(watch: bicuspid.watch.Watch, playback: Option<view Playback>, tints: bicuspid.app.ink.Tints, wide: f32, high: f32) -> bicuspid.app.pen.Pen {
+    let p = bicuspid.app.pen.Pen {}
+    let most = std.num.max(most_of(watch.samples), 1).to_f32()
+    for name in names_of(watch.samples) {
+        for part in known_parts(watch, name, { at => match playback {
+            .Some(playback) => index_of(playback.recording.states, at).to_f32() / (std.num.max(playback.length(), 2) - 1).to_f32(),
+            .None => along(watch, at),
+        } }) {
+            let last = bicuspid.app.ink.pt(0.0, 0.0)
+            for i in 0..part.at.len() {
+                let spot = bicuspid.app.ink.pt(part.at[i] * wide, 3.0 + (1.0 - part.counts[i].to_f32() / most) * (high - 6.0))
+                // What lies on one point of the screen cannot be told apart.
+                if i > 0 && i + 1 < part.at.len() && spot.x - last.x < 1.0 && (spot.y - last.y).abs() < 1.0 { continue }
+                if i > 0 { p.line(last, spot, 2.0, tints.of(name)) }
+                last = spot
+            }
+            p.dot(last, 3.0, tints.of(name))
+        }
+    }
+    move p
+}
+
+/// What has happened so far, above the place in the recording where it did.
+fn marks(playback: Playback, events: Vec<bicuspid.watch.Event>, wide: f32) -> bicuspid.app.pen.Pen {
+    let p = bicuspid.app.pen.Pen {}
+    let last = (std.num.max(playback.length(), 2) - 1).to_f32()
+    let seen: Vec<(u64, bicuspid.watch.EventKind)> = []
+    for event in events {
+        let at = index_of(playback.recording.states, event.at)
+        // One mark for a moment, and a problem is never hidden behind others.
+        match seen.find_index({ one => one.0 == at }) {
+            .Some(i) => if event.kind is .Problem { seen[i].1 = event.kind },
+            .None => seen.push((at, event.kind)),
+        }
+    }
+    for one in seen { p.dot(bicuspid.app.ink.pt(std.f32.clamp(one.0.to_f32() / last, 0.0, 1.0) * wide, 5.0), 3.0, bicuspid.app.picture.event_color(one.1)) }
+    move p
+}
+
+/// The last things that happened, always in sight.
+fn latest(events: Vec<bicuspid.watch.Event>, hours: Hours, today: bicuspid.Time, wide: f32, mut v: ui.View<Msg>) {
+    v.col("latest", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 2.0 }) { mut v =>
+        if events.is_empty() { muted(mut v, "none", "まだ何も変わっていません", 12.0) }
+        for back in 1..=std.num.min(events.len(), 3) {
+            let event: view bicuspid.watch.Event = events[events.len() - back]
+            let at = hours.stamp(event.at, today)
+            v.row_ix(back, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                dot(mut v, "kind", bicuspid.app.picture.event_color(event.kind), 6.0)
+                cut(mut v, "text", wide - 12.0, bicuspid.app.pen.Word { text: "$at  ${event.text}", size: 12.0, cut: .End })
+            }
+        }
+    }
+}
+
+fn step_icon(kind: bicuspid.watch.StepKind) -> bicuspid.app.icons.Icon {
+    match kind { .Apply => .Rocket, .Stranger => .UserRoundX, .Start => .Power, .Leave => .ArrowRightLeft, .Stop => .PowerOff, .Arrive => .Users, .Resource => .Box }
+}
+
+fn step_color(state: bicuspid.watch.StepState) -> u32 {
+    match state {
+        .Waiting => bicuspid.app.ink.FAINT,
+        .Doing => bicuspid.app.ink.INFO,
+        .Done => bicuspid.app.ink.GOOD,
+        .DoneBadly => bicuspid.app.ink.WARN,
+        .Unknown => bicuspid.app.ink.UNKNOWN,
+        .Problem => bicuspid.app.ink.BAD,
+    }
+}
+
+/// The steps from left to right, joined as far as the change has come.
+/// `room` for things that need so much each. Who needs little gets that, and
+/// the others share what is left alike.
+fn shares(needed: Vec<f32>, room: f32) -> Vec<f32> {
+    let given = [0.0f32 for _ in needed]
+    let (left, open) = (room, needed.len())
+    while open > 0 {
+        let fair = left / open.to_f32()
+        let before = open
+        for i in 0..needed.len() {
+            if given[i] == 0.0 && needed[i] <= fair {
+                given[i] = std.f32.max(needed[i], 1.0)
+                left -= needed[i]
+                open -= 1
+            }
+        }
+        if open == before {
+            for i in 0..needed.len() {
+                if given[i] == 0.0 { given[i] = std.f32.max(fair, 1.0) }
+            }
+            break
+        }
+    }
+    given
+}
+
+fn pipeline(steps: Vec<bicuspid.watch.Step>, wide: f32, mut v: ui.View<Msg>) {
+    let joins = (std.num.max(steps.len(), 1) - 1).to_f32()
+    let needed: Vec<f32> = []
+    for step in steps {
+        let title = v.measure_text(step.title, ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true })
+        needed.push(std.f32.max(title, v.measure_text(step.detail, ui.Font { size_pt: 10.5 })) + 54.0)
+    }
+    let room = wide - joins * 28.0
+    let widths = shares(needed, room)
+    let used: f32 = 0.0
+    for one in widths { used += one }
+    let join = 12.0 + if joins > 0.0 { std.f32.max(room - used, 0.0) / joins } else { 0.0 }
+    v.row("pipeline", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..steps.len() {
+            let step: view bicuspid.watch.Step = steps[i]
+            let color = step_color(step.state)
+            let is_waiting = step.state is .Waiting
+            let each = widths[i]
+            v.row_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.describe_label("${step.title}: ${step.detail}")
+                v.stack("sign", ui.Box.fixed(38.0, 36.0)) { mut v =>
+                    v.decorative()
+                    let p = bicuspid.app.pen.Pen {}
+                    let round = bicuspid.app.flow.Rect.new(0.0, 0.0, 32.0, 32.0)
+                    if !is_waiting { p.plate(round, 16.0, bicuspid.app.ink.on_paper(color, 0.14)) }
+                    p.frame(round, 16.0, 2.0, if is_waiting { bicuspid.app.ink.LINE } else { color }, is_waiting)
+                    p.icon(step_icon(step.kind), bicuspid.app.ink.pt(8.0, 8.0), 16.0, color, 0.0)
+                    if !is_waiting { p.plate(bicuspid.app.flow.Rect.new(22.0, 20.0, 16.0, 16.0), 8.0, bicuspid.app.ink.PAPER) }
+                    p.show(mut v, 38.0, 36.0)
+                    if !is_waiting {
+                        v.row("mark", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 23.0, top: 21.0, right: 0.0, bottom: 0.0 } }) { mut v => step_mark(mut v, "state", step.state) }
+                    }
+                }
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    lines(mut v, "title", each - 50.0, 2, bicuspid.app.pen.Word { text: step.title.clone(), size: 12.0, face: if step.state is .Doing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, color: if is_waiting { bicuspid.app.ink.FAINT } else { bicuspid.app.ink.TEXT } })
+                    cut(mut v, "detail", each - 50.0, bicuspid.app.pen.Word { text: step.detail.clone(), size: 10.5, color: bicuspid.app.ink.FAINT, cut: .End })
+                }
+            }
+            if i + 1 < steps.len() {
+                let is_past = !(step.state is .Waiting | .Doing)
+                v.row_at("join", i, ui.Box { w: .Fixed { pt: join }, h: .Hug }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(if is_past { color } else { bicuspid.app.ink.LINE })), radius: 1.5 }) }) }
+            }
+        }
+    }
+}
+
+/// Bicuspid was closed while it followed a change.
+fn unfinished_alert(mut v: ui.View<Msg>) {
+    alert(mut v, "unfinished", bicuspid.app.ink.WARN, "前の変更の見守りが、途中で終わっています", "Bicuspid を終了した後の動きは、記録にありません。続きから見守ると、いまの状態と比べて、変更がどこまで進んだかを見られます。")
+    v.row("unfinished-buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        button(mut v, "resume", Button { label: "続きから見守る", tone: .Primary, is_small: true }, .Resume)
+        button(mut v, "close-unfinished", Button { label: "見守りを終える", is_small: true }, .CloseUnfinished)
+    }
+}
+
+/// The change is over; whether it went well is said in the same breath.
+fn finished(space: Space, at: bicuspid.Time, watch: bicuspid.watch.Watch, steps: Vec<bicuspid.watch.Step>, hours: Hours, mut v: ui.View<Msg>) {
+    let is_still = watch.is_finished()
+    let is_fine = is_still && !steps.any({ step => !(step.state is .Done) })
+    let when = match watch.finished_since { .Some(since) => "${hours.clock(since)}〜${hours.clock(at)} の間", .None => "${hours.clock(at)} " }
+    let (sign, color, title): (bicuspid.app.icons.Icon, u32, str) = if is_fine {
+        (.CircleCheck, bicuspid.app.ink.GOOD, "確認した変更が、${when}に、確認したとおりに終わりました")
+    } else if is_still {
+        (.TriangleAlert, bicuspid.app.ink.WARN, "変更は ${when}に終わりましたが、下の進み具合に確かめることが残っています")
+    } else {
+        (.CircleX, bicuspid.app.ink.BAD, "変更は ${when}に終わりましたが、その後で Pod の状態が変わりました。下の進み具合と「できごと」を確かめてください")
+    }
+    let disturbed: Option<str> = if is_still && watch.disturbed_at is .Some(at) { .Some(hours.clock(at)) } else { .None }
+    let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.on_paper(color, 0.13))), radius: 8.0, pad: ui.Insets.xy(12.0, 7.0) })
+    v.row("finished", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style }) { mut v =>
+        icon(mut v, "icon", sign, 16.0, color)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            prose(mut v, "title", title, 13.0, bicuspid.app.ink.TEXT, ui.FACE_MEDIUM)
+            if disturbed is .Some(at) { muted(mut v, "disturbed", "ただし、終わった後の $at に Pod の状態が一度変わり、また元に戻りました。何が起きたかは「できごと」にあります。", 12.5) }
+            if is_fine && space.watched is .Some(watched) && watched.next is .Some(next) { muted(mut v, "next", "次: $next", 12.5) }
+        }
+    }
+}
+
+fn terraform(progress: Option<view bicuspid.progress.Progress>, hours: Hours, mut v: ui.View<Msg>) {
+    let .Some(progress) = progress else { return heading(mut v, "title", "Terraform はまだ始まっていません") }
+    heading(mut v, "title", match progress.outcome {
+        .Waiting => "Terraform の適用を待っています",
+        .Running => "Terraform が適用しています",
+        .Done => "Terraform の適用が終わりました",
+        .Failed => "Terraform の適用は途中で失敗しました。終わったものは元に戻りません",
+    })
+    // The log stays after the apply, so this may be about last week.
+    if progress.last_at is .Some(at) { muted(mut v, "last", "最後の記録は ${hours.stamp(at, hours.now)}") }
+    if progress.is_silent(hours.now) { alert(mut v, "silent", bicuspid.app.ink.WARN, "", "ログが途切れています。適用が止まったのか続いているのかは分かりません。実行した端末を確かめてください。") }
+    for i in 0..progress.steps.len() {
+        let step: view bicuspid.watch.Step = progress.steps[i].step
+        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            step_mark(mut v, "mark", step.state)
+            v.text_box("title", step.title, .Fixed { pt: 240.0 }, .Hug, v.style(plain(13.0, if step.state is .Waiting { bicuspid.app.ink.FAINT } else { bicuspid.app.ink.TEXT })))
+            muted(mut v, "detail", step.detail)
+        }
+    }
+}
+
+const AXIS: f32 = 44.0
+const CHART: f32 = 170.0
+
+/// How what is counted moves.
+fn load_card(watch: bicuspid.watch.Watch, hours: Hours, tints: bicuspid.app.ink.Tints, wide: f32, mut v: ui.View<Msg>) {
+    let .Some(load) = watch.last.load else { return }
+    let names = names_of(watch.samples)
+    // Seconds are all one can tell apart, and a chart has a few of them named.
+    let ticks: Vec<str> = []
+    let samples: view Vec<bicuspid.watch.Sample> = watch.samples
+    if samples.len() > 0 {
+        let (first, last) = (samples[0].at, samples[samples.len() - 1].at)
+        for i in 0..4i64 { ticks.push(hours.clock(bicuspid.Time { ns: first.ns + (last.ns - first.ns) / 3 * i })) }
+    }
+    let note = ""
+    if watch.gaps.len() > 0 {
+        let gap = watch.gaps[watch.gaps.len() - 1]
+        let more = if watch.gaps.len() > 1 { "（ほかに ${watch.gaps.len() - 1} 回）" } else { "" }
+        note = "${hours.clock(gap.0)}〜${hours.clock(gap.1)} は読めていません$more。"
+    }
+    if !load.is_rate { note = "${note}つなぎ直している間は、合計が一時的に多く見えることがあります。" }
+    let inner = wide - 34.0
+    let slices: u64 = 60
+    let hour = [clock_at(watch, hours, (i.to_f32() + 0.5) / slices.to_f32()) for i in 0..slices]
+    card(mut v, "load", { mut v =>
+        heading(mut v, "title", "${load.name}の動き")
+        if names.is_empty() {
+            let reason = load.counts.reason() ?? "まだ数えていません"
+            muted(mut v, "none", reason.to_owned())
+            return
+        }
+        v.row("legend", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            for name in names {
+                let count = match samples[samples.len() - 1].groups.get(name) { .Some(count) => "$count", .None => "不明" }
+                v.row(name, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.rect("hue", ui.Box { style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(tints.of(name))), radius: 2.0 }), ..ui.Box.fixed(10.0, 10.0) })
+                    say(mut v, "name", name)
+                    say(mut v, "count", count, 13.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+                }
+            }
+        }
+        v.stack("chart", ui.Box.fixed(inner, CHART + 20.0)) { mut v =>
+            v.describe_image("ワークロードごとの${load.name}")
+            let base = v.scope_id()
+            let hovered: Option<u64> = .None
+            for i in 0..slices { if v.is_hovered(base.child("slices").child("slice-$i")) { hovered = .Some(i) } }
+            chart(watch, names, tints, ticks, inner).show(mut v, inner, CHART + 20.0)
+            let slice = (inner - AXIS) / slices.to_f32()
+            v.row("slices", ui.Box { w: .Hug, h: .Fixed { pt: CHART }, pad: ui.Insets { left: AXIS, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for i in 0..slices { v.rect("slice-$i", ui.Box { style: v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(bicuspid.app.ink.TEXT, 0.12)) }), ..ui.Box.fixed(slice, CHART) }) }
+            }
+            if hovered is .Some(i) {
+                v.stack("counts", ui.Box.fixed(inner, CHART)) { mut v =>
+                    v.decorative()
+                    let p = bicuspid.app.pen.Pen {}
+                    p.tag(bicuspid.app.pen.Tag { text: counts_at(watch, names, (i.to_f32() + 0.5) / slices.to_f32(), hour[i]), at: bicuspid.app.ink.pt(AXIS + (i.to_f32() + 0.5) * slice, 4.0), side: .Below, size: 11.5, most: 420.0, edge: bicuspid.app.ink.LINE })
+                    p.show(mut v, inner, CHART)
+                }
+            }
+        }
+        if note != "" { muted(mut v, "note", note, 11.5) }
+    })
+}
+
+fn clock_at(watch: bicuspid.watch.Watch, hours: Hours, share: f32) -> str {
+    if watch.samples.is_empty() { return "" }
+    let (first, last) = (watch.samples[0].at, watch.samples[watch.samples.len() - 1].at)
+    hours.clock(bicuspid.Time { ns: first.ns + ((last.ns - first.ns).to_f64() * share.to_f64()).to_i64() })
+}
+
+/// What was counted at one moment. A moment in which nobody looked is unknown.
+fn counts_at(watch: bicuspid.watch.Watch, names: Vec<str>, share: f32, at: str) -> str {
+    let samples: view Vec<bicuspid.watch.Sample> = watch.samples
+    let (first, last) = (samples[0].at, samples[samples.len() - 1].at)
+    let moment = bicuspid.Time { ns: first.ns + ((last.ns - first.ns).to_f64() * share.to_f64()).to_i64() }
+    let is_unseen = watch.gaps.any({ gap => gap.0 < moment && moment < gap.1 })
+    let before = 0u64
+    for i in 0..samples.len() { if samples[i].at <= moment { before = i } }
+    let told: Vec<str> = [at.clone()]
+    for name in names {
+        let count: Option<u64> = if is_unseen { .None } else if samples[before].groups.get(name) is .Some(count) { .Some(count) } else { .None }
+        told.push(match count { .Some(count) => "$name $count", .None => "$name 不明" })
+    }
+    std.text.join(told, "  ")
+}
+
+/// How far down a count is in the chart, whose upper edge is `top`.
+fn level(count: u64, top: u64) -> f32 { 8.0 + (1.0 - count.to_f32() / top.to_f32()) * (CHART - 16.0) }
+
+/// A count stays until the next look, so the lines have steps. Where nobody
+/// could count there is none.
+fn chart(watch: bicuspid.watch.Watch, names: Vec<str>, tints: bicuspid.app.ink.Tints, ticks: Vec<str>, wide: f32) -> bicuspid.app.pen.Pen {
+    let p = bicuspid.app.pen.Pen {}
+    // Four steps of whole numbers.
+    let top = bicuspid.app.flow.parts(std.num.max(most_of(watch.samples), 1), 4) * 4
+    let room = wide - AXIS
+    for i in 0..=4u64 {
+        let count = top / 4 * i
+        let y = level(count, top)
+        p.plate(bicuspid.app.flow.Rect.new(AXIS, y, room, 1.0), 0.0, bicuspid.app.ink.LINE)
+        p.row(bicuspid.app.flow.Rect.new(0.0, y - 8.0, AXIS - 6.0, 16.0), 0.0, [bicuspid.app.pen.Word { text: "$count", size: 10.5, color: bicuspid.app.ink.FAINT }])
+    }
+    for i in 0..ticks.len() {
+        let x = AXIS + room * i.to_f32() / 3.0
+        let left = std.f32.min(std.f32.max(x - 40.0, AXIS), wide - 80.0)
+        p.centred(bicuspid.app.flow.Rect.new(left, CHART, 80.0, 16.0), bicuspid.app.pen.Word { text: ticks[i].clone(), size: 10.5, color: bicuspid.app.ink.FAINT })
+    }
+    for name in names {
+        let color = tints.of(name)
+        for part in known_parts(watch, name, { at => along(watch, at) }) {
+            let last = bicuspid.app.ink.pt(AXIS + part.at[0] * room, level(part.counts[0], top))
+            for i in 1..part.at.len() {
+                let spot = bicuspid.app.ink.pt(AXIS + part.at[i] * room, level(part.counts[i], top))
+                // One line for as long as the count stays.
+                if (spot.y - last.y).abs() < 0.1 && i + 1 < part.at.len() { continue }
+                let corner = bicuspid.app.ink.pt(spot.x, last.y)
+                p.line(last, corner, 1.8, color)
+                if (spot.y - last.y).abs() >= 0.1 { p.line(corner, spot, 1.8, color) }
+                last = spot
+            }
+            // One look alone has no length.
+            if part.at.len() == 1 { p.dot(last, 2.5, color) }
+        }
+    }
+    move p
+}
+
+fn timeline(events: Vec<bicuspid.watch.Event>, hours: Hours, today: bicuspid.Time, mut v: ui.View<Msg>) {
+    let shown = std.num.min(events.len(), EVENTS)
+    let when = [hours.stamp(events[events.len() - 1 - i].at, today) for i in 0..shown]
+    card(mut v, "timeline", { mut v =>
+        heading(mut v, "title", "できごと")
+        if events.is_empty() { muted(mut v, "none", "まだ何も変わっていません") }
+        for i in 0..shown {
+            let event: view bicuspid.watch.Event = events[events.len() - 1 - i]
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.row("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 5.0, right: 0.0, bottom: 0.0 } }) { mut v => dot(mut v, "kind", bicuspid.app.picture.event_color(event.kind), 8.0) }
+                say(mut v, "at", when[i], 13.0, bicuspid.app.ink.FAINT)
+                prose(mut v, "text", event.text)
+            }
+        }
+    })
+}

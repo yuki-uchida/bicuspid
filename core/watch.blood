@@ -1,0 +1,440 @@
+/// Compares states of the cluster while a change is applied: what happened,
+/// how far the change is, and where the connections went.
+namespace bicuspid.watch
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum EventKind {
+    /// Someone applied something.
+    Change,
+    Progress,
+    Done,
+    Problem,
+}
+
+@derive(Eq, std.Json)
+pub struct Event { pub at: bicuspid.Time, pub kind: EventKind, pub text: str }
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum StepState {
+    Waiting,
+    Doing,
+    Done,
+    /// Over, but not the way it should have gone.
+    DoneBadly,
+    /// Cannot tell, which is not the same as done.
+    Unknown,
+    Problem,
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum StepKind {
+    Apply,
+    /// A change nobody reviewed.
+    Stranger,
+    Start,
+    Leave,
+    Stop,
+    Arrive,
+    /// One resource of Terraform.
+    Resource,
+}
+
+@derive(Eq, std.Json)
+pub struct Step { pub kind: StepKind, pub title: str, pub state: StepState, pub detail: str }
+
+/// What each workload carried at one moment, for the chart.
+@derive(Eq, std.Json)
+pub struct Sample { pub at: bicuspid.Time, pub groups: bicuspid.Named<u64> }
+
+/// The reviewed change.
+struct Plan {
+    before: bicuspid.topology.Topology
+    /// What the manifests leave open is as the cluster has it now.
+    after: bicuspid.topology.Topology
+    manifests: bicuspid.Manifests
+    /// `Manifests.fingerprint` of what it leads to.
+    content: str
+    /// The one it was reviewed on.
+    revision: u64
+    /// The generation each workload it changes had then.
+    generations: Vec<Generation>
+}
+
+struct Generation { of: bicuspid.Id, number: u64 }
+
+/// Kubernetes counts this up with every change of what is asked for.
+fn generation(objects: bicuspid.Manifests, id: bicuspid.Id) -> Option<u64> {
+    let .Some(object) = objects.get(id.kind, id.name) else { return .None }
+    bicuspid.json.number(object, "metadata/generation")
+}
+
+/// Whether the change asks for something else of this one.
+fn is_changed(review: bicuspid.collect.Snapshot, id: bicuspid.Id) -> bool {
+    let .Some(before) = review.before.get(id.kind, id.name) else { return true }
+    let .Some(after) = review.after.get(id.kind, id.name) else { return true }
+    let nothing = std.json.Value.Null
+    !bicuspid.json.is_same(before.get_view("spec") ?? nothing, after.get_view("spec") ?? nothing)
+}
+
+fn Plan.of(review: bicuspid.collect.Snapshot, now: bicuspid.live.Live) -> Plan {
+    let live = review.live.known()
+    let after = bicuspid.topology.Topology.of(review.after, .Some(now))
+    let generations: Vec<Generation> = []
+    if live is .Some(live) {
+        for one in after.workloads {
+            if is_changed(review, one.id) && generation(live.objects, one.id) is .Some(number) { generations.push(Generation { of: one.id.clone(), number }) }
+        }
+    }
+    Plan {
+        before: bicuspid.topology.Topology.of(review.before, live),
+        after: move after,
+        manifests: review.after.clone(),
+        content: review.after.fingerprint(),
+        revision: match live { .Some(live) => live.release.revision, .None => now.release.revision },
+        generations: move generations,
+    }
+}
+
+/// The workloads of which it starts Pods, or sends connections to.
+fn Plan.started(p: Plan) -> Vec<view bicuspid.topology.Workload> from { p } {
+    let found: Vec<view bicuspid.topology.Workload> = []
+    for new in p.after.running() {
+        let is_started = match p.before.workload(new.id) {
+            .Some(old) => old.replicas < new.replicas || bicuspid.phase.is_replaced(old, new),
+            .None => true,
+        }
+        if is_started || p.after.serves(new.id) && !p.before.serves(new.id) { found.push(new) }
+    }
+    found
+}
+
+/// The workloads of which only fewer Pods stay.
+fn Plan.shrunk(p: Plan) -> Vec<view bicuspid.topology.Workload> from { p } {
+    let found: Vec<view bicuspid.topology.Workload> = []
+    for new in p.after.running() {
+        if p.before.workload(new.id) is .Some(old) && old.replicas > new.replicas && !bicuspid.phase.is_replaced(old, new) { found.push(new) }
+    }
+    found
+}
+
+fn Plan.stopped(p: Plan) -> Vec<bicuspid.Id> {
+    [old.id.clone() for old in p.before.running() if !(p.after.workload(old.id) is .Some(new) && new.replicas > 0)]
+}
+
+/// Everything seen since the watch began. What a Pod carried cannot be read off
+/// the cluster once the Pod is gone.
+pub struct Watch {
+    plan: Option<Plan> = .None
+    pub last: bicuspid.live.Live
+    now: bicuspid.topology.Topology
+    /// The look before showed the release in the same state, so what else was
+    /// read in this one is not older than that.
+    is_settled: bool = false
+    pub samples: Vec<Sample>
+    pub events: Vec<Event> = []
+    /// The last count of each Pod. It may be gone before the Pod is.
+    counts: Map<str, u64> = Map.new()
+    /// The last look before a Pod was seen stopping, by its uid.
+    stopping: Map<str, bicuspid.Time> = Map.new()
+    /// What Pods still carried when they went, by workload. `.None` when a
+    /// count was never readable.
+    left: Map<bicuspid.Id, Option<u64>> = Map.new()
+    /// What took connections carried before the change was applied.
+    baseline: Option<u64> = .None
+    /// The cluster has been specified as the review expects. If it no longer
+    /// is, somebody changed it again.
+    applied: bool = false
+    /// What takes connections now has carried as much as what did before.
+    /// Clients that leave later on their own do not undo that.
+    arrived: bool = false
+    /// Pods that have not been Ready in any look so far, by uid.
+    never_ready: Set<str> = Set.new()
+    /// When nothing of the reviewed change was left to wait for. What the
+    /// cluster does after that is no longer the change.
+    pub finished_at: Option<bicuspid.Time> = .None
+    /// The last look before that, when nobody looked for a while in between.
+    pub finished_since: Option<bicuspid.Time> = .None
+    /// When the Pods were no longer as the change left them, for the first time.
+    pub disturbed_at: Option<bicuspid.Time> = .None
+    /// Revisions that hold something else than what was reviewed, in order.
+    strangers: Vec<u64> = []
+    /// Workloads whose load is counted, and those that carried any.
+    counted: Set<bicuspid.Id> = Set.new()
+    served: Set<bicuspid.Id> = Set.new()
+    /// Not over yet.
+    gap: Option<bicuspid.recording.Gap> = .None
+    /// From the last look before each to the first look after it.
+    pub gaps: Vec<(bicuspid.Time, bicuspid.Time)> = []
+}
+
+/// Two hours at one look every two seconds.
+const MAX_SAMPLES: u64 = 3600
+
+/// With a longer gap between two looks, a Pod may have run unseen.
+const GAP_SECS: i64 = 30
+
+/// A gap this long is worth telling. A shorter one is a single slow answer.
+const LONG_GAP_SECS: i64 = 10
+
+pub fn Watch.new(move first: bicuspid.live.Live, review: Option<view bicuspid.collect.Snapshot>) -> Watch {
+    let watch = Watch { now: bicuspid.topology.Topology.now(first), samples: [sample(first)], last: move first }
+    for pod in watch.last.pods {
+        if pod.is_stuck() { let _ = watch.never_ready.insert(pod.uid.clone()) }
+    }
+    watch.expect(review)
+    watch
+}
+
+/// Follows this review from now on, and forgets what happened before it.
+pub fn Watch.expect(mut w: Watch, review: Option<view bicuspid.collect.Snapshot>) {
+    w.events.clear()
+    w.applied = false
+    w.arrived = false
+    w.finished_at = .None
+    w.finished_since = .None
+    w.disturbed_at = .None
+    w.plan = match review { .Some(review) => .Some(Plan.of(review, w.last)), .None => .None }
+    w.left.clear()
+    w.strangers.clear()
+    w.counted.clear()
+    w.served.clear()
+    w.note_counts()
+    w.note_stranger()
+    w.baseline = .None
+    w.note_baseline()
+    w.note_end()
+}
+
+/// What is there now, with what the reviewed change touches in front.
+pub fn Watch.scene(w: Watch) -> bicuspid.scene.Scene {
+    let .Some(plan) = w.plan else { return bicuspid.scene.Scene.now(w.last) }
+    let touched = plan.stopped()
+    for one in plan.started() { touched.push(one.id.clone()) }
+    for one in plan.shrunk() { touched.push(one.id.clone()) }
+    bicuspid.scene.Scene.watched(w.last, plan.after, touched)
+}
+
+/// Whether anybody said what a finished watch has to look like.
+pub fn Watch.has_review(w: Watch) -> bool { w.plan is .Some(_) }
+
+/// How long the Pods of a workload wait for their clients to move. `.None` when
+/// they do not.
+fn Watch.drain_secs(w: Watch, id: bicuspid.Id) -> Option<u64> {
+    if w.now.workload(id) is .Some(workload) { return bicuspid.moq_wasm.drain_secs(workload) }
+    let .Some(plan) = w.plan else { return .None }
+    if plan.before.workload(id) is .Some(workload) { bicuspid.moq_wasm.drain_secs(workload) } else { .None }
+}
+
+/// The gap before a look at `now`, when `pause` seconds between two looks do
+/// not explain it: a slow answer, or a computer that slept.
+pub fn Watch.missed(w: Watch, now: bicuspid.Time, pause: i64) -> Option<bicuspid.recording.Gap> {
+    let since = w.last.taken_at
+    if w.gap is .Some(_) || now.secs_since(since) < pause + LONG_GAP_SECS { return .None }
+    .Some(bicuspid.recording.Gap { since, reason: "応答が遅れたか、読んでいませんでした" })
+}
+
+/// Nobody can look until the next `push`.
+pub fn Watch.lose(mut w: Watch, move gap: bicuspid.recording.Gap) {
+    if w.gap is .None { w.gap = .Some(move gap) }
+}
+
+/// Whether Helm applied exactly what was reviewed. `.None` when it applied
+/// nothing since, or an older recording does not tell.
+pub fn Watch.is_as_reviewed(w: Watch) -> Option<bool> {
+    let .Some(plan) = w.plan else { return .None }
+    let .Some(content) = w.last.release.content else { return .None }
+    if w.last.release.revision == plan.revision { .None } else { .Some(content == plan.content) }
+}
+
+fn Watch.note_stranger(mut w: Watch) {
+    let revision = w.last.release.revision
+    if !(w.is_as_reviewed() is .Some(false)) || w.strangers.contains(revision) { return }
+    w.strangers.push(revision)
+    w.strangers.sort()
+    w.events.push(Event { at: w.last.taken_at, kind: .Problem, text: "revision $revision の内容は、確認した変更と違います" })
+}
+
+/// Whether the cluster is specified as the review expects.
+fn Watch.is_applied(w: Watch) -> bool {
+    let .Some(plan) = w.plan else { return false }
+    if !is_alike(w.now, plan.after, plan.manifests) { return false }
+    let .Some(is_reviewed) = w.is_as_reviewed() else { return w.last.release.content is .None }
+    if !is_reviewed { return false }
+    if w.last.release.status == "deployed" && w.is_settled { return true }
+    // Helm writes the revision down before it changes anything.
+    plan.generations.all({ old => !(generation(w.last.objects, old.of) is .Some(now) && now == old.number) })
+}
+
+fn Watch.note_counts(mut w: Watch) {
+    for group in bicuspid.scene.groups(w.last, w.now) {
+        if !group.is_measured { continue }
+        let _ = w.counted.insert(group.id.clone())
+        if group.pods.any({ pod => !(pod.load is .Some(load) && load == 0) }) { let _ = w.served.insert(group.id.clone()) }
+    }
+    if w.last.load is .Some(load) && load.counts is .Known(counts) {
+        for one in counts.all { w.counts.insert(one.0.clone(), one.1.value) }
+    }
+}
+
+/// What these carry together. `.None` when a part of it is unknown.
+fn total(live: bicuspid.live.Live, ids: Vec<bicuspid.Id>) -> Option<u64> {
+    let sum: u64 = 0
+    for id in ids {
+        let .Some(load) = live.total_load(id) else { return .None }
+        sum += load
+    }
+    .Some(sum)
+}
+
+fn Watch.note_baseline(mut w: Watch) {
+    if w.is_applied() { w.applied = true }
+    if w.applied { return }
+    if w.plan is .Some(plan) { w.baseline = total(w.last, plan.before.serving()) }
+}
+
+fn Watch.note_never_ready(mut w: Watch, now: bicuspid.live.Live) {
+    let is_long = now.taken_at.secs_since(w.last.taken_at) > GAP_SECS
+    if is_long { w.never_ready.clear() }
+    for pod in now.pods {
+        if pod.ready {
+            let _ = w.never_ready.remove(pod.uid)
+        } else if pod.is_stuck() || !is_long && !w.last.pods.any({ old => old.uid == pod.uid }) {
+            let _ = w.never_ready.insert(pod.uid.clone())
+        }
+    }
+}
+
+fn Watch.note_end(mut w: Watch) {
+    // Some always leave on their own; ask the team for a better share than 90 %
+    // if this misleads.
+    if w.arrival() is .Some(Arrival { now: .Some(now), was: .Some(was), .. }) && now * 10 >= was * 9 { w.arrived = true }
+    let is_finished = w.is_finished()
+    if w.finished_at is .None {
+        if is_finished { w.finished_at = .Some(w.last.taken_at) }
+    } else if !is_finished && w.disturbed_at is .None {
+        w.disturbed_at = .Some(w.last.taken_at)
+    }
+}
+
+/// Takes the next look in. The events it adds are at the end of `events`, and
+/// this is how many there are.
+pub fn Watch.push(mut w: Watch, move now: bicuspid.live.Live) -> u64 {
+    w.note_never_ready(now)
+    for pod in now.pods {
+        if pod.terminating && !w.stopping.contains(pod.uid) { w.stopping.insert(pod.uid.clone(), w.last.taken_at) }
+    }
+    let gap = w.gap.take()
+    if gap is .Some(short) && now.taken_at.secs_since(short.since) < LONG_GAP_SECS { gap = .None }
+    let gone = w.note_gone(now, gap is .Some(_))
+    let known = w.events.len()
+    if gap is .Some(gap) {
+        let reason = in_one_line(gap.reason)
+        w.gaps.push((gap.since, now.taken_at))
+        w.events.push(Event { at: gap.since, kind: .Problem, text: "ここから ${now.taken_at.secs_since(gap.since)} 秒間は見ていません（$reason）" })
+    }
+    let topology = bicuspid.topology.Topology.now(now)
+    w.events.append_move(events(Look { live: w.last, topology: w.now }, Look { live: now, topology }, gone))
+    if w.samples.len() == MAX_SAMPLES { w.samples.drop_front(1) }
+    w.samples.push(sample(now))
+    w.is_settled = w.last.release == now.release
+    w.last = move now
+    w.now = move topology
+    if w.plan is .Some(plan) {
+        let after = bicuspid.topology.Topology.of(plan.manifests, .Some(w.last))
+        w.plan = .Some(Plan { after: move after, ..plan.clone() })
+    }
+    w.note_stranger()
+    w.note_counts()
+    w.note_baseline()
+    let was_finished = w.finished_at is .Some(_)
+    w.note_end()
+    if !was_finished && w.finished_at is .Some(_) { w.finished_since = match gap { .Some(gap) => .Some(gap.since), .None => .None } }
+    w.events.len() - known
+}
+
+fn in_one_line(reason: str) -> str {
+    let lines = reason.lines()
+    if lines.is_empty() { "" } else { bicuspid.live.in_short(lines[0]) }
+}
+
+/// What the Pods that are not there any more took with them, of those whose
+/// load is counted.
+fn Watch.note_gone(mut w: Watch, now: bicuspid.live.Live, is_unseen: bool) -> bicuspid.Named<Gone> {
+    let gone = bicuspid.Named<Gone> {}
+    for i in 0..w.last.pods.len() {
+        let pod = w.last.pods[i].clone()
+        // A finished Pod can stay around for a moment.
+        if pod.finished || now.pods.any({ one => one.uid == pod.uid && !one.finished }) { continue }
+        let count = w.counts.remove(pod.name)
+        let stopping = w.stopping.remove(pod.uid)
+        let never_ran = w.never_ready.remove(pod.uid)
+        let .Some(id) = pod.workload else { continue }
+        if w.is_rate() || !w.counted.contains(id) { continue }
+        let drain = w.drain_secs(id)
+        // It stops early only once its last client has moved. The count is some
+        // seconds old, so it still shows some of them.
+        let is_early = stopping is .Some(since) && drain is .Some(drain) && std.i64.abs(now.taken_at.secs_since(since)).to_u64() < drain
+        let left = if never_ran {
+            // The count of an earlier Pod with its name may still be there.
+            Left.NeverRan
+        } else if is_early {
+            Left.Moved
+        } else if is_unseen {
+            Left.Unseen
+        } else {
+            match count {
+                .Some(count) => if count == 0 && drain is .Some(_) { Left.Moved } else { Left.Count(count) },
+                .None => Left.Unknown,
+            }
+        }
+        let total: Option<u64> = w.left.lookup(id) ?? .Some(0)
+        let total: Option<u64> = match left {
+            .NeverRan | .Moved => total,
+            .Count(count) => if total is .Some(total) { .Some(total + count) } else { .None },
+            .Unseen | .Unknown => .None,
+        }
+        w.left.insert(id.clone(), total)
+        gone.set(pod.name, Gone { left, hands_over: drain is .Some(_) })
+    }
+    gone
+}
+
+/// What is counted.
+fn Watch.measure(w: Watch) -> str { match w.last.load { .Some(load) => load.name.clone(), .None => "接続" } }
+
+fn Watch.is_rate(w: Watch) -> bool { w.last.load is .Some(load) && load.is_rate }
+
+/// What the workloads that took connections carried, on its way to those that
+/// take them now.
+struct Arrival {
+    to: str
+    /// `.None` when a count could not be read.
+    now: Option<u64>
+    was: Option<u64>
+}
+
+fn Watch.arrival(w: Watch) -> Option<Arrival> {
+    let .Some(plan) = w.plan else { return .None }
+    let from = plan.before.serving()
+    let to = plan.after.serving()
+    if !from.any({ id => w.counted.contains(id) }) || !bicuspid.are_apart(from, to) || to.is_empty() { return .None }
+    if w.baseline is .Some(was) && was == 0 { return .None }
+    .Some(Arrival { now: total(w.last, to), to: bicuspid.phase.list(to), was: w.baseline })
+}
+
+/// Whether nothing of the reviewed change is left to wait for.
+pub fn Watch.is_finished(w: Watch) -> bool {
+    w.has_review() && !w.steps().any({ step => step.state is .Waiting | .Doing | .Problem })
+}
+
+fn sample(live: bicuspid.live.Live) -> Sample {
+    let ids: Vec<bicuspid.Id> = []
+    for pod in live.pods {
+        if pod.workload is .Some(id) && live.is_measured(id) { ids.push(id.clone()) }
+    }
+    let groups = bicuspid.Named<u64> {}
+    for id in bicuspid.distinct(move ids) {
+        if live.total_load(id) is .Some(load) { groups.set(id.name, load) }
+    }
+    Sample { at: live.taken_at, groups: move groups }
+}

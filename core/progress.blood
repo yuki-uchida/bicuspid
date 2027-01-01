@@ -1,0 +1,146 @@
+/// How far `terraform apply -json` is, read from its log.
+namespace bicuspid.progress
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Outcome {
+    /// Nothing has begun.
+    Waiting,
+    Running,
+    Done,
+    /// What was done before the failure stays.
+    Failed,
+}
+
+@derive(Eq)
+pub struct ResourceStep { pub address: str, pub step: bicuspid.watch.Step }
+
+pub struct Progress {
+    /// Keep runs separate even when a log is replaced between reads.
+    pub run: str = ""
+    /// In the order Terraform names them.
+    pub steps: Vec<ResourceStep>
+    pub events: Vec<bicuspid.watch.Event>
+    pub last_at: Option<bicuspid.Time>
+    pub outcome: Outcome
+}
+
+/// What the log said about one resource so far.
+struct Seen { planned: str, completed: Vec<str>, state: bicuspid.watch.StepState, detail: str }
+
+fn action(name: str) -> str {
+    match name {
+        "create" => "作成",
+        "update" => "変更",
+        "delete" => "削除",
+        "replace" => "作り直し",
+        "import" => "取り込み",
+        "read" => "読み取り",
+        _ => "処理",
+    }
+}
+
+/// How long it took, or has taken.
+fn elapsed(about: std.json.Value) -> str {
+    let secs = bicuspid.json.number(about, "elapsed_seconds") ?? 0
+    if secs < 60 { "$secs 秒" } else { "${secs / 60} 分 ${secs % 60} 秒" }
+}
+
+/// `text` is the log so far; its last line may still be half written.
+pub fn Progress.parse(text: str, salt: bicuspid.hide.Salt) -> Progress {
+    // In the order Terraform names them.
+    let seen = Map.new<str, Seen>()
+    let progress = Progress { steps: [], events: [], last_at: .None, outcome: .Waiting }
+    let has_failed = false
+    for line in text.lines_views() {
+        let message = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
+        let kind = bicuspid.json.text_of(message, "type")
+        if kind == "version" {
+            // A second run in the same file starts over.
+            seen.clear()
+            progress = Progress { run: bicuspid.json.text_of(message, "@timestamp").clone(), steps: [], events: [], last_at: .None, outcome: .Running }
+            has_failed = false
+        }
+        let at: Option<bicuspid.Time> = match bicuspid.json.text(message, "@timestamp") { .Some(text) => bicuspid.Time.parse(text), .None => .None }
+        if at.is_some() { progress.last_at = at }
+        if message.get_view(if kind == "planned_change" { "change" } else { "hook" }) is .Some(about) {
+            has_failed = progress.follow(kind, about, at, mut seen) || has_failed
+        }
+        if kind == "diagnostic" && bicuspid.json.is(message, "diagnostic/severity", "error") {
+            has_failed = true
+            let summary = bicuspid.json.text_of(message, "diagnostic/summary").trim()
+            let detail = bicuspid.json.text_of(message, "diagnostic/detail").trim()
+            progress.tell(at, .Problem, "エラー: ${bicuspid.hide.text("$summary $detail", salt).trim()}")
+        }
+        if kind == "change_summary" && bicuspid.json.is(message, "changes/operation", "apply") {
+            progress.outcome = .Done
+            progress.tell(at, .Done, "Terraform の適用が完了")
+        }
+    }
+    // A failed apply has no summary: it ends once nothing is in progress.
+    let is_doing = false
+    for (address, one) in seen.into_entries() {
+        is_doing = is_doing || one.state is .Doing
+        let step = bicuspid.watch.Step { kind: .Resource, title: "$address を${action(one.planned)}", state: one.state, detail: one.detail.clone() }
+        progress.steps.push(ResourceStep { address: address.clone(), step })
+    }
+    if has_failed && !is_doing { progress.outcome = .Failed }
+    progress
+}
+
+/// Only what has a time can be told.
+fn Progress.tell(mut p: Progress, at: Option<bicuspid.Time>, kind: bicuspid.watch.EventKind, move text: str) {
+    if at is .Some(at) { p.events.push(bicuspid.watch.Event { at, kind, text: move text }) }
+}
+
+/// Takes in what a message says about a resource, and whether that failed.
+fn Progress.follow(mut p: Progress, kind: str, about: std.json.Value, at: Option<bicuspid.Time>, mut seen: Map<str, Seen>) -> bool {
+    let .Some(address) = bicuspid.json.owned(about, "resource/addr") else { return false }
+    let name = bicuspid.json.text_of(about, "action")
+    let doing = action(name)
+    let _ = seen.ensure(address.clone(), Seen { planned: name.clone(), completed: [], state: .Waiting, detail: "${doing}を待っています" })
+    match kind {
+        "apply_start" => {
+            seen.modify(address) { mut one =>
+                one.state = .Doing
+                one.detail = "${doing}中"
+            }
+            p.tell(at, .Progress, "$address の${doing}を開始")
+        }
+        "apply_progress" => { seen.modify(address) { mut one => one.detail = "${doing}中（${elapsed(about)}）" } }
+        "apply_complete" => {
+            seen.modify(address) { mut one =>
+                if !one.completed.contains(name) { one.completed.push(name.clone()) }
+                let is_half = one.planned == "replace" && one.completed.len() < 2
+                one.state = if is_half { .Doing } else { .Done }
+                one.detail = "${doing}が完了（${elapsed(about)}）"
+            }
+            p.tell(at, .Done, "$address の${doing}が完了")
+        }
+        "apply_errored" => {
+            seen.modify(address) { mut one =>
+                one.state = .Problem
+                one.detail = "${doing}に失敗"
+            }
+            p.tell(at, .Problem, "$address の${doing}に失敗")
+            return true
+        }
+        _ => {}
+    }
+    false
+}
+
+pub fn Progress.state_of(p: Progress, address: str) -> Option<view bicuspid.watch.Step> {
+    for one in p.steps {
+        if one.address == address { return .Some(one.step) }
+    }
+    .None
+}
+
+/// Terraform reports on whatever is in progress every 10 s, so a longer
+/// silence means that nobody writes the log any more.
+const SILENCE_SECS: i64 = 35
+
+/// The log stopped in the middle, so how far the apply came is not known.
+pub fn Progress.is_silent(p: Progress, now: bicuspid.Time) -> bool {
+    p.outcome is .Running && p.last_at is .Some(last) && now.secs_since(last) > SILENCE_SECS
+}

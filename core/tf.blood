@@ -1,0 +1,184 @@
+/// What Terraform runs now, and what a plan changes.
+namespace bicuspid.tf
+
+/// One resource as Terraform last saw it, with secrets hidden.
+@derive(Eq, std.Json)
+pub struct Resource { pub address: str, pub kind: str, pub values: std.json.Value }
+
+@derive(Eq, std.Json)
+pub struct Change {
+    pub address: str
+    pub kind: str
+    pub action: PlannedAction
+    pub before: std.json.Value
+    /// Without what is only known after the apply; `unknown` marks that.
+    pub after: std.json.Value
+    pub unknown: std.json.Value
+    /// The fields that make Terraform replace instead of update.
+    pub replace_paths: Vec<str>
+    /// The arguments the configuration sets, sorted. The provider computes the
+    /// rest.
+    pub configured: Option<Vec<str>>
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum PlannedAction {
+    Create,
+    Update,
+    Delete,
+    /// The old one goes before the new one comes.
+    DeleteThenCreate,
+    CreateThenDelete,
+    /// Terraform stops managing it; the real thing stays.
+    Forget,
+    /// Terraform starts managing something that exists.
+    Import,
+}
+
+pub fn PlannedAction.replaces(a: PlannedAction) -> bool { a is .DeleteThenCreate | .CreateThenDelete }
+
+/// The real thing goes.
+pub fn PlannedAction.deletes(a: PlannedAction) -> bool { a is .Delete || a.replaces() }
+
+pub fn PlannedAction.shown(a: PlannedAction) -> bicuspid.diff.Action {
+    match a {
+        .Create => .Create,
+        .Update | .Import => .Update,
+        .Delete | .Forget => .Delete,
+        .DeleteThenCreate | .CreateThenDelete => .Replace,
+    }
+}
+
+/// `terraform show -json` of a plan.
+@derive(Eq, std.Json)
+pub struct Plan {
+    /// When `terraform plan` ran.
+    pub planned_at: Option<bicuspid.Time>
+    pub terraform_version: str
+    pub errored: bool
+    /// False with `-target` or deferred changes.
+    pub complete: bool
+    /// The resources before the change, refreshed by `terraform plan`.
+    pub resources: Vec<Resource>
+    pub changes: Vec<Change>
+    /// What was changed outside of Terraform since its last apply.
+    pub drift: Vec<Change>
+}
+
+/// Everything a review of a plan rests on. Like `bicuspid.collect.Snapshot`, it
+/// holds no secret and gives the same verdict anywhere.
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    pub schema: u64
+    pub taken_at: bicuspid.Time
+    pub environment: str
+    pub title: str
+    pub production: bool
+    pub settings: bicuspid.config.Terraform
+    pub digest: bicuspid.collect.InputDigest
+    pub plan: Plan
+    /// The cluster the node pools and addresses of the plan are used by.
+    pub live: bicuspid.Fetched<bicuspid.live.Live>
+    /// Whether the plan was made on the state as it is now.
+    pub is_latest: bicuspid.Fetched<bool> = bicuspid.Fetched.Unavailable("この確認では Terraform の状態と比べていません")
+}
+
+const SCHEMA: u64 = 2
+
+pub fn Snapshot.parse(text: str) -> Snapshot fails { bicuspid.Trouble } {
+    let snapshot = std.json.decode<Snapshot>(text) catch {
+        e => fail bicuspid.Trouble { why: "Terraform の確認として読めません: $e" }
+    }
+    if snapshot.schema != SCHEMA { fail bicuspid.Trouble { why: "この確認は別のバージョンの Bicuspid で作られています" } }
+    snapshot
+}
+
+/// Which version of the state this is. Nothing else of it is kept, because a
+/// state has secrets in the clear.
+@derive(Eq, std.Json)
+pub struct StateVersion { pub serial: u64, pub lineage: str }
+
+/// Before the first apply there is no state, which is the empty text.
+pub fn StateVersion.parse(text: str) -> StateVersion fails { bicuspid.Trouble } {
+    if text.trim_view().is_empty() { return StateVersion { serial: 0, lineage: "" } }
+    std.json.decode<StateVersion>(text) catch { e => fail bicuspid.Trouble { why: "Terraform の状態の版を読めません: $e" } }
+}
+
+/// The plan is the operator's own, so no size is too large.
+const ANY_SIZE: zip.Options = zip.Options {
+    max_entries: std.u64.MAX,
+    max_archive_bytes: std.u64.MAX,
+    max_entry_bytes: std.u64.MAX,
+    max_inflated_bytes: std.u64.MAX,
+    max_inflate_bytes: std.u64.MAX,
+}
+
+/// The version a plan file was made on: what `terraform apply` compares.
+pub fn StateVersion.of_plan(file: [u8]) -> StateVersion fails { bicuspid.Trouble } {
+    let plan = zip.Archive.from_bytes_with(file, ANY_SIZE) catch { e => fail bicuspid.Trouble { why: "plan のファイルを開けません: $e" } }
+    let state = plan.bytes("tfstate", ANY_SIZE) catch { e => fail bicuspid.Trouble { why: "plan のファイルに状態の版が入っていません: $e" } }
+    StateVersion.parse(std.text.from_utf8_lossy(state))?
+}
+
+pub fn is_json(plan: str) -> bool { plan.ends_with(".json") }
+
+/// Applies the reviewed plan file, never a new plan. Or why it cannot.
+pub fn apply_command(settings: bicuspid.config.Terraform, plan: str) -> Result<str, bicuspid.Trouble> {
+    if is_json(plan) {
+        return .Err(bicuspid.Trouble { why: "JSON にした plan は適用できません。terraform plan -out のファイルを選んで確認し直してください" })
+    }
+    let dir = bicuspid.collect.quote("-chdir=${settings.dir}")
+    let plan = bicuspid.collect.quote(plan)
+    let .Some(log) = settings.log else { return .Ok("terraform $dir apply $plan") }
+    // `tee` without its folder writes nothing while the apply runs, and hides
+    // whether the apply failed. In parentheses, so that the operator's shell
+    // keeps its own settings.
+    let folder = std.path.parent(log) ?? "/"
+    .Ok("(set -o pipefail; mkdir -p ${bicuspid.collect.quote(folder)} && terraform $dir apply -json $plan | tee ${bicuspid.collect.quote(log)})")
+}
+
+fn Plan.count(p: Plan, wanted: PlannedAction -> bool) -> u64 {
+    p.changes.fold(0) { n, change => if wanted(change.action) { n + 1 } else { n } }
+}
+
+pub fn Snapshot.review(s: Snapshot, origin: bicuspid.collect.Origin) -> bicuspid.review.Review needs { std.sys.Clock } {
+    let bicuspid.tf.judge.Judged { report, effects } = bicuspid.tf.judge.judge(s.plan, s.is_latest, s.live.known(), s.taken_at)
+    let bicuspid.assess.Report { findings, passed, .. } = move report
+    findings.sort_by { a, b => a.level.cmp(b.level) }
+    let changes: Vec<bicuspid.review.Row> = []
+    for i in 0..effects.len() {
+        let change = s.plan.changes[i]
+        changes.push(bicuspid.review.Row { action: change.action.shown(), target: change.address.clone(), effect: effects[i], fields: change.fields() })
+    }
+    changes.sort_by { a, b => a.effect.cmp(b.effect).then(a.target.cmp(b.target)) }
+    let verdict = bicuspid.review.verdict(findings, !changes.is_empty())
+    let created = s.plan.count({ action => action is .Create })
+    let updated = s.plan.count({ action => action is .Update | .Import })
+    let replaced = s.plan.count({ action => action.replaces() })
+    let deleted = s.plan.count({ action => action is .Delete | .Forget })
+    bicuspid.review.Review {
+        tool: .Terraform,
+        title: "${s.title} の Terraform の確認",
+        environment: s.environment.clone(),
+        production: s.production,
+        taken_at: s.taken_at,
+        verdict,
+        facts: [
+            bicuspid.review.Fact { name: "環境", text: bicuspid.collect.marked_title(s.title, s.production) },
+            bicuspid.review.Fact { name: "フォルダ", text: s.settings.dir.clone() },
+            bicuspid.review.Fact { name: "plan", text: s.digest.path.clone() },
+            bicuspid.review.Fact { name: "plan を作った時刻", text: match s.plan.planned_at { .Some(at) => bicuspid.review.time(at), .None => "不明" } },
+            bicuspid.review.Fact { name: "Terraform", text: s.plan.terraform_version.clone() },
+        ],
+        headline: if changes.is_empty() { "インフラは変わりません" } else { "作成 $created・変更 $updated・作り直し $replaced・削除 $deleted" },
+        summary: "Terraform は、この plan の変更だけを依存の順に実行します。途中で失敗すると、そこまでの変更は残ります。",
+        next: bicuspid.review.next_step(verdict, "確認した plan のファイルをそのまま適用し、ライブで 1 つずつ終わるのを見ます。"),
+        way_back: if changes.is_empty() { .None } else { .Some("Terraform に巻き戻しはありません。前のコードで plan を作り直し、同じように確認します。消えたデータは戻りません。") },
+        findings: move findings,
+        passed: move passed,
+        pods: [],
+        changes: move changes,
+        inputs: [s.digest.clone()],
+        command: if origin is .File { .Err(bicuspid.Trouble { why: bicuspid.collect.SAVED }) } else { apply_command(s.settings, s.digest.path) },
+    }
+}

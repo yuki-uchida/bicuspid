@@ -1,0 +1,171 @@
+/// `bicuspid` as a terminal or a CI job runs it, against programs that answer
+/// what a real cluster answered after step 1 of an update.
+namespace bicuspid.cli
+
+/// The content of every Secret in the recorded answers, plain and in base64.
+const SECRETS: [str; 2] = ["PLANTED-SECRET", "UExBTlRFRC1TRUNSRVQ"]
+const PROGRAMS: str = "fixtures/cluster/bin"
+const CUTOVER: str = "moqt-relay から moqt-relay-next へ切り替え"
+
+struct Answer { code: u8, text: str }
+
+/// A folder with a configuration, a chart and the values `helm template` is
+/// recorded for.
+fn furnish(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$folder/chart")?
+    put("$folder/chart/Chart.yaml", "name: moq-wasm\n")?
+    put("$folder/next.yaml", "# after\n")?
+    put("$folder/same.yaml", "# before\n")?
+    configure(folder, "server = \"https://127.0.0.1:6443\"\n")?
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, std.bytes.of_str(text))? }
+
+fn configure(folder: str, more: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = "schema = 1\n[[environment]]\nname = \"production\"\nlabel = \"東京本番\"\nproduction = true\n"
+    let place = "context = \"gke\"\nnamespace = \"moqt\"\nrelease = \"moqt\"\nchart = \"chart\"\nvalues = [\"next.yaml\"]\n"
+    put("$folder/bicuspid.toml", "$head$place$more[environment.load]\nsource = \"moq-wasm\"\n")?
+}
+
+/// What the program prints and how it ends for a line of arguments, with the
+/// programs of one folder.
+fn run_with(folder: str, programs: str, arguments: str) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let programs = std.sys.Fs.resolve(programs)?
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("PATH", "$programs:/usr/bin:/bin")
+        std.sys.Env.Test.set("HOME", folder)
+        std.sys.Env.Test.set("SHELL", "/bin/sh")
+        std.sys.Env.Test.push_arg("--config")
+        std.sys.Env.Test.push_arg("$folder/bicuspid.toml")
+        for one in arguments.split(" ") { std.sys.Env.Test.push_arg(one) }
+        let code = answer()
+        let text = "${std.sys.Stdio.Capture.stdout_text()?}${std.sys.Stdio.Capture.stderr_text()?}"
+        for secret in SECRETS { assert !text.contains(secret) }
+        Answer { code, text }
+    }
+}
+
+fn expect(answer: Answer, code: u8, words: Vec<str>) needs { std.test.Asserts } {
+    std.test.assert_eq("exit code of\n${answer.text}", answer.code, code)
+    for word in words {
+        if !answer.text.contains(word) { std.test.fail_msg("no $word in\n${answer.text}") }
+    }
+}
+
+test "status shows who serves whom" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        expect(run_with(team.path(), PROGRAMS, "status")?, 0, ["東京本番", "入口 moqt-relay → moqt-relay", "moqt-relay（接続を受ける）", "moqt-relay-next（待機）", "11 セッション"])
+    }
+}
+
+test "check tells CI what a person has to look at" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        let review = team.join("review.json")?
+        let answer = run_with(team.path(), PROGRAMS, "check --save $review")?
+        // It opens without a cluster, in every format.
+        for format in ["text", "json", "markdown", "html"] {
+            expect(run_with(team.path(), team.path(), "check --snapshot $review --format $format")?, answer.code, [CUTOVER])
+        }
+        let saved = std.sys.Fs.read_text(review)?
+        for secret in SECRETS { assert !saved.contains(secret) }
+        // Only a person who has accepted the open points gets the command.
+        assert !answer.text.contains("--kube-context")
+        // The public names of the recorded cluster cannot be resolved from here.
+        expect(answer, 3, [CUTOVER, "未確認", "戻すとき"])
+    }
+}
+
+test "check without a change is fine" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        let same = team.join("same.yaml")?
+        expect(run_with(team.path(), PROGRAMS, "check -f $same")?, 0, ["変更はありません", "動いている Pod は変わらない", "適用するものはありません"])
+    }
+}
+
+test "what cannot be read is an error" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        // Programs that fail, so that none of this machine is found instead.
+        let broken = team.join("broken")?
+        std.sys.Fs.make_dir_all(broken)?
+        for name in ["kubectl", "helm", "terraform"] {
+            write("$broken/$name", .CreateNew, 0o755, "#!/bin/sh\necho 'no cluster here' >&2\nexit 1\n")?
+        }
+        for command in ["status", "check"] { expect(run_with(team.path(), broken, command)?, 1, ["エラー", "no cluster here"]) }
+        let missing = team.join("missing.yaml")?
+        expect(run_with(team.path(), PROGRAMS, "check -f $missing")?, 1, ["エラー: $missing を読めません: No such file or directory\n"])
+    }
+}
+
+test "another cluster behind the same context is refused" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        configure(team.path(), "server = \"https://203.0.113.1\"\n")?
+        expect(run_with(team.path(), PROGRAMS, "status")?, 1, ["接続先が設定と違います"])
+    }
+}
+
+test "doctor checks everything a change needs" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        expect(run_with(team.path(), PROGRAMS, "doctor")?, 0, ["kubectl", "helm", "東京本番", "revision"])
+    }
+}
+
+/// A kubeconfig may point the same name at another cluster one day.
+test "doctor wants production pinned to its server" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        configure(team.path(), "")?
+        expect(run_with(team.path(), PROGRAMS, "doctor")?, 1, ["設定に server がありません", "https://127.0.0.1:6443"])
+    }
+}
+
+test "watch records what it saw and does not claim an end" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        let (review, seen) = (team.join("review.json")?, team.join("seen.jsonl")?)
+        run_with(team.path(), PROGRAMS, "check --save $review")?
+        expect(run_with(team.path(), PROGRAMS, "watch --review $review --save $seen --timeout 1")?, 1, [])
+        let text = std.sys.Fs.read_text(seen)?
+        assert text.trim().split("\n").len() >= 2
+        for secret in SECRETS { assert !text.contains(secret) }
+        // It never writes over a recording.
+        expect(run_with(team.path(), PROGRAMS, "watch --save $seen --timeout 1")?, 1, ["すでにあるファイル"])
+    }
+}
+
+/// `--plan` alone takes the plan of the configuration.
+test "a plan may be named or not" {
+    provide { std.sys.Host } {
+        let team = std.r#test.TempDir.with_prefix("team")?
+        defer std.r#test.TempDir.close_quiet(move team)
+        furnish(team.path())?
+        let config = team.join("bicuspid.toml")?
+        let plain = std.sys.Fs.read_text(config)?
+        put(config, "$plain[environment.terraform]\ndir = \"infra\"\nplan = \"mine.tfplan\"\n")?
+        for (given, plan) in [("--plan", "/mine.tfplan"), ("--plan -e=production", "/mine.tfplan"), ("--plan /no/other", " /no/other"), ("--plan=/no/other", " /no/other")] {
+            expect(run_with(team.path(), PROGRAMS, "check $given")?, 1, ["$plan を読めません"])
+        }
+        expect(run_with(team.path(), PROGRAMS, "check --plan /no/other --set a=b")?, 2, ["--plan", "--set"])
+    }
+}

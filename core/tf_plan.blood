@@ -1,0 +1,152 @@
+/// Reads what `terraform show -json` prints.
+namespace bicuspid.tf
+
+pub fn parse_shown(text: str) -> std.json.Value fails { bicuspid.Trouble } {
+    std.json.Value.parse(text) catch { e => fail bicuspid.Trouble { why: "terraform show の出力を JSON として読めません: ${e.format()}" } }
+}
+
+/// `terraform show -json` of the state.
+pub fn parse_state(text: str, salt: bicuspid.hide.Salt) -> Vec<Resource> fails { bicuspid.Trouble } {
+    resources(parse_shown(text)?, "values/root_module", salt)
+}
+
+pub fn Plan.parse(text: str, salt: bicuspid.hide.Salt) -> Plan fails { bicuspid.Trouble } {
+    let plan = parse_shown(text)?
+    let version = bicuspid.json.text_of(plan, "format_version")
+    if !version.starts_with("1.") { fail bicuspid.Trouble { why: "この plan の形式 ${std.json.encode(version)} には対応していません" } }
+    if plan.get_view("planned_values") is .None && plan.get_view("resource_changes") is .None {
+        fail bicuspid.Trouble { why: "これは plan ではありません（terraform plan -out で作ったファイルを指定してください）" }
+    }
+    let set = bicuspid.Named<Vec<str>> {}
+    if bicuspid.json.at(plan, "configuration/root_module") is .Some(root) { add_arguments(root, "", mut set) }
+    Plan {
+        planned_at: match bicuspid.json.owned(plan, "timestamp") { .Some(at) => bicuspid.Time.parse(at), .None => .None },
+        terraform_version: match bicuspid.json.owned(plan, "terraform_version") { .Some(version) => version, .None => "不明" },
+        errored: bicuspid.json.is_true(plan, "errored"),
+        // Older versions do not say, and cannot defer a change either.
+        complete: !(bicuspid.json.at(plan, "complete") is .Some(said) && said.as_bool() is .Some(false)),
+        resources: resources(plan, "prior_state/values/root_module", salt),
+        changes: changes(plan, "resource_changes", set, salt)?,
+        drift: changes(plan, "resource_drift", bicuspid.Named<Vec<str>> {}, salt)?,
+    }
+}
+
+fn resources(shown: std.json.Value, root: str, salt: bicuspid.hide.Salt) -> Vec<Resource> {
+    let found: Vec<Resource> = []
+    if bicuspid.json.at(shown, root) is .Some(module) { add_resources(module, salt, mut found) }
+    found
+}
+
+fn add_resources(module: std.json.Value, salt: bicuspid.hide.Salt, mut found: Vec<Resource>) {
+    for one in bicuspid.json.list(module, "resources") {
+        if !bicuspid.json.is(one, "mode", "managed") { continue }
+        let .Some(address) = bicuspid.json.owned(one, "address") else { continue }
+        let .Some(kind) = bicuspid.json.owned(one, "type") else { continue }
+        found.push(Resource { address, kind, values: hidden(one, "values", "sensitive_values", salt) })
+    }
+    for child in bicuspid.json.list(module, "child_modules") { add_resources(child, salt, mut found) }
+}
+
+/// The arguments set in the configuration, by address without instance keys.
+fn add_arguments(module: std.json.Value, prefix: str, mut set: bicuspid.Named<Vec<str>>) {
+    for one in bicuspid.json.list(module, "resources") {
+        let .Some(address) = bicuspid.json.text(one, "address") else { continue }
+        if one.get_view("expressions") is .Some(given) && given is .Object { keys, .. } {
+            set.set("$prefix$address", bicuspid.distinct([keys.get(i).clone() for i in 0..keys.len()]))
+        }
+    }
+    if module.get_view("module_calls") is .Some(calls) && calls is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values.get(i).get_view("module") is .Some(inner) { add_arguments(inner, "${prefix}module.${keys.get(i)}.", mut set) }
+        }
+    }
+}
+
+/// `module.a["x.y"].google_b.c[0]` as `module.a.google_b.c`.
+fn without_keys(address: str) -> str {
+    let out = ""
+    let is_inside = false
+    let is_quoted = false
+    for c in address.chars() {
+        if is_inside && c == '"' {
+            is_quoted = !is_quoted
+        } else if !is_quoted && (c == '[' || c == ']') {
+            is_inside = c == '['
+        } else if !is_inside {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+fn changes(plan: std.json.Value, list: str, set: bicuspid.Named<Vec<str>>, salt: bicuspid.hide.Salt) -> Vec<Change> fails { bicuspid.Trouble } {
+    let found: Vec<Change> = []
+    for one in bicuspid.json.list(plan, list) {
+        if bicuspid.json.is(one, "mode", "data") { continue }
+        let .Some(address) = bicuspid.json.owned(one, "address") else { fail bicuspid.Trouble { why: "plan に address のない変更があります" } }
+        let nothing = std.json.Value.Null
+        let change = one.get_view("change") ?? nothing
+        let .Some(action) = action_of(address, change)? else { continue }
+        found.push(Change {
+            kind: bicuspid.json.text_of(one, "type"),
+            action,
+            before: hidden(change, "before", "before_sensitive", salt),
+            after: hidden(change, "after", "after_sensitive", salt),
+            unknown: owned(change, "after_unknown"),
+            replace_paths: [path_of(path) for path in bicuspid.json.list(change, "replace_paths")],
+            configured: match set.get(without_keys(address)) { .Some(names) => .Some(names.to_owned()), .None => .None },
+            address: move address,
+        })
+    }
+    found
+}
+
+/// `.None` when nothing changes.
+fn action_of(address: str, change: std.json.Value) -> Option<PlannedAction> fails { bicuspid.Trouble } {
+    let actions = [std.json.encode(one) for one in bicuspid.json.list(change, "actions") if one.is_str()]
+    let said = "[${std.text.join(actions, ", ")}]"
+    match said {
+        r#"["no-op"]"# => if change.get_view("importing") is .Some(from) && !from.is_null() { .Some(.Import) } else { .None },
+        r#"["read"]"# => .None,
+        r#"["create"]"# => .Some(.Create),
+        r#"["update"]"# => .Some(.Update),
+        r#"["delete"]"# => .Some(.Delete),
+        r#"["delete", "create"]"# => .Some(.DeleteThenCreate),
+        r#"["create", "delete"]"# => .Some(.CreateThenDelete),
+        r#"["forget"]"# => .Some(.Forget),
+        // Guessing here would show a change as something it is not.
+        _ => fail bicuspid.Trouble { why: "$address の操作 $said を Bicuspid は知りません。新しい Bicuspid が必要です" },
+    }
+}
+
+fn owned(v: std.json.Value, key: str) -> std.json.Value { match v.get_view(key) { .Some(found) => found.to_owned(), .None => .Null } }
+
+/// Terraform's own marks first, then what looks like a secret without one.
+fn hidden(v: std.json.Value, key: str, marks: str, salt: bicuspid.hide.Salt) -> std.json.Value {
+    let shown = owned(v, key)
+    if v.get_view(marks) is .Some(marks) { mask(mut shown, marks, salt) }
+    bicuspid.hide.inside(mut shown, salt)
+    shown
+}
+
+fn mask(mut value: std.json.Value, marks: std.json.Value, salt: bicuspid.hide.Salt) {
+    if marks.as_bool() is .Some(true) { return bicuspid.hide.whole(mut value, salt) }
+    let index: u64 = 0
+    bicuspid.hide.each(mut value) { key, mut one =>
+        let mark = if marks.is_array() { marks.at_view(index) } else { marks.get_view(key) }
+        if mark is .Some(mark) { mask(mut one, mark, salt) }
+        index += 1
+    }
+}
+
+fn path_of(path: std.json.Value) -> str {
+    let out = ""
+    for i in 0..path.len() {
+        // Provider blocks are lists, mostly of one.
+        let .Some(part) = path.at_view(i) else { continue }
+        let .Some(name) = part.as_str_view() else { continue }
+        if !out.is_empty() { out.push(".") }
+        out.push(name)
+    }
+    out
+}

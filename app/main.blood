@@ -1,0 +1,199 @@
+/// Opens the window, and does for it what takes time or needs the desktop.
+namespace bicuspid.app
+
+const USAGE: str = "使い方: bicuspid-app [--config bicuspid.toml] [記録または確認ファイル ...]"
+const FILE_NAME: str = "bicuspid.toml"
+/// Reading a cluster, a review and a file may all be under way at once.
+const WORKERS: u64 = 4
+
+struct Start { config: Option<str> = .None, files: Vec<str> = [] }
+
+struct Misused {}
+
+fn arguments(args: [str]) -> Start fails { Misused } {
+    let start = Start {}
+    let at = 0u64
+    while at < args.len() {
+        let one: view str = args[at]
+        at += 1
+        if one == "--config" {
+            if at >= args.len() { fail Misused {} }
+            start.config = .Some(args[at].clone())
+            at += 1
+        } else if one.starts_with("-psn_") {
+            // macOS adds one of these when an app is first opened from Finder.
+        } else if one.starts_with("-") {
+            fail Misused {}
+        } else {
+            start.files.push(one.to_owned())
+        }
+    }
+    start
+}
+
+fn shell(a: App, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
+    let spec = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: WIDE, h: HIGH }, min: .Some(ui.Size { w: 1080.0, h: 640.0 }) },
+        motion: if a.is_still() { .Reduced } else { .Full },
+    }
+    shell.window_with(ui.app.MAIN, "Bicuspid", spec)
+    shell.on_change { info => .Size { w: info.w, h: info.h } }
+    shell.every("frame", std.time.millis(if a.is_moving() { 33 } else { 200 }), .Frame)
+}
+
+/// Asks the operator, or hands something to macOS. What they answer comes
+/// back as a message.
+fn Ask.answer(move a: Ask, home: str) -> Option<Msg> needs { ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let answer: Option<Msg> = try {
+        match move a {
+            .Config => {
+                let chosen = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("設定を開く"), allowed_extensions: ["toml"] })?
+                if chosen is .Some(paths) && paths.len() > 0 { .Some(Msg.Config(paths[0].clone())) } else { .None }
+            },
+            .Files => files("記録・確認ファイルを開く", ["jsonl", "json"])?.map({ move paths => Msg.Files(move paths) }),
+            .Values => files("values ファイルを選ぶ", ["yaml", "yml"])?.map({ move paths => Msg.Values(move paths) }),
+            .Plan => {
+                let chosen = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Terraform の計画ファイルを選ぶ") })?
+                if chosen is .Some(paths) && paths.len() > 0 { .Some(Msg.Plan(paths[0].clone())) } else { .None }
+            },
+            .NewConfig => {
+                let chosen = ui.desktop.save_file(ui.desktop.SaveFileOptions { directory: .Some(home.clone()), default_name: .Some(FILE_NAME) })?
+                if chosen is .Some(path) { .Some(new_config(path)) } else { .None }
+            },
+            .Report { name, review, record } => {
+                let chosen = ui.desktop.save_file(ui.desktop.SaveFileOptions { directory: .Some(home.clone()), default_name: .Some(move name) })?
+                if chosen is .Some(path) {
+                    let record: Option<view bicuspid.record.Record> = match record { .Some(record) => .Some(record), .None => .None }
+                    .Some(save(path, if path.ends_with(".html") { bicuspid.report.html(review, record) } else { bicuspid.report.markdown(review, record) }))
+                } else {
+                    .None
+                }
+            },
+            .Save { name, text } => {
+                let chosen = ui.desktop.save_file(ui.desktop.SaveFileOptions { directory: .Some(home.clone()), default_name: .Some(move name) })?
+                if chosen is .Some(path) { .Some(save(path, text)) } else { .None }
+            },
+            .Reveal(path) => {
+                ui.desktop.reveal_file(path)?
+                .None
+            },
+            .Docs => {
+                ui.desktop.reveal_file(shipped("docs/tutorial.md") ?? "docs/tutorial.md")?
+                .None
+            },
+            .Copy(_) => .None,
+        }
+    } catch {
+        ui.desktop.Error.Unsupported => .Some(Msg.Told("macOS の画面を開けませんでした")),
+        ui.desktop.Error.Failed { message } | ui.desktop.Error.InvalidInput { message } | ui.desktop.Error.InvalidUrl { message } => .Some(Msg.Told(move message))
+    }
+    move answer
+}
+
+fn files(title: str, move extensions: Vec<str>) -> Option<Vec<str>> needs { ui.desktop.Host } fails { ui.desktop.Error } {
+    ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title.clone()), allows_multiple: true, allowed_extensions: move extensions })?
+}
+
+fn save(path: str, text: str) -> Msg needs { std.sys.Fs } {
+    let done = try write_private(path, text)
+    .Told(match done { .Ok(_) => "$path に保存しました", .Err(trouble) => trouble.why })
+}
+
+/// An example to fill in, in the editor that macOS has for it.
+fn new_config(path: str) -> Msg needs { std.sys.Fs, std.sys.Process } {
+    if is_there(path) { return .Told("$path を作れません: 同じ名前のファイルがあります") }
+    let made = try write_private(path, bicuspid.config.TEMPLATE, .CreateNew)
+    if made is .Err(e) { return .Told(e.why.clone()) }
+    let _ = try std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/open", "-t", path.clone()]))
+    .Config(path.clone())
+}
+
+fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let start = arguments(std.os.args()) catch {
+        Misused {} => {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+    }
+    provide { std.tasks.PoolTasks } {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let app = App.start(Home.discover(), start.config, start.files)
+        let tapes = Tapes { all: [] }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let answers = std.sync.Channel.unbounded<Answer>()
+        let started = std.sys.Clock.now()
+        scope {
+            let workers = [fork { serve(jobs, answers) } for _ in 0..WORKERS]
+            provide { ui.WindowHost, ui.desktop.Host.Live } {
+                let window = ui.app.Runner.open<ui.app.Main, Msg>()
+                defer window.close()
+                loop {
+                    app.pass((std.sys.Clock.now() - started).to_f32() / 1000000000.0, bicuspid.Time.now())
+                    let is_open = window.next(mut app, shell, { _, app, mut v => app.draw(mut v) }, { mut app, move msg, mut cmds => app.on(mut tapes, move msg, mut cmds) })
+                    if !is_open { break }
+                    if settle(mut window, mut app) { window.invalidate_all() }
+                    loop {
+                        let answer = answers.try_recv() catch { std.sync.TryRecvError.Empty | std.sync.TryRecvError.Closed => break }
+                        app.take(mut tapes, move answer)
+                        app.set_stage()
+                        window.invalidate_all()
+                    }
+                    for job in move app.take_jobs() { let _ = jobs.try_send(move job) }
+                    for ask in move app.take_asks() {
+                        if ask is .Copy(text) { window.with_window(ui.app.MAIN) { mut w => { let _ = w.clipboard_write(text) } } }
+                        if ask.answer(home) is .Some(msg) {
+                            window.send(mut app, ui.app.MAIN, move msg, { mut app, move msg, mut cmds => app.on(mut tapes, move msg, mut cmds) })
+                        }
+                    }
+                }
+            }
+            jobs.close()
+            answers.close()
+            for worker in move workers { worker.join_ok() }
+        }
+        tapes.leave()
+        jobs.release()
+        answers.close_drain { move answer => answer.drop() }
+        0
+    }
+
+}
+
+/// Does one job after another, until there are no more.
+fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        match answers.send(job.work()) {
+            .Ok(_) => {},
+            .Err(refused) => match move refused {
+                .Full { item } => item.drop(),
+                .Closed { item } => item.drop(),
+            },
+        }
+    }
+}
+
+/// Gives the picture the room that the page left for it, and moves the page on
+/// its way down. Whether anything changed.
+fn settle(mut window: ui.app.Runner<ui.app.Main, Msg>, mut app: App) -> bool {
+    let .Some(at) = window.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = window.take_slot(at) else { return false }
+    let is_new = app.settle(mut slot.session.scene)
+    window.restore_slot(at, move slot)
+    is_new
+}
+
+fn App.settle(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(sheet) = scene.rect_of(a.sheet_id()) else { return false }
+    let is_new = a.fit(sheet.h)
+    if a.glide <= 0.0 { return is_new }
+    // `ui` scrolls only for a hand. It is held at the edge, where nothing is
+    // that would light up.
+    let hand = ui.Input.Pan { x: sheet.x + 2.0, y: sheet.y + sheet.h / 2.0, dy: a.roll() }
+    push(mut scene, mut a, hand)
+    true
+}
+
+fn push(mut scene: ui.Scene<Msg>, mut a: App, hand: ui.Input) {
+    scene.input_with(mut a, hand, { a, mut v => a.draw(mut v) }, { mut _a, move _msg, move cmds => move cmds })
+}

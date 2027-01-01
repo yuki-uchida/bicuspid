@@ -1,0 +1,460 @@
+/// What a plan does to what runs. Every rule claims the changes, or the single
+/// fields, it can explain. Whatever nobody claims ends up as "未確認".
+namespace bicuspid.tf.judge
+
+const PROVIDER: str = "Google provider の各リソースの説明"
+
+pub struct Judged {
+    pub report: bicuspid.assess.Report
+    /// One for each change of the plan, in its order.
+    pub effects: Vec<bicuspid.diff.Effect>
+}
+
+struct Item {
+    change: bicuspid.tf.Change
+    fields: Vec<bicuspid.diff.FieldChange>
+    /// The fields nobody has explained yet, by their place in `fields`.
+    open: Vec<u64>
+    /// Whether the change as a whole still needs an explanation.
+    whole: bool
+    effect: bicuspid.diff.Effect
+}
+
+struct Case {
+    plan: view bicuspid.tf.Plan
+    /// Whether the plan was made on the state as it is now.
+    latest: view bicuspid.Fetched<bool>
+    live: Option<view bicuspid.live.Live>
+    now: bicuspid.Time
+    items: Vec<Item>
+}
+
+pub fn judge(plan: bicuspid.tf.Plan, latest: bicuspid.Fetched<bool>, live: Option<view bicuspid.live.Live>, now: bicuspid.Time) -> Judged {
+    let case = Case { plan, latest, live, now, items: [Item.of(change) for change in plan.changes] }
+    let report = bicuspid.assess.Report {}
+    let rules: Vec<(str, fn(mut Case, mut bicuspid.assess.Report) -> ())> = [
+        ("plan-complete", plan_complete),
+        ("plan-age", plan_age),
+        ("stale-plan", stale_plan),
+        ("outside-changes", outside_changes),
+        ("refused", refused),
+        ("data", data),
+        ("cluster", cluster),
+        ("node-pool", node_pool),
+        ("cloud-sql", cloud_sql),
+        ("instance", instance),
+        ("cloud-run", cloud_run),
+        ("bigquery", bigquery),
+        ("exposure", exposure),
+        ("access", access),
+        ("network", network),
+        ("address", address),
+        ("helm-release", helm_release),
+        ("harmless", harmless),
+        ("unexplained", unexplained),
+    ]
+    for (name, rule) in rules {
+        report.rule = name.clone()
+        rule(mut case, mut report)
+    }
+    // "Nothing is deleted" may not stand next to a change nobody understands.
+    if (case.items.any { item => item.effect is .Unexplained }) {
+        report.passed.retain { check => check.rule != "data" && check.rule != "exposure" }
+    }
+    Judged { report: move report, effects: [item.effect for item in case.items] }
+}
+
+fn Item.of(change: bicuspid.tf.Change) -> Item {
+    let fields = change.fields()
+    let is_update = change.action is .Update
+    Item {
+        change: change.clone(),
+        open: if is_update { [i for i in 0..fields.len()] } else { [] },
+        // An update without a visible field is still an update.
+        whole: !is_update || fields.is_empty(),
+        fields: move fields,
+        effect: .Settings,
+    }
+}
+
+fn Item.label(item: Item) -> str {
+    let name = item.change.name()
+    if item.change.address.contains(name) { item.change.address.clone() } else { "${item.change.address}（$name）" }
+}
+
+fn Item.is_one_of(item: Item, kinds: [str]) -> bool {
+    for kind in kinds {
+        if item.change.kind == kind { return true }
+    }
+    false
+}
+
+fn Item.explain(mut item: Item, effect: bicuspid.diff.Effect) { if effect < item.effect { item.effect = effect } }
+
+/// Claims a change that is not an update, and says what it is about.
+fn Item.claim(mut item: Item, effect: bicuspid.diff.Effect) -> str {
+    item.whole = false
+    item.explain(effect)
+    let paths = item.change.replace_paths
+    let replaced_by = if paths.is_empty() { "" } else { " … ${std.text.join(paths, ", ")} が変わるため作り直し" }
+    let label = item.label()
+    match item.change.action {
+        .Delete => "$label を削除",
+        .Create => "$label を作成",
+        .DeleteThenCreate => "$label を消してから作る$replaced_by",
+        .CreateThenDelete => "$label を作ってから消す$replaced_by",
+        .Update | .Forget | .Import => label,
+    }
+}
+
+/// Claims the fields under `prefixes`, and shows how they change.
+fn Item.claim_fields(mut item: Item, prefixes: [str], effect: bicuspid.diff.Effect) -> Vec<str> {
+    let taken = [i for i in item.open if bicuspid.diff.under_any(item.fields[i].path, prefixes)]
+    if !taken.is_empty() { item.explain(effect) }
+    item.open.retain { i => !taken.contains(i) }
+    [item.show(i) for i in taken]
+}
+
+fn Item.show(item: Item, index: u64) -> str {
+    let field = item.fields[index]
+    "${item.label()}: ${field.path} ${shortened(field.before)} → ${shortened(field.after)}"
+}
+
+fn shortened(value: Option<str>) -> str {
+    let .Some(text) = value else { return "なし" }
+    if text.char_count() <= 80 { return text.clone() }
+    let out = ""
+    let left: u64 = 80
+    for c in text.chars() {
+        if left == 0 { break }
+        out.push_char(c)
+        left -= 1
+    }
+    "$out…"
+}
+
+/// Claims fields of all resources of these kinds.
+fn Case.fields(mut case: Case, kinds: [str], prefixes: [str], effect: bicuspid.diff.Effect) -> Vec<str> {
+    case.fields_where(kinds, { _ => true }, prefixes, effect)
+}
+
+fn Case.fields_where(mut case: Case, kinds: [str], wanted: Item -> bool, prefixes: [str], effect: bicuspid.diff.Effect) -> Vec<str> {
+    let lines: Vec<str> = []
+    for item in mut case.items {
+        if item.is_one_of(kinds) && wanted(item) { lines.append_move(item.claim_fields(prefixes, effect)) }
+    }
+    lines
+}
+
+/// Claims whole changes of these kinds.
+fn Case.whole(mut case: Case, kinds: [str], wanted: Item -> bool, effect: bicuspid.diff.Effect) -> Vec<str> {
+    let lines: Vec<str> = []
+    for item in mut case.items {
+        if item.whole && item.is_one_of(kinds) && wanted(item) { lines.push(item.claim(effect)) }
+    }
+    lines
+}
+
+/// Adds a finding when there is something to say.
+fn say(mut report: bicuspid.assess.Report, level: bicuspid.assess.Level, move said: bicuspid.assess.Said) {
+    if !said.evidence.is_empty() { report.add(level, move said) }
+}
+
+fn deletes(item: Item) -> bool { item.change.action.deletes() }
+
+/// What stood under the path before, or nothing.
+fn Item.was(item: Item, path: str) -> Option<view std.json.Value> { bicuspid.json.at(item.change.before, path) }
+
+fn is_nothing(value: Option<view std.json.Value>) -> bool { value is .None || value is .Some(value) && value.is_null() }
+
+fn plan_complete(mut case: Case, mut report: bicuspid.assess.Report) {
+    if case.plan.errored {
+        report.add(.Stop, bicuspid.assess.Said {
+            title: "この plan は途中でエラーになっています",
+            impact: "変更の全体が入っていません。",
+            action: "terraform plan のエラーを直して、plan を作り直します。",
+        })
+    } else if case.plan.complete {
+        report.pass("plan には必要な変更がすべて入っている")
+    } else {
+        report.add(.Unknown, bicuspid.assess.Said {
+            title: "この plan は変更の一部だけです",
+            impact: "-target や延期のために外れた変更があります。適用しても、設定ファイルのとおりにはなりません。",
+            action: "外れたものが何かを確かめます。わざと絞ったのでなければ、-target なしで plan を作り直します。",
+        })
+    }
+}
+
+const OLD_HOURS: i64 = 24
+
+fn plan_age(mut case: Case, mut report: bicuspid.assess.Report) {
+    let .Some(planned_at) = case.plan.planned_at else {
+        report.add(.Unknown, bicuspid.assess.Said {
+            title: "plan をいつ作ったか分かりません",
+            impact: "その後にインフラが変わっていても気づけません。",
+            action: "適用の直前に plan を作り直します。",
+        })
+        return
+    }
+    let hours = case.now.secs_since(planned_at) / 3600
+    if hours >= OLD_HOURS {
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "plan が $hours 時間前のものです",
+            impact: "plan の後に Google Cloud 側で変わったことは、この確認に入っていません。",
+            action: "terraform plan をやり直して、確認し直します。",
+        })
+    }
+}
+
+fn stale_plan(mut case: Case, mut report: bicuspid.assess.Report) { bicuspid.assess.plan_state(case.latest, mut report) }
+
+fn outside_changes(mut case: Case, mut report: bicuspid.assess.Report) {
+    let evidence: Vec<str> = []
+    for change in case.plan.drift {
+        if change.action.deletes() {
+            evidence.push("${change.address} が Terraform の外で削除された")
+            continue
+        }
+        for field in change.fields() {
+            evidence.push("${change.address}: ${field.path} ${field.before ?? "なし"} → ${field.after ?? "なし"}")
+        }
+    }
+    if evidence.is_empty() { report.pass("Terraform の外で変えられたものは、plan に出ていない（-refresh=false の plan には出ません）") }
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "Terraform の外で変更されたものがあります",
+        impact: "設定ファイルに書いてある項目は、適用すると設定ファイルの値に戻ります。",
+        action: "誰が何のために変えたかを確かめ、残すなら設定ファイルにも書きます。",
+        evidence: move evidence,
+    })
+}
+
+/// The fields of a VM that only change while it is stopped.
+const NEEDS_STOP: [str; 9] = [
+    "machine_type", "min_cpu_platform", "service_account", "enable_display", "shielded_instance_config",
+    "advanced_machine_features", "network_interface.network", "network_interface.subnetwork", "scheduling.node_affinities",
+]
+
+/// Why the provider refuses to delete it.
+fn protection(item: Item) -> Option<str> {
+    let before = item.change.before
+    // Unset means protected everywhere except on a VM.
+    let is_unset = before.get_view("deletion_protection") is .Some(value) && value.is_null() && item.change.kind != "google_compute_instance"
+    if is_unset || bicuspid.json.is_true(before, "deletion_protection") { return .Some("deletion_protection") }
+    if bicuspid.json.is_true(before, "settings/0/deletion_protection_enabled") { return .Some("settings.deletion_protection_enabled") }
+    if bicuspid.json.is(before, "deletion_policy", "PREVENT") { .Some("deletion_policy = PREVENT") } else { .None }
+}
+
+fn refused(mut case: Case, mut report: bicuspid.assess.Report) {
+    let evidence: Vec<str> = []
+    for item in mut case.items {
+        if deletes(item) && protection(item) is .Some(why) { evidence.push("${item.claim(.Rejected)}（今の $why が削除を拒否）") }
+    }
+    if evidence.is_empty() { report.pass("削除保護で途中失敗するものはない") }
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "削除保護のため、適用の途中で失敗します",
+        impact: "plan は通りますが、適用中にここで止まり、先に終わった変更だけが残ります。",
+        action: "本当に消してよいかを確かめます。消すなら、保護を外す変更だけを先に適用してから、plan を作り直します。",
+        evidence: move evidence,
+        source: PROVIDER,
+    })
+    // The provider only learns whether the VM runs when it applies.
+    let may_not_stop = case.fields_where(["google_compute_instance"], { item =>
+        !bicuspid.json.is_true(item.change.after, "allow_stopping_for_update") && !bicuspid.json.is(item.change.before, "desired_status", "TERMINATED")
+    }, NEEDS_STOP, .Rejected)
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "VM を止めないと変えられない項目があり、適用の途中で失敗します",
+        impact: "allow_stopping_for_update が true でないと、動いている VM のこの変更は拒否されます。",
+        action: "VM が止まってよい時間に、allow_stopping_for_update = true を付けて適用します。",
+        evidence: move may_not_stop,
+        source: PROVIDER,
+    })
+}
+
+/// Resources that hold data which is gone with them.
+const DATA: [str; 23] = [
+    "google_alloydb_cluster", "google_artifact_registry_repository", "google_bigquery_dataset", "google_bigquery_table",
+    "google_bigtable_instance", "google_bigtable_table", "google_compute_disk", "google_compute_instance",
+    "google_compute_region_disk", "google_filestore_instance", "google_firestore_database", "google_pubsub_subscription",
+    "google_pubsub_topic", "google_redis_cluster", "google_redis_instance", "google_secret_manager_secret",
+    "google_secret_manager_secret_version", "google_spanner_database", "google_spanner_instance", "google_sql_database",
+    "google_sql_database_instance", "google_storage_bucket", "google_storage_bucket_object",
+]
+
+fn is_view(item: Item) -> bool { !is_nothing(item.was("view/0")) || !is_nothing(item.was("materialized_view/0")) }
+
+/// The provider deletes it only when nothing is in it.
+fn is_empty_only(item: Item) -> bool {
+    match item.change.kind {
+        "google_storage_bucket" => !bicuspid.json.is_true(item.change.before, "force_destroy"),
+        "google_bigquery_dataset" => !bicuspid.json.is_true(item.change.before, "delete_contents_on_destroy"),
+        _ => false,
+    }
+}
+
+fn data(mut case: Case, mut report: bicuspid.assess.Report) {
+    let abandoned: Vec<str> = []
+    for item in mut case.items {
+        let is_left = item.change.action is .Forget || deletes(item) && bicuspid.json.is(item.change.before, "deletion_policy", "ABANDON")
+        if is_left { abandoned.push(item.claim(.Settings)) }
+    }
+    say(mut report, .Note, bicuspid.assess.Said {
+        title: "Terraform の管理から外れるだけで、実物は残ります",
+        impact: "以後の変更や削除は、Terraform からはできません。",
+        action: "残った実物を誰が管理するかを決めておきます。",
+        evidence: move abandoned,
+        source: PROVIDER,
+    })
+    let replaced = case.whole(DATA, { item => item.change.action.replaces() && !is_view(item) && !is_empty_only(item) }, .DataDeleted)
+    let databases = case.whole(["google_sql_database_instance"], deletes, .DataDeleted)
+    let deleted = case.whole(DATA, { item => deletes(item) && !is_view(item) && !is_empty_only(item) }, .DataDeleted)
+    let only_when_empty = case.whole(DATA, { item => deletes(item) && is_empty_only(item) }, .DataDeleted)
+    if replaced.is_empty() && databases.is_empty() && deleted.is_empty() && only_when_empty.is_empty() {
+        report.pass("データを持つリソースは消えない")
+    }
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "作り直しのために、中のデータが消えます",
+        impact: "その場では変えられない項目を変えるため、いったん削除して空のものを作ります。",
+        action: "データを残すなら、別の名前で新しく作って移してから、古いものを消します。",
+        evidence: move replaced,
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "データベースを、自動バックアップごと削除します",
+        impact: "中のデータが消えます。自動バックアップも、残す設定をしていなければインスタンスと一緒に消えるため、後から戻せません。",
+        action: "使っている人がいないことを確かめます。データを残すなら、先に Cloud Storage へ書き出すか、最終バックアップを取ります。",
+        evidence: move databases,
+        source: SQL_SETTINGS,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "データが入ったリソースを削除します",
+        impact: "中のデータも一緒に消えます。",
+        action: "使っている人がいないこと、必要なデータの控えがあることを確かめます。",
+        evidence: move deleted,
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "空でなければ削除に失敗します",
+        impact: "中身が残っていると適用の途中で止まり、先に終わった変更だけが残ります。空なら消えます。",
+        action: "中身を確かめて、要らなければ先に空にします。",
+        evidence: move only_when_empty,
+        source: PROVIDER,
+    })
+    // A view holds no data, but whoever reads it notices.
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "BigQuery のビューがなくなります",
+        impact: "元のテーブルのデータは残りますが、このビューを使うクエリは失敗します。作り直しなら、その間だけです。",
+        action: "ビューを使っているものを確かめます。",
+        evidence: case.whole(["google_bigquery_table"], deletes, .Stopped),
+        source: PROVIDER,
+    })
+}
+
+fn helm_release(mut case: Case, mut report: bicuspid.assess.Report) {
+    let evidence: Vec<str> = []
+    for item in mut case.items {
+        if item.change.kind != "helm_release" { continue }
+        let paths = bicuspid.distinct([item.fields[i].path.clone() for i in item.open])
+        item.open.clear()
+        let line = item.claim(.Unexplained)
+        evidence.push(if paths.is_empty() { move line } else { "$line: ${std.text.join(paths, ", ")} が変わる" })
+    }
+    say(mut report, .Unknown, bicuspid.assess.Said {
+        title: "この plan は Helm リリースも変えます",
+        impact: "リリースの中身への影響は、この plan だけでは分かりません。",
+        action: "「変更」で、この plan の Helm リリースを開いて確かめます（コマンドでは bicuspid check --plan）。",
+        evidence: move evidence,
+    })
+}
+
+const RUNS: [str; 7] = [
+    "google_cloud_run_service", "google_cloud_run_v2_job", "google_cloud_run_v2_service", "google_compute_instance",
+    "google_container_cluster", "google_container_node_pool", "google_sql_database_instance",
+]
+
+/// Kinds that, when new, leave everything that exists as it is. Any other new
+/// resource may act on what runs: a policy, a route, a version that is picked
+/// up as the latest.
+fn is_apart(item: Item) -> bool {
+    let kind = item.change.kind
+    if kind.ends_with("_iam_member") || kind.starts_with("google_monitoring_") { return true }
+    if kind == "google_secret_manager_secret_version" { return false }
+    item.is_one_of(DATA) || item.is_one_of([
+        "google_bigquery_dataset_access", "google_bigquery_routine", "google_compute_address", "google_compute_backend_service",
+        "google_compute_firewall", "google_compute_forwarding_rule", "google_compute_global_address",
+        "google_compute_global_forwarding_rule", "google_compute_health_check", "google_compute_managed_ssl_certificate",
+        "google_compute_network", "google_compute_region_backend_service", "google_compute_region_health_check",
+        "google_compute_subnetwork", "google_dns_managed_zone", "google_dns_record_set", "google_logging_metric",
+        "google_logging_project_sink", "google_project_service", "google_service_account", "google_sql_user",
+    ])
+}
+
+const QUIET_FIELDS: [str; 10] = [
+    "description", "display_name", "labels", "terraform_labels", "effective_labels", "deletion_policy", "deletion_protection",
+    "force_destroy", "delete_contents_on_destroy", "timeouts",
+]
+
+/// What keeps a resource from being deleted, and the value that no longer does.
+const PROTECTIONS: [(str, str, bool); 4] = [
+    ("deletion_protection", "deletion_protection", false),
+    ("settings.deletion_protection_enabled", "settings/0/deletion_protection_enabled", false),
+    ("force_destroy", "force_destroy", true),
+    ("delete_contents_on_destroy", "delete_contents_on_destroy", true),
+]
+
+fn harmless(mut case: Case, mut report: bicuspid.assess.Report) {
+    // Nothing goes yet, but the next plan can delete it.
+    let unprotected: Vec<str> = []
+    for item in mut case.items {
+        for (field, path, danger) in PROTECTIONS {
+            let is_off = bicuspid.json.at(item.change.after, path) is .Some(value) && value.as_bool() is .Some(set) && set == danger
+            if is_off { unprotected.append_move(item.claim_fields([field.clone()], .Settings)) }
+        }
+    }
+    say(mut report, .Note, bicuspid.assess.Said {
+        title: "削除の保護が外れます",
+        impact: "この適用では何も消えません。次に削除や作り直しの plan を適用すると、止められずに消えます。",
+        action: "消すための準備でなければ、保護を付けたままにします。",
+        evidence: move unprotected,
+        source: PROVIDER,
+    })
+    for item in mut case.items {
+        let kind = item.change.kind
+        let is_new = item.change.action is .Create
+        if !kind.starts_with("google_") {
+            // These only keep values in the state.
+            let is_inert = kind.starts_with("random_") || kind.starts_with("tls_") || kind.starts_with("time_")
+            if is_inert && is_new { let _ = item.claim(.Settings) }
+            continue
+        }
+        let _ = item.claim_fields(QUIET_FIELDS, .Settings)
+        if kind == "google_container_cluster" { let _ = item.claim_fields(["notification_config", "cost_management_config"], .Settings) }
+        if !item.whole { continue }
+        if is_new && item.is_one_of(RUNS) {
+            // Something new next to what runs.
+            let _ = item.claim(.Started)
+        } else if is_new && is_apart(item) || item.change.action is .Import {
+            let _ = item.claim(.Settings)
+        }
+    }
+}
+
+fn unexplained(mut case: Case, mut report: bicuspid.assess.Report) {
+    let evidence: Vec<str> = []
+    for item in mut case.items {
+        if !item.whole && item.open.is_empty() { continue }
+        if item.whole {
+            evidence.push(if item.change.action is .Update { "${item.label()} を変更（どの項目が変わるかは plan に出ていない）" } else { item.claim(.Unexplained) })
+        }
+        item.explain(.Unexplained)
+        for i in item.open { evidence.push(item.show(i)) }
+    }
+    if evidence.is_empty() && !case.items.is_empty() && (case.items.all { item => !(item.effect is .Unexplained) }) {
+        report.pass("すべての変更の影響が分かっている")
+    }
+    say(mut report, .Unknown, bicuspid.assess.Said {
+        title: "Bicuspid が影響を知らない変更があります",
+        impact: "止まるもの、消えるものがあるかどうかを判断できません。",
+        action: "それぞれの公式ドキュメントで、動いているものへの影響を確かめます。",
+        evidence: move evidence,
+    })
+}

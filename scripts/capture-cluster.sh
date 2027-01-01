@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Records the raw answers of a cluster in which step 1 of an update has been
-# applied, for the tests of the programs themselves (crates/core/tests/cluster).
+# applied, for the tests of the programs themselves (fixtures/cluster).
 # Usage: capture-cluster.sh <context> <chart> <values of step 2>
 set -euo pipefail
 context=$1 chart=$2 next=$3
-to=$(cd "$(dirname "$0")/.." && pwd)/crates/core/tests/cluster
+to=$(cd "$(dirname "$0")/.." && pwd)/fixtures/cluster
 kube=(kubectl --context "$context" -n moqt)
 helm=(helm --kube-context "$context" -n moqt)
 "${kube[@]}" get deployments.apps,statefulsets.apps,daemonsets.apps,services,ingresses.networking.k8s.io -o json >"$to/workloads.json"

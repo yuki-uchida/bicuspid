@@ -1,0 +1,264 @@
+/// The small parts that every page is made of, in the colours of the picture.
+namespace bicuspid.app
+
+fn plain(size: f32, rgb: u32, face: u8 = ui.FACE_REGULAR) -> ui.Style {
+    ui.Style { font: ui.Font { size_pt: size, face, explicit_face: true }, color: .Some(bicuspid.app.pen.color(rgb)) }
+}
+
+/// One line, as long as it is.
+fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32 = 13.0, rgb: u32 = bicuspid.app.ink.TEXT, face: u8 = ui.FACE_REGULAR) {
+    v.text(key, text, v.style(plain(size, rgb, face)))
+}
+
+/// As many lines as it needs in the room there is.
+fn prose(mut v: ui.View<Msg>, key: str, text: str, size: f32 = 13.0, rgb: u32 = bicuspid.app.ink.TEXT, face: u8 = ui.FACE_REGULAR) {
+    v.text_box(key, text, .Fill, .Hug, v.style(plain(size, rgb, face)))
+}
+
+fn muted(mut v: ui.View<Msg>, key: str, text: str, size: f32 = 13.0) { prose(mut v, key, text, size, bicuspid.app.ink.FAINT) }
+
+fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+    say(mut v, key, text, 14.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+    v.describe_heading()
+}
+
+/// One line in `wide` points. What does not fit gives way at `cut`.
+fn cut(mut v: ui.View<Msg>, key: str, wide: f32, move word: bicuspid.app.pen.Word) {
+    let high = std.f32.ceil(word.size * 1.5)
+    v.stack(key, ui.Box.fixed(wide, high)) { mut v =>
+        v.describe_label(word.text)
+        let p = bicuspid.app.pen.Pen {}
+        p.row(bicuspid.app.flow.Rect.new(0.0, 0.0, wide, high), 0.0, [word.clone()])
+        p.show(mut v, wide, high)
+    }
+}
+
+fn icon(mut v: ui.View<Msg>, key: str, icon: bicuspid.app.icons.Icon, size: f32 = 16.0, rgb: u32 = bicuspid.app.ink.TEXT, turn: f32 = 0.0) {
+    v.stack(key, ui.Box.fixed(size, size)) { mut v =>
+        v.decorative()
+        let p = bicuspid.app.pen.Pen {}
+        p.icon(icon, bicuspid.app.ink.pt(0.0, 0.0), size, rgb, turn)
+        p.show(mut v, size, size)
+    }
+}
+
+@derive(Copy, Eq)
+enum Tone { Plain, Primary, Ghost }
+
+struct Button {
+    label: str = ""
+    /// What it does, when it has a sign only, or more than its label says.
+    name: str = ""
+    icon: Option<bicuspid.app.icons.Icon> = .None
+    tone: Tone = .Plain
+    is_small: bool = false
+    is_off: bool = false
+    /// Something is under way that it would start.
+    is_busy: bool = false
+}
+
+const PRIMARY: u32 = 0xe5e5e5
+
+fn button(mut v: ui.View<Msg>, key: str, b: Button, move msg: Msg) {
+    let is_off = b.is_off || b.is_busy
+    let ink = if b.tone is .Primary { bicuspid.app.ink.PAPER } else { bicuspid.app.ink.TEXT }
+    let fill = match b.tone { .Primary => PRIMARY, .Plain => 0x1f1f1f, .Ghost => bicuspid.app.ink.PAPER }
+    let over = match b.tone { .Primary => 0xffffff, _ => 0x303030 }
+    let (high, size, pad): (f32, f32, f32) = if b.is_small { (24.0, 12.0, 8.0) } else { (30.0, 13.0, 12.0) }
+    let style = v.style(ui.Style {
+        bg: if b.tone is .Ghost { .Some(ui.Color.clear()) } else { .Some(bicuspid.app.pen.color(fill)) },
+        hover_bg: if is_off { .None } else { .Some(bicuspid.app.pen.color(over)) },
+        border_w: if b.tone is .Plain { 1.0 } else { 0.0 },
+        border: .Some(bicuspid.app.pen.color(bicuspid.app.ink.LINE)),
+        radius: 6.0,
+        opacity: if is_off { 0.45 } else { 1.0 },
+        pad: ui.Insets.xy(if b.label == "" { (high - 14.0) / 2.0 } else { pad }, 0.0),
+    })
+    v.row(key, ui.Box { style, w: .Hug, h: .Fixed { pt: high }, gap: 6.0, align: .Center }) { mut v =>
+        if !is_off { v.on_click(msg.clone()) }
+        v.describe_label(if b.name == "" { b.label } else { b.name })
+        if b.is_busy { ui.kit.spinner(mut v, "busy", 14.0, bicuspid.app.pen.color(ink)) }
+        if b.icon is .Some(sign) { icon(mut v, "icon", sign, 14.0, ink) }
+        if b.label != "" { say(mut v, "label", b.label, size, ink, ui.FACE_MEDIUM) }
+    }
+}
+
+/// A few choices side by side, of which one is taken.
+fn choices(mut v: ui.View<Msg>, key: str, labels: Vec<str>, chosen: u64, icons: Vec<bicuspid.app.icons.Icon>, send: |u64| -> Msg) {
+    let frame = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.RAISED)), radius: 7.0, pad: ui.Insets.all(2.0), border_w: 1.0, border: .Some(bicuspid.app.pen.color(bicuspid.app.ink.LINE)) })
+    v.row(key, ui.Box { style: frame, w: .Hug, h: .Fixed { pt: 30.0 }, gap: 2.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let is_chosen = i == chosen
+            let style = v.style(ui.Style {
+                bg: .Some(if is_chosen { bicuspid.app.pen.color(0x3a3a3a) } else { ui.Color.clear() }),
+                hover_bg: .Some(bicuspid.app.pen.color(if is_chosen { 0x3a3a3a } else { bicuspid.app.ink.FILL })),
+                radius: 5.0,
+                pad: ui.Insets.xy(12.0, 0.0),
+            })
+            let msg = send(i)
+            v.row_ix(i, ui.Box { style, w: .Hug, h: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                v.on_click(msg.clone())
+                v.describe_label(labels[i])
+                v.describe_radio(is_chosen)
+                let ink = if is_chosen { bicuspid.app.ink.TEXT } else { bicuspid.app.ink.FAINT }
+                if i < icons.len() { icon(mut v, "icon", icons[i], 13.0, ink) }
+                say(mut v, "label", labels[i], 12.5, ink, ui.FACE_MEDIUM)
+            }
+        }
+    }
+}
+
+/// A box to tick. The one of `ui.kit` is red when it is ticked, and red means
+/// danger here.
+fn tick(mut v: ui.View<Msg>, key: str, label: str, is_on: bool, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 7.0, align: .Center, style: v.style(ui.Style { radius: 4.0 }) }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(label)
+        v.describe_switch(is_on)
+        let style = v.style(ui.Style {
+            bg: .Some(bicuspid.app.pen.color(if is_on { PRIMARY } else { bicuspid.app.ink.PAPER })),
+            border_w: 1.0,
+            border: .Some(bicuspid.app.pen.color(if is_on { PRIMARY } else { bicuspid.app.ink.FAINT })),
+            radius: 4.0,
+        })
+        v.stack("box", ui.Box { style, align: .Center, justify: .Center, ..ui.Box.fixed(16.0, 16.0) }) { mut v =>
+            if is_on { icon(mut v, "mark", .Check, 12.0, bicuspid.app.ink.PAPER) }
+        }
+        say(mut v, "label", label, 13.0)
+    }
+}
+
+/// One of `count` places on a line, to be dragged along. Not the one of
+/// `ui.kit`, for the same reason.
+fn scrubber(mut v: ui.View<Msg>, key: str, label: str, at: u64, count: u64, wide: f32, send: |u64| -> Msg) {
+    let knob: f32 = 14.0
+    let last = std.num.max(count, 1) - 1
+    let step = if last > 0 { (wide - knob) / last.to_f32() } else { 0.0 }
+    let x = step * at.to_f32()
+    v.stack(key, ui.Box.fixed(wide, 18.0)) { mut v =>
+        v.button_box("action", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }), send(std.num.min(at + 1, last)))
+        v.describe_label(label)
+        v.describe_u64(0, if last > 0 { at * 100 / last } else { 100 })
+        v.on_drag { event =>
+            if event.kind is .Cancel || step <= 0.0 { return .None }
+            let to = std.num.min(std.f32.round(std.f32.max(event.x - event.rect.x - knob / 2.0, 0.0) / step).to_u64(), last)
+            if to == at { .None } else { .Some(send(to)) }
+        }
+        v.on_key(.Left, ui.Mods {}, send(if at > 0 { at - 1 } else { 0 }))
+        v.on_key(.Right, ui.Mods {}, send(std.num.min(at + 1, last)))
+        v.on_key(.Home, ui.Mods {}, send(0))
+        v.on_key(.End, ui.Mods {}, send(last))
+        v.stack("drawing", ui.Box.fixed(wide, 18.0)) { mut v =>
+            v.decorative()
+            let p = bicuspid.app.pen.Pen {}
+            p.plate(bicuspid.app.flow.Rect.new(0.0, 7.0, wide, 4.0), 2.0, 0x404040)
+            p.plate(bicuspid.app.flow.Rect.new(0.0, 7.0, x + knob / 2.0, 4.0), 2.0, PRIMARY)
+            p.dot(bicuspid.app.ink.Pt { x: x + knob / 2.0, y: 9.0 }, knob / 2.0, 0xffffff)
+            p.show(mut v, wide, 18.0)
+        }
+    }
+}
+
+fn framed(edge: u32 = bicuspid.app.ink.LINE, fill: u32 = bicuspid.app.ink.PAPER, pad: f32 = 16.0) -> ui.Style {
+    ui.Style { bg: .Some(bicuspid.app.pen.color(fill)), border_w: 1.0, border: .Some(bicuspid.app.pen.color(edge)), radius: 8.0, pad: ui.Insets.all(pad) }
+}
+
+/// Words on a tint. They keep the ink of the page, so that the colour never
+/// carries the meaning alone.
+fn chip(mut v: ui.View<Msg>, key: str, text: str, rgb: u32) {
+    let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.on_paper(rgb, 0.18))), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0) })
+    v.row(key, ui.Box { style, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        dot(mut v, "dot", rgb, 6.0)
+        say(mut v, "text", text, 11.5)
+    }
+}
+
+fn dot(mut v: ui.View<Msg>, key: str, rgb: u32, size: f32) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(rgb)), radius: size / 2.0 }), ..ui.Box.fixed(size, size) })
+}
+
+fn mono(mut v: ui.View<Msg>, key: str, text: str, rgb: u32 = bicuspid.app.ink.TEXT) { prose(mut v, key, text, 11.5, rgb, ui.FACE_MONO) }
+
+/// A frame around what belongs together.
+fn card(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> (), edge: u32 = bicuspid.app.ink.LINE) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: v.style(framed(edge)) }) { mut v => body(mut v) }
+}
+
+/// The number of a finding, as it stands in the picture too.
+fn pin(mut v: ui.View<Msg>, key: str, number: u64, rgb: u32) {
+    v.stack(key, ui.Box.fixed(20.0, 20.0)) { mut v =>
+        v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 1.0, 18.0, 18.0), fill: bicuspid.app.pen.color(rgb), radius: 9.0, border_w: 0.0, border_color: ui.Color.clear() })
+        let p = bicuspid.app.pen.Pen {}
+        p.centred(bicuspid.app.flow.Rect.new(0.0, 0.0, 20.0, 20.0), bicuspid.app.pen.Word { text: "$number", size: 10.5, face: ui.FACE_SEMIBOLD, color: bicuspid.app.ink.PAPER })
+        p.show(mut v, 20.0, 20.0)
+    }
+}
+
+/// What nobody should miss.
+fn alert(mut v: ui.View<Msg>, key: str, rgb: u32, title: str, text: str) {
+    let style = v.style(framed(bicuspid.app.ink.on_paper(rgb, 0.5), bicuspid.app.ink.on_paper(rgb, 0.1), 10.0))
+    v.row(key, ui.Box { style, gap: 10.0 }) { mut v =>
+        icon(mut v, "icon", if rgb == bicuspid.app.ink.INFO { .Info } else { .TriangleAlert }, 16.0, rgb)
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            if title != "" { prose(mut v, "title", title, 13.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD) }
+            if text != "" { prose(mut v, "text", text, 12.5) }
+        }
+    }
+}
+
+/// Something with its name before it.
+fn fact(mut v: ui.View<Msg>, at: u64, name: str, value: str, wide: f32 = 88.0) {
+    v.row_ix(at, ui.Box { gap: 8.0 }) { mut v =>
+        v.text_box("name", name, .Fixed { pt: wide }, .Hug, v.style(plain(12.0, bicuspid.app.ink.FAINT)))
+        prose(mut v, "value", value, 12.0, bicuspid.app.ink.TEXT, ui.FACE_MONO)
+    }
+}
+
+/// Values before and after, one field in each row.
+fn field_rows(mut v: ui.View<Msg>, key: str, fields: Vec<bicuspid.diff.FieldChange>) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..fields.len() {
+            let field: view bicuspid.diff.FieldChange = fields[i]
+            v.col_ix(i, ui.Box { gap: 1.0 }) { mut v =>
+                prose(mut v, "path", field.path, 11.5, bicuspid.app.ink.FAINT, ui.FACE_MONO)
+                side(mut v, "before", "−", field.before, bicuspid.app.ink.BAD)
+                side(mut v, "after", "+", field.after, bicuspid.app.ink.GOOD)
+            }
+        }
+    }
+}
+
+fn side(mut v: ui.View<Msg>, key: str, sign: str, value: Option<str>, rgb: u32) {
+    let .Some(value) = value else { return }
+    v.row(key, ui.Box { gap: 6.0 }) { mut v =>
+        say(mut v, "sign", sign, 11.5, rgb, ui.FACE_MONO)
+        prose(mut v, "value", value, 11.5, bicuspid.app.ink.TEXT, ui.FACE_MONO)
+    }
+}
+
+/// How many columns of at least `wide` points fit, with `gap` between them.
+fn columns(room: f32, wide: f32, gap: f32) -> u64 { std.f32.max((room + gap) / (wide + gap), 1.0).to_u64() }
+
+fn action_color(action: bicuspid.diff.Action) -> u32 {
+    match action {
+        .Create => bicuspid.app.ink.GOOD,
+        .Update => bicuspid.app.ink.INFO,
+        .Delete | .Replace => bicuspid.app.ink.BAD,
+    }
+}
+
+fn step_mark(mut v: ui.View<Msg>, key: str, state: bicuspid.watch.StepState) {
+    match state {
+        .Waiting => icon(mut v, key, .Minus, 14.0, bicuspid.app.ink.FAINT),
+        .Doing => ui.kit.spinner(mut v, key, 14.0, bicuspid.app.pen.color(bicuspid.app.ink.INFO)),
+        .Done => icon(mut v, key, .CircleCheck, 14.0, bicuspid.app.ink.GOOD),
+        .DoneBadly => icon(mut v, key, .TriangleAlert, 14.0, bicuspid.app.ink.WARN),
+        .Unknown => icon(mut v, key, .EyeOff, 14.0, bicuspid.app.ink.UNKNOWN),
+        .Problem => icon(mut v, key, .CircleX, 14.0, bicuspid.app.ink.BAD),
+    }
+}
+
+/// A path as people write it, with `~` for the home folder.
+fn show_path(path: str, home: str) -> str {
+    if home != "" && (try path.strip_prefix(home)) is .Ok(rest) && rest.starts_with("/") { "~$rest" } else { path.clone() }
+}

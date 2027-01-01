@@ -1,0 +1,136 @@
+namespace bicuspid.recording
+
+/// Two real cutovers on a five-node cluster with real relays and 21 clients,
+/// recorded with `bicuspid watch --save`. In `moved` the clients reached the
+/// relays directly and got the GOAWAY; in `cut-off` they came through the shared
+/// address, which stopped forwarding before the GOAWAY arrived.
+fn file(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?
+}
+
+test "a recording that was cut short still opens" {
+    let moved = provide { std.sys.Host } { file("moved")? }
+    let whole = Recording.parse(moved)?
+    assert whole.ended is .Some(_)
+    // Bicuspid was closed: the last line is a look like the others.
+    let closed = moved[..std.text.rfind(moved, ENDED)?]
+    let recording = Recording.parse(closed)?
+    assert recording.states == whole.states
+    assert recording.ended is .None
+    // It was killed while it wrote.
+    let recording = Recording.parse(closed[..closed.len() - 40])?
+    assert recording.states.len() + 1 == whole.states.len()
+    assert recording.ended is .None
+    assert (try Recording.parse("${closed}broken\n$ENDED")) is .Err(_)
+    assert (try Recording.parse("")) is .Err(_)
+    assert (try Recording.parse("{}")) is .Err(_)
+}
+
+test "a recording holds no secret" {
+    for name in ["moved", "cut-off"] {
+        let text = provide { std.sys.Host } { file(name)? }
+        // The marks replace every value of a Secret and of a token variable.
+        assert text.contains("‹非表示:")
+        assert !text.contains("eyJ") && !text.contains("PRIVATE KEY")
+    }
+}
+
+test "a time nobody looked is told" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("seen.jsonl")?
+        let watch = Recording.parse(file("moved")?)?.watch()
+        let gap = Gap { since: watch.last.taken_at, reason: "接続できません\nstderr" }
+        let created = gap.since.plus_secs(3)
+        {
+            let recorder = Recorder.create(path, .None)?
+            defer (move recorder).finish("終わり")?
+            recorder.add(watch.last, true)?
+            watch.lose(gap.clone())
+            recorder.lose(gap)?
+            let state = watch.last.clone()
+            state.taken_at = state.taken_at.plus_secs(83)
+            state.pods.push(bicuspid.live.Pod { name: "moqt-relay-9", uid: "new", ready: false, created_at: .Some(created), ..state.pods[0].clone() })
+            let _ = watch.push(state)
+            recorder.add(watch.last, true)?
+        }
+
+        // The replay tells the same as the live view did.
+        let events = Recording.parse(std.sys.Fs.read_text(path)?)?.watch().events
+        assert events == watch.events[watch.events.len() - 2..].to_vec()
+        assert events[0].at == gap.since
+        assert events[0].text == "ここから 83 秒間は見ていません（接続できません）"
+        // With the time of the cluster, not of the look that found it.
+        assert events[1].at == created
+    }
+}
+
+test "a watch goes on after Bicuspid was closed" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join(FILE_NAME)?
+        assert !is_unfinished(folder.path())
+        let whole = Recording.parse(file("moved")?)?
+        let .Some(review) = whole.review else { assert false }
+        {
+            let recorder = Recorder.create(path, .Some(review))?
+            defer (move recorder).leave()
+            recorder.add(whole.states[0], true)?
+            // Not while another window writes it.
+            assert !is_unfinished(folder.path())
+            assert why_not(folder.path()) == "別の Bicuspid が、この記録に書いています"
+        }
+        assert is_unfinished(folder.path())
+        // It was killed while it wrote.
+        let text = std.sys.Fs.read_text(path)?
+        text.push("{\"taken_at\":\"2026")
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+
+        {
+            let (recorder, recording) = Recorder.resume(folder.path())?
+            defer (move recorder).finish("終わり")?
+            assert recording.review == whole.review
+            assert recording.states == whole.states[..1].to_vec()
+            for state in whole.states[1..] { recorder.add(state, true)? }
+        }
+        assert !is_unfinished(folder.path())
+        let again = Recording.parse(std.sys.Fs.read_text(path)?)?
+        assert again.states == whole.states
+        assert again.watch().is_finished()
+    }
+}
+
+/// Why nobody can go on with the recording.
+fn why_not(folder: str) -> str needs { std.sys.Fs } {
+    try {
+        let (recorder, _) = Recorder.resume(folder)?
+        (move recorder).leave()
+        ""
+    } catch { e => e.why.clone() }
+}
+
+test "a recording is never overwritten, and somebody can end it later" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join(FILE_NAME)?
+        {
+            let recorder = Recorder.create(path, .None)?
+            defer (move recorder).leave()
+            recorder.add(Recording.parse(file("moved")?)?.states[0], true)?
+        }
+        let before = std.sys.Fs.read_text(path)?
+        let refused = try {
+            (move Recorder.create(path, .None)?).leave()
+            ""
+        } catch { e => e.why.clone() }
+        assert refused.starts_with("$path に記録できません（すでにあるファイルには書きません）")
+        assert std.sys.Fs.read_text(path)? == before
+
+        close(folder.path(), "終わり")?
+        assert Recording.parse(std.sys.Fs.read_text(path)?)?.ended == .Some("終わり")
+        assert !is_unfinished(folder.path())
+    }
+}

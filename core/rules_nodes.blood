@@ -1,0 +1,230 @@
+/// The rules about where Pods can run.
+namespace bicuspid.rules
+
+/// How many Pods of a workload fit on these nodes: one on each, and spread as
+/// `minDomains` asks.
+/// ponytail: Pods of other workloads count towards the spread too; that only
+/// matters when the zones have an uneven number of nodes.
+fn places(workload: bicuspid.topology.Workload, nodes: Vec<view bicuspid.live.Node>) -> u64 {
+    let .Some(min_zones) = workload.min_zones else { return nodes.len() }
+    let zones = bicuspid.Named<u64> {}
+    for node in nodes {
+        let .Some(zone) = node.zone else { continue }
+        let count = zones.get(zone) ?? 0
+        zones.set(zone, count + 1)
+    }
+    if zones.len() == 0 { return 0 }
+    let fewest = zones.all.fold(std.u64.MAX) { least, one => std.num.min(least, one.1) }
+    if zones.len() < min_zones { fewest = 0 }
+    zones.all.fold(0) { sum, one => sum + std.num.min(one.1, fewest + 1) }
+}
+
+/// What a node must have to take a Pod of this workload.
+fn conditions(workload: bicuspid.topology.Workload) -> str {
+    let found = ["${one.0}=${one.1}" for one in workload.node_selector.all]
+    if workload.requests != (bicuspid.live.Resources {}) { found.push("${workload.requests}") }
+    if workload.min_zones is .Some(zones) { found.push("$zones ゾーン以上に分散") }
+    if found.is_empty() { "条件なし" } else { std.text.join(found, "、") }
+}
+
+fn accepts(node: bicuspid.live.Node, workload: bicuspid.topology.Workload) -> bool { node.takes(workload.node_selector, workload.requests) }
+
+fn choices(nodes: Vec<bicuspid.live.Node>, workload: bicuspid.topology.Workload) -> u64 { nodes.count { node => accepts(node, workload) } }
+
+struct Need {
+    workload: view bicuspid.topology.Workload
+    count: u64
+    /// The nodes of its own Pods, when they come back one by one.
+    own: Vec<str>
+    /// The first new Pod has to come before an old one goes.
+    needs_room: bool
+}
+
+/// A node with a Pod of this workload on it.
+struct Taken { by: view bicuspid.topology.Workload, node: str }
+
+/// The nodes that Pods of a workload are on.
+fn nodes_of(c: Context, id: bicuspid.Id) -> Vec<str> {
+    let found: Vec<str> = []
+    let .Some(live) = c.live() else { return found }
+    for pod in live.pods_of(id) {
+        if pod.node is .Some(node) { found.push(node.clone()) }
+    }
+    bicuspid.distinct(move found)
+}
+
+fn needs(c: Context) -> Vec<Need> from { c } {
+    let found: Vec<Need> = []
+    for new in c.after.running() {
+        if !new.is_one_per_node() || new.id.kind == "DaemonSet" { continue }
+        let old = c.before.workload(new.id)
+        let restarts = old is .Some(old) && bicuspid.phase.is_replaced(old, new)
+        let runs: u64 = if !restarts && old is .Some(old) { old.replicas } else { 0 }
+        if new.replicas <= runs { continue }
+        found.push(Need {
+            workload: new,
+            count: new.replicas - runs,
+            own: if restarts { nodes_of(c, new.id) } else { [] },
+            needs_room: restarts && new.rollout is .Rolling { unavailable: 0, .. },
+        })
+    }
+    found
+}
+
+/// A workload whose Pods keep apart needs a node for each, those about to stop
+/// included. One that restarts Pod by Pod gives its node back first.
+fn nodes(c: Context, mut report: bicuspid.assess.Report) {
+    let needs = needs(c)
+    if needs.is_empty() { return }
+    let .Some(live) = c.live() else { return }
+    let nodes = match live.nodes {
+        .Known(nodes) => nodes,
+        .Unavailable(reason) => {
+            let evidence = [need.workload.id.name.clone() for need in needs]
+            evidence.push(reason.clone())
+            report.add(.Unknown, bicuspid.assess.Said {
+                title: "ノードの空きを確かめていません",
+                impact: "1 ノードに 1 台だけ置くものは、合うノードが足りないと Pending になります。",
+                action: "ノードを見られる人に、空きを確認してもらいます。",
+                evidence,
+                source: KUBERNETES,
+            })
+            return
+        }
+    }
+    let taken: Vec<Taken> = []
+    for one in c.before.running() {
+        for node in nodes_of(c, one.id) { taken.push(Taken { by: one, node: node.clone() }) }
+    }
+    for one in c.after.running() {
+        for node in nodes_of(c, one.id) { taken.push(Taken { by: one, node: node.clone() }) }
+    }
+    let stranded: Vec<str> = []
+    let short: Vec<str> = []
+    let can_be_made = false
+    // The one with the fewest choices picks first.
+    needs.sort_by { a, b => choices(nodes, a.workload).cmp(choices(nodes, b.workload)) }
+    for need in needs {
+        let workload = need.workload
+        // Its own nodes first.
+        let fitting: Vec<view bicuspid.live.Node> = []
+        let others: Vec<view bicuspid.live.Node> = []
+        for i in 0..nodes.len() {
+            let .Some(node) = nodes.get_view(i) else { continue }
+            if !accepts(node, workload) { continue }
+            if need.own.contains(node.name) {
+                fitting.push(node)
+            } else if !taken.any({ one => one.node == node.name && workload.avoids(one.by) }) {
+                others.push(node)
+            }
+        }
+        let is_full = others.is_empty()
+        for node in others { fitting.push(node) }
+        let fits = if need.needs_room && is_full { 0 } else { places(workload, fitting) }
+        if fits < need.count {
+            let line = "${workload.id.name}: 必要 ${need.count} ノード、置けるノード ${fits}（条件: ${conditions(workload)}）"
+            // Fewer than run now: the change itself takes the place away.
+            let is_lost = fits < std.num.min(need.own.len(), need.count) && c.before.serves(workload.id)
+            if is_lost && !need.needs_room {
+                if makes_nodes(workload) { can_be_made = true }
+                stranded.push(line)
+            } else {
+                short.push(line)
+            }
+        }
+        for i in 0..std.num.min(need.count, fitting.len()) { taken.push(Taken { by: workload, node: fitting[i].name.clone() }) }
+    }
+    if stranded.is_empty() && short.is_empty() { report.pass("1 ノードに 1 台だけ置くものにも、ノードの数が足りている") }
+    if stranded.len() > 0 {
+        report.add(if can_be_made { .Unknown } else { .Stop }, bicuspid.assess.Said {
+            title: if can_be_made { "入れ替わる Pod を置けるノードが、いまはありません" } else { "入れ替わる Pod を、置けるノードがありません" },
+            impact: "Pod は 1 台ずつ作り直されます。止まった 1 台が Pending のまま戻らず、入れ替えはそこで止まります。1 台だけで動いているものは、つながらなくなります。",
+            action: if can_be_made {
+                "条件に合うノードが自動で作られることを確かめます。別の Workload を立ててから入口を切り替えると、いまの Pod を止めずに確かめられます。"
+            } else {
+                "合うノードを先に用意するか、別の Workload を立ててから入口を切り替えます。"
+            },
+            evidence: stranded,
+            source: KUBERNETES,
+        })
+    }
+    if short.len() > 0 {
+        report.add(.Caution, bicuspid.assess.Said {
+            title: "Pod を置くノードが足りません",
+            impact: "1 ノードに 1 台だけ置く決まりがあります。ノードが自動で増えないと Pending のまま起動せず、入れ替えは進みません。",
+            action: "ノードプールの自動スケールの上限を確かめるか、先にノードを増やします。",
+            evidence: short,
+            source: KUBERNETES,
+        })
+    }
+}
+
+/// GKE makes nodes for a compute class when a Pod asks for one, and what the
+/// template tolerates is more than `Node.takes` knows.
+fn makes_nodes(workload: bicuspid.topology.Workload) -> bool {
+    workload.node_selector.has("cloud.google.com/compute-class")
+        || bicuspid.json.at(workload.template, "spec/tolerations") is .Some(all) && all.is_array()
+}
+
+/// What a Pod needs to come back, where nobody can tell from here whether it
+/// gets it.
+fn new_demands(c: Context, mut report: bicuspid.assess.Report) {
+    let images: Vec<str> = []
+    let classes: Vec<str> = []
+    for old in c.before.running() {
+        images.append_move(old.images())
+        classes.append_move(old.storage_classes())
+    }
+    let demands: Vec<str> = []
+    let safe: Vec<str> = []
+    for one in c.replaced() {
+        let new = one.new
+        let name = new.id.name
+        if !c.before.serves(new.id) { continue }
+        // The old Pods stay until a new one is Ready.
+        let is_safe = !new.is_stateful() && new.rollout is .Rolling { surge, .. } && surge > 0 && left_over(new) > 0 && new.has_readiness_probe()
+        if is_safe {
+            safe.push(name.clone())
+            continue
+        }
+        if !one.old.requests.holds(new.requests) { demands.push("$name: 要求が ${one.old.requests} → ${new.requests}") }
+        for image in new.images() {
+            let runs_somewhere = c.live() is .Some(live) && live.pods.any({ pod => pod.ready && pod.image == image })
+            if !images.contains(image) && !runs_somewhere { demands.push("$name: まだ動いたことのないイメージ $image") }
+        }
+        for class in new.storage_classes() {
+            if !classes.contains(class) { demands.push("$name: ディスクの StorageClass $class") }
+        }
+    }
+    if safe.len() > 0 { report.pass("新しい Pod が起動しなくても、${join(safe)} の前の Pod が残る") }
+    if demands.is_empty() { return }
+    report.add(.Unknown, bicuspid.assess.Said {
+        title: "入れ替わった Pod が起動できるかを、確かめきれていません",
+        impact: "起動できないと、止めた Pod の分が戻らず、入れ替えはそこで止まります。",
+        action: "イメージがレジストリにあること、ノードの残りの容量、StorageClass の名前を確かめます。別の Workload を立ててから入口を切り替えると、いまの Pod を止めずに確かめられます。",
+        evidence: demands,
+        source: KUBERNETES,
+    })
+}
+
+/// Whether some node takes the new Pods, when what they ask for changes.
+/// `nodes` says it for those that keep apart.
+fn placement(c: Context, mut report: bicuspid.assess.Report) {
+    let .Some(live) = c.live() else { return }
+    let lost: Vec<str> = []
+    for new in c.fresh() {
+        if new.is_one_per_node() { continue }
+        if c.before.workload(new.id) is .Some(old) && old.replicas > 0 && old.node_selector == new.node_selector && old.requests == new.requests { continue }
+        if live.nodes is .Known(nodes) && nodes.any({ node => accepts(node, new) }) { continue }
+        lost.push("${new.id}（条件: ${conditions(new)}）")
+    }
+    if lost.is_empty() { return }
+    if live.nodes.reason() is .Some(reason) { lost.push(reason.to_owned()) }
+    report.add(.Unknown, bicuspid.assess.Said {
+        title: "置けるノードが見あたらない Pod があります",
+        impact: "合うノードがないと、新しい Pod は Pending のまま起動しません。1 台で動くものは、その間止まります。",
+        action: "nodeSelector とリソースの要求を、kubectl get nodes --show-labels と見比べます。ノードが自動で作られる場合は、作れる条件かを確かめます。",
+        evidence: lost,
+        source: KUBERNETES,
+    })
+}

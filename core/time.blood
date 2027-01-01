@@ -1,0 +1,37 @@
+namespace bicuspid
+
+/// A moment. In JSON it is as RFC 3339 has it.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Time { pub ns: i64 }
+
+impl std.Show for Time {
+    fn show(x: Self, mut s: str) { s.push(std.time.format_rfc3339(std.time.Timestamp { ns: x.ns })) }
+}
+
+pub fn Time.parse(text: str) -> Option<Time> {
+    let at = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return .None }
+    .Some(Time { ns: at.ns })
+}
+
+pub fn Time.now() -> Time needs { std.sys.Clock } { Time { ns: std.sys.Clock.wall().ns } }
+
+/// Whole seconds from `earlier` to this.
+pub fn Time.secs_since(t: Time, earlier: Time) -> i64 { (t.ns - earlier.ns) / 1000000000 }
+
+pub fn Time.plus_secs(t: Time, secs: i64) -> Time { Time { ns: t.ns + secs * 1000000000 } }
+
+impl std.Json for Time {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json("$x", mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        let .Some(time) = Time.parse(text) else {
+            fail std.json.Bad { at: start, field: .None, expected: "a time", found: .Str }
+        }
+        time
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a time", found: .Missing }
+    }
+}

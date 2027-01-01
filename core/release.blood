@@ -1,0 +1,133 @@
+/// The `helm_release` in a Terraform plan, as `helm template` can render it.
+namespace bicuspid.release
+
+/// What `helm template` needs to render what Terraform would apply. The files
+/// may hold secrets: they are only for the owner, and go with `folder`.
+pub struct Inputs {
+    pub chart: str
+    pub values: Vec<str>
+    /// The flag and its value.
+    pub set: Vec<(str, str)>
+    /// The plan changes something besides the release.
+    pub plan_has_more: bool
+    /// Where the values were written. Whoever has it removes it.
+    pub folder: Option<str>
+}
+
+/// `text` is `terraform show -json` of the plan that ran in `dir`.
+pub fn inputs(text: str, dir: str, name: str, r#namespace: str, temp: str) -> Inputs needs { std.sys.Fs, std.sys.Random } fails { bicuspid.Trouble } {
+    let plan = bicuspid.tf.parse_shown(text)?
+    let changing = [one for one in bicuspid.json.list(plan, "resource_changes") if !is_idle(one)]
+    let at = changing.find_index { one =>
+        bicuspid.json.is(one, "type", "helm_release") && (is_release(one, "change/after", name, r#namespace) || is_release(one, "change/before", name, r#namespace))
+    }
+    let .Some(at) = at else { fail bicuspid.Trouble { why: "この plan に Helm リリース $name（namespace ${r#namespace}）の変更はありません" } }
+    let change = changing[at]
+    let after = bicuspid.json.at(change, "change/after")
+    let .Some(after) = after else { fail deleted(name) }
+    if !after.is_object() { fail deleted(name) }
+    if bicuspid.json.at(change, "change/after_unknown") is .Some(unknown) { check_known(unknown)? }
+    check_settings(after)?
+    let .Some(chart) = bicuspid.json.owned(after, "chart") else { fail bicuspid.Trouble { why: "helm_release に chart がありません" } }
+    if !bicuspid.json.text_of(after, "repository").is_empty() || chart.contains("://") {
+        fail bicuspid.Trouble { why: "リポジトリにあるチャート $chart には対応していません。同じ版を手元に取得し、設定の chart と values で bicuspid check を実行してください" }
+    }
+    let folder = new_folder(temp)?
+    let files: Vec<File> = []
+    let values: Vec<str> = []
+    for one in bicuspid.json.list(after, "values") {
+        let .Some(content) = one.as_str() else { fail bicuspid.Trouble { why: "values が文字列ではありません" } }
+        let path = "$folder/values-${values.len()}.yaml"
+        values.push(path.clone())
+        files.push(File { path: move path, content: move content })
+    }
+    let set: Vec<(str, str)> = []
+    // `set_list` before `set`, the order the provider applies them in.
+    for entry in bicuspid.json.list(after, "set_list") {
+        let items = [item.as_str() ?? "" for item in bicuspid.json.list(entry, "value") if item.is_str()]
+        set.push(("--set", "${text_of(entry, "name")?}={${std.text.join(items, ",")}}"))
+    }
+    for entry in bicuspid.json.list(after, "set") {
+        let flag = match bicuspid.json.text_of(entry, "type") { "string" => "--set-string", "literal" => "--set-literal", _ => "--set" }
+        set.push((flag, "${text_of(entry, "name")?}=${text_of(entry, "value")?}"))
+    }
+    let secrets: u64 = 0
+    for entry in bicuspid.json.list(after, "set_sensitive") {
+        // Through a file, because everyone on the machine can list arguments.
+        let path = "$folder/secret-$secrets"
+        files.push(File { path: path.clone(), content: text_of(entry, "value")? })
+        set.push(("--set-file", "${text_of(entry, "name")?}=$path"))
+        secrets += 1
+    }
+    write(folder, files)?
+    Inputs { chart: std.path.join(dir, chart), values: move values, set: move set, plan_has_more: changing.len() > 1, folder: .Some(folder) }
+}
+
+fn deleted(name: str) -> bicuspid.Trouble { bicuspid.Trouble { why: "この plan は Helm リリース $name を削除します" } }
+
+fn is_idle(change: std.json.Value) -> bool {
+    let actions = bicuspid.json.list(change, "change/actions")
+    actions.len() == 1 && (match actions[0].as_str() ?? "" { "no-op" | "read" => true, _ => false })
+}
+
+fn is_release(change: std.json.Value, side: str, name: str, r#namespace: str) -> bool {
+    let .Some(values) = bicuspid.json.at(change, side) else { return false }
+    bicuspid.json.is(values, "name", name) && (bicuspid.json.text(values, "namespace") ?? "default") == r#namespace
+}
+
+fn check_known(unknown: std.json.Value) fails { bicuspid.Trouble } {
+    for field in ["values", "set", "set_list", "set_sensitive", "chart", "version"] {
+        if unknown.get_view(field) is .Some(mark) && has_true(mark) { fail bicuspid.Trouble { why: "$field が適用後に決まるため、チャートを展開できません" } }
+    }
+}
+
+fn has_true(value: std.json.Value) -> bool {
+    match value {
+        .Bool { value } => value,
+        .List { items } => {
+            for i in 0..items.len() { if has_true(items.get(i)) { return true } }
+            false
+        }
+        .Object { values, .. } => {
+            for i in 0..values.len() { if has_true(values.get(i)) { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// What `helm template` alone cannot do.
+fn check_settings(after: std.json.Value) fails { bicuspid.Trouble } {
+    for (field, why) in [
+        ("reuse_values", "前の revision の values に重ねる設定"),
+        ("postrender", "チャートの出力を書き換える設定"),
+        ("set_wo", "plan に値が残らない設定"),
+    ] {
+        let .Some(value) = after.get_view(field) else { continue }
+        let is_used = value.as_bool() is .Some(true) || (value.is_object() || value.is_array()) && value.len() > 0
+        if is_used { fail bicuspid.Trouble { why: "helm_release の $field（$why）には対応していません" } }
+    }
+}
+
+fn text_of(entry: std.json.Value, field: str) -> str fails { bicuspid.Trouble } {
+    bicuspid.json.owned(entry, field) ?? fail bicuspid.Trouble { why: "helm_release の set に $field がありません" }
+}
+
+struct File { path: str, content: str }
+
+/// A name nobody can guess, so that nobody has put something there before.
+fn new_folder(temp: str) -> str needs { std.sys.Random } fails { bicuspid.Trouble } {
+    let random = std.sys.Random.bytes(16) catch { e => fail bicuspid.Trouble { why: "一時フォルダを作れません: $e" } }
+    std.path.join(temp, "bicuspid-${std.enc.hex_str(random)}")
+}
+
+/// Only for the owner. When it fails, nothing stays behind.
+fn write(folder: str, files: Vec<File>) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    std.sys.Fs.create_dir_mode(folder, 448) catch { e => fail bicuspid.Trouble.of_io(e).during("一時フォルダを作れません") }
+    try {
+        for file in files { std.sys.Fs.write(file.path, std.bytes.of_str(file.content))? }
+    } catch { e => {
+        let _ = try std.sys.Fs.remove_tree(folder)
+        fail bicuspid.Trouble.of_io(e)
+    } }
+}

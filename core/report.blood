@@ -1,0 +1,150 @@
+/// A review as text for a terminal, Markdown for a pull request, and HTML, for
+/// people without the app.
+namespace bicuspid.report
+
+/// The version in `package.blood`.
+pub const VERSION: str = "0.1.0"
+
+pub fn text(review: bicuspid.review.Review) -> str needs { std.sys.Clock } {
+    let out = "${review.title}: ${review.verdict.label()}\n\n"
+    for fact in review.facts { out.push("  ${fact.name}: ${fact.text}\n") }
+    out.push("\n${review.headline}\n  ${review.summary}\n  次: ${review.next}\n")
+    if review.way_back is .Some(way_back) { out.push("  戻すとき: $way_back\n") }
+    for level in bicuspid.assess.LEVELS {
+        for finding in review.findings {
+            if finding.level != level { continue }
+            out.push("\n[${level.label()}] ${finding.title}\n")
+            out.push("  影響: ${finding.impact}\n")
+            out.push("  対応: ${finding.action}\n")
+            for evidence in finding.evidence { out.push("  根拠: $evidence\n") }
+            if finding.source is .Some(source) { out.push("  出典: $source\n") }
+        }
+    }
+    if !review.passed.is_empty() {
+        out.push("\n確認できたこと\n")
+        for check in review.passed { out.push("  ✓ ${check.title}\n") }
+    }
+    if !review.changes.is_empty() {
+        out.push("\n変わるもの（${review.changes.len()} 件）\n")
+        for change in review.changes { out.push("  ${change.action.label()} ${change.target} … ${change.effect.label()}\n") }
+    }
+    out
+}
+
+fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Keeps a value from ending a table cell or starting markup.
+fn cell(text: str) -> str {
+    escape(text).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+}
+
+pub fn markdown(review: bicuspid.review.Review, record: Option<view bicuspid.record.Record>) -> str needs { std.sys.Clock } {
+    let out = "## ${review.title}: ${review.verdict.label()}\n\n"
+    for fact in review.facts { out.push("- ${fact.name}: ${cell(fact.text)}\n") }
+    out.push("\n### ${cell(review.headline)}\n\n${cell(review.summary)}  \n次: ${cell(review.next)}\n")
+    if review.way_back is .Some(way_back) { out.push("\n戻すとき: $way_back\n") }
+    if !review.findings.is_empty() {
+        out.push("\n### 確認すること\n\n| 重さ | 内容 | 影響 | 対応 | 根拠 |\n| --- | --- | --- | --- | --- |\n")
+        for finding in review.findings {
+            let evidence = std.text.join([cell(one) for one in finding.evidence], "<br>")
+            out.push("| ${finding.level.label()} | ${cell(finding.title)} | ${cell(finding.impact)} | ${cell(finding.action)} | $evidence |\n")
+        }
+    }
+    if !review.changes.is_empty() {
+        out.push("\n### 変わるもの\n\n| 操作 | 対象 | 影響 |\n| --- | --- | --- |\n")
+        for change in review.changes { out.push("| ${change.action.label()} | ${cell(change.target)} | ${change.effect.label()} |\n") }
+    }
+    if record is .Some(record) {
+        out.push("\n### 確認の記録\n\n- 確認した人: ${cell(record.reviewer)}\n- 確認した日時: ${bicuspid.review.time(record.reviewed_at)}\n- Bicuspid: $VERSION\n")
+        for item in record.acknowledged { out.push("- [x] ${cell(item)}\n") }
+        out.push("\n```sh\n${record.command}\n```\n")
+    }
+    out
+}
+
+pub fn html(review: bicuspid.review.Review, record: Option<view bicuspid.record.Record>) -> str needs { std.sys.Clock } {
+    let tone = match review.verdict { .Stop => "stop", .Review => "review", .Clear | .NoChange => "clear" }
+    let body = "<h1>${escape(review.title)}</h1><p class=\"verdict $tone\">${review.verdict.label()}</p><dl>"
+    for fact in review.facts { body.push("<dt>${fact.name}</dt><dd>${escape(fact.text)}</dd>") }
+    body.push("</dl><h2>${escape(review.headline)}</h2><p>${escape(review.summary)}</p><p>次: ${escape(review.next)}</p>")
+    if review.way_back is .Some(way_back) { body.push("<p>戻すとき: $way_back</p>") }
+    if !review.pods.is_empty() {
+        body.push("<table><tr><th>Pod</th><th>ワークロード</th><th>どうなるか</th></tr>")
+        for pod in review.pods {
+            body.push("<tr><td><code>${escape(pod.pod)}</code></td><td>${escape(pod.workload.name)}</td><td>${pod.fate.label()}</td></tr>")
+        }
+        body.push("</table>")
+    }
+    if !review.findings.is_empty() { body.push("<h2>確認すること</h2>") }
+    for finding in review.findings { put_finding(finding, mut body) }
+    if !review.passed.is_empty() {
+        body.push("<h2>確認できたこと</h2><ul>")
+        for check in review.passed { body.push("<li>${escape(check.title)}</li>") }
+        body.push("</ul>")
+    }
+    if !review.changes.is_empty() { body.push("<h2>変わるもの</h2>") }
+    for change in review.changes { put_change(change, mut body) }
+    if record is .Some(record) {
+        body.push("<h2>確認の記録</h2><dl><dt>確認した人</dt><dd>${escape(record.reviewer)}</dd><dt>確認した日時</dt><dd>${bicuspid.review.time(record.reviewed_at)}</dd><dt>Bicuspid</dt><dd>$VERSION</dd></dl><ul>")
+        for item in record.acknowledged { body.push("<li>${escape(item)}</li>") }
+        body.push("</ul><pre>${escape(record.command)}</pre>")
+    }
+    "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>${escape(review.title)}</title><style>$STYLE</style><main>$body</main></html>\n"
+}
+
+fn put_finding(finding: bicuspid.assess.Finding, mut body: str) {
+    let class = match finding.level { .Stop => "stop", .Unknown => "unknown", .Caution => "review", .Note => "note" }
+    body.push("<section class=\"finding $class\"><h3><span>${finding.level.label()}</span> ${escape(finding.title)}</h3><p>${escape(finding.impact)}</p><p><b>対応</b> ${escape(finding.action)}</p>")
+    if !finding.evidence.is_empty() {
+        body.push("<ul>")
+        for evidence in finding.evidence { body.push("<li><code>${escape(evidence)}</code></li>") }
+        body.push("</ul>")
+    }
+    if finding.source is .Some(source) { body.push("<p class=\"source\">出典: ${escape(source)}</p>") }
+    body.push("</section>")
+}
+
+fn put_change(change: bicuspid.review.Row, mut body: str) {
+    body.push("<details><summary>${change.action.label()} <code>${escape(change.target)}</code> … ${change.effect.label()}</summary><table><tr><th>項目</th><th>変更前</th><th>変更後</th></tr>")
+    for field in change.fields {
+        body.push("<tr><td><code>${escape(field.path)}</code></td><td>${escape(field.before ?? "なし")}</td><td>${escape(field.after ?? "なし")}</td></tr>")
+    }
+    body.push("</table></details>")
+}
+
+/// `--format json`. The command is no part of it: only a record has one.
+pub fn json(review: bicuspid.review.Review) -> str {
+    let members: Vec<(str, str)> = [
+        ("tool", std.json.encode(review.tool)),
+        ("title", std.json.encode(review.title)),
+        ("environment", std.json.encode(review.environment)),
+        ("production", std.json.encode(review.production)),
+        ("taken_at", std.json.encode(review.taken_at)),
+        ("verdict", std.json.encode(review.verdict)),
+        ("facts", "[${std.text.join(["[${std.json.encode(fact.name)},${std.json.encode(fact.text)}]" for fact in review.facts], ",")}]"),
+        ("headline", std.json.encode(review.headline)),
+        ("summary", std.json.encode(review.summary)),
+        ("next", std.json.encode(review.next)),
+        ("way_back", std.json.encode(review.way_back)),
+        ("findings", std.json.encode(review.findings)),
+        ("passed", std.json.encode(review.passed)),
+        ("pods", std.json.encode(review.pods)),
+        ("changes", std.json.encode(review.changes)),
+        ("inputs", std.json.encode(review.inputs)),
+    ]
+    "{${std.text.join(["\"${one.0}\":${one.1}" for one in members], ",")}}"
+}
+
+const STYLE: str = std.text.join([
+    ":root{color-scheme:light dark;--stop:#c62828;--review:#b26a00;--unknown:#6a4fb3;--clear:#2e7d32;--note:#546e7a}",
+    "body{font:15px/1.7 system-ui,'Hiragino Sans','Noto Sans JP',sans-serif;margin:0}main{max-width:60rem;margin:auto;padding:2rem 1.25rem}",
+    "h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:2rem}h3{font-size:1rem;margin:0}",
+    ".verdict{font-size:1.25rem;font-weight:700}.verdict.stop{color:var(--stop)}.verdict.review{color:var(--review)}.verdict.clear{color:var(--clear)}",
+    "dl{display:grid;grid-template-columns:max-content 1fr;gap:.1rem 1rem}dt{opacity:.7}dd{margin:0;overflow-wrap:anywhere}",
+    "table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #8884;padding:.35rem .6rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}",
+    ".finding{border-left:4px solid var(--note);padding:.6rem 1rem;margin:.8rem 0;background:#8881}",
+    ".finding.stop{border-color:var(--stop)}.finding.review{border-color:var(--review)}.finding.unknown{border-color:var(--unknown)}",
+    ".finding p,.finding ul{margin:.3rem 0}.source{opacity:.7;font-size:.85rem}code,pre{font-family:ui-monospace,monospace;font-size:.88em}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem;background:#8882}",
+], "")

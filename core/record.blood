@@ -1,0 +1,59 @@
+/// Who understood what before a change was applied.
+namespace bicuspid.record
+
+@derive(Eq, std.Json)
+pub struct Record {
+    pub reviewer: str
+    pub reviewed_at: bicuspid.Time
+    pub change: str
+    pub inputs: Vec<bicuspid.collect.InputDigest>
+    pub acknowledged: Vec<str>
+    pub command: str
+}
+
+/// The points a person has ticked off, by `Finding.key`.
+pub struct Acknowledged { pub keys: Vec<str> = [] }
+
+pub fn Acknowledged.toggle(mut a: Acknowledged, finding: bicuspid.assess.Finding) {
+    let key = finding.key()
+    if a.keys.contains(key) { a.keys.retain { one => one != key } } else { a.keys.push(move key) }
+}
+
+pub fn Acknowledged.contains(a: Acknowledged, finding: bicuspid.assess.Finding) -> bool { a.keys.contains(finding.key()) }
+
+pub fn Acknowledged.missing(a: Acknowledged, review: bicuspid.review.Review) -> u64 {
+    review.findings.fold(0) { n, finding => if finding.level.needs_ack() && !a.contains(finding) { n + 1 } else { n } }
+}
+
+/// What a person still has to do before `approve`, apart from the inputs, which
+/// take time to read.
+pub fn open_point(review: bicuspid.review.Review, acknowledged: Acknowledged, reviewer: str) -> Option<str> {
+    if review.verdict is .Stop { return .Some("「停止」の項目があるため適用できません") }
+    if review.verdict is .NoChange { return .Some("適用する変更がありません") }
+    if review.command is .Err(trouble) { return .Some(trouble.why.clone()) }
+    let missing = acknowledged.missing(review)
+    if missing > 0 { return .Some("確認していない項目が $missing 件あります") }
+    if reviewer.trim().is_empty() { .Some("確認した人の名前を入れてください") } else { .None }
+}
+
+/// The record, or why there is none yet. The command is only handed out here.
+pub fn approve(review: bicuspid.review.Review, acknowledged: Acknowledged, reviewer: str) -> Record needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    if open_point(review, acknowledged, reviewer) is .Some(why) { fail bicuspid.Trouble { why } }
+    if bicuspid.collect.changed_input(review.inputs) is .Some(why) { fail bicuspid.Trouble { why: "$why。確認し直してください" } }
+    let command = match review.command {
+        .Ok(command) => command.clone(),
+        .Err(trouble) => fail bicuspid.Trouble { why: trouble.why.clone() },
+    }
+    let points: Vec<str> = []
+    for finding in review.findings {
+        if finding.level.needs_ack() { points.push(finding.title.clone()) }
+    }
+    Record {
+        reviewer: reviewer.trim(),
+        reviewed_at: bicuspid.Time.now(),
+        change: review.headline.clone(),
+        inputs: review.inputs.clone(),
+        acknowledged: move points,
+        command: move command,
+    }
+}

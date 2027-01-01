@@ -1,0 +1,311 @@
+/// The rules about who gets in: exposure, permissions, networks and addresses.
+namespace bicuspid.tf.judge
+
+const SUBNETS: str = "VPC ドキュメント「Create and manage VPC networks」"
+
+/// The fields of a resource that say who may connect or read.
+fn openings(kind: str) -> Vec<str> {
+    match kind {
+        "google_compute_firewall" => ["source_ranges"],
+        "google_cloud_run_v2_service" | "google_cloud_run_service" => ["ingress", "invoker_iam_disabled"],
+        "google_sql_database_instance" => ["settings.ip_configuration.authorized_networks"],
+        "google_container_cluster" => ["master_authorized_networks_config"],
+        "google_bigquery_dataset" => ["access"],
+        "google_storage_bucket_acl" => ["role_entity", "predefined_acl"],
+        _ => {
+            if kind.ends_with("_iam_member") { return ["member"] }
+            if kind.ends_with("_iam_binding") { return ["members"] }
+            if kind.ends_with("_iam_policy") { return ["policy_data"] }
+            if kind.ends_with("_access_control") || kind.ends_with("_dataset_access") || kind.ends_with("_object_acl") {
+                return ["entity", "special_group", "iam_member", "role_entity", "predefined_acl"]
+            }
+            []
+        }
+    }
+}
+
+fn is_open(value: std.json.Value) -> bool {
+    match value {
+        .Str { value: text } => {
+            // `policy_data` is JSON in a string.
+            if text.starts_with("{") { return (try std.json.Value.parse(text)).ok() is .Some(nested) && is_open(nested) }
+            let who = bicuspid.topology.after(text, ":")
+            if who == "allUsers" || who == "allAuthenticatedUsers" { return true }
+            match text { "0.0.0.0/0" | "::/0" | "INGRESS_TRAFFIC_ALL" | "publicRead" | "publicReadWrite" => true, _ => false }
+        }
+        .List { items } => {
+            for i in 0..items.len() { if is_open(items.get(i)) { return true } }
+            false
+        }
+        .Object { values, .. } => {
+            for i in 0..values.len() { if is_open(values.get(i)) { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn is_public(field: str, value: std.json.Value) -> bool { is_open(value) || field == "invoker_iam_disabled" && value.as_bool() is .Some(true) }
+
+/// The same for a value as `FieldChange` shows it.
+fn is_shown_public(field: str, shown: Option<str>) -> bool {
+    let .Some(text) = shown else { return false }
+    is_public(field, (try std.json.Value.parse(text)).ok() ?? .Str(text.clone()))
+}
+
+/// A firewall rule that lets nothing in.
+fn denies(item: Item) -> bool {
+    let after = item.change.after
+    item.change.kind == "google_compute_firewall" && (bicuspid.json.is(after, "direction", "EGRESS") || bicuspid.json.list(after, "allow").is_empty())
+}
+
+fn goes_public(field: bicuspid.diff.FieldChange, openings: [str]) -> bool {
+    bicuspid.diff.under_any(field.path, openings) && is_shown_public(field.path, field.after) && !is_shown_public(field.path, field.before)
+}
+
+fn exposure(mut case: Case, mut report: bicuspid.assess.Report) {
+    let evidence: Vec<str> = []
+    for item in mut case.items {
+        let openings = openings(item.change.kind)
+        if openings.is_empty() || denies(item) { continue }
+        if item.change.action is .Create {
+            // A nested block is a list with one entry.
+            let after = item.change.after
+            let opens = openings.any { field => bicuspid.json.at(after, field.replace(".", "/0/")) is .Some(value) && is_public(field, value) }
+            if opens { evidence.push(item.claim(.Settings)) }
+            continue
+        }
+        let opened = [i for i in 0..item.fields.len() if goes_public(item.fields[i], openings)]
+        for i in opened { evidence.push(item.show(i)) }
+        item.open.retain { i => !opened.contains(i) }
+    }
+    if evidence.is_empty() { report.pass("インターネット全体に新しく公開されるものはない") }
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "インターネット全体に公開されます",
+        impact: "誰でも接続できるようになります。",
+        action: "公開するつもりのものだけか、アプリ側の認証があるかを確かめます。",
+        evidence: move evidence,
+        source: PROVIDER,
+    })
+    // What opened is claimed above; closing is worth a look too.
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "接続を受け付ける範囲が変わります",
+        impact: "範囲から外れた接続元は、つながらなくなります。",
+        action: "今の接続元が、変更後の範囲に入っていることを確かめます。",
+        evidence: case.fields(["google_cloud_run_v2_service", "google_cloud_run_service", "google_sql_database_instance"], [
+            "ingress", "settings.ip_configuration.authorized_networks", "settings.ip_configuration.ipv4_enabled",
+        ], .Settings),
+        source: PROVIDER,
+    })
+}
+
+/// How much a role gives away: the whole project, or all of one service.
+fn weight(role: str) -> Option<bicuspid.assess.Level> {
+    let last = bicuspid.topology.after(role, "/").to_owned()
+    let name = bicuspid.topology.after(last, ".").to_owned()
+    match name {
+        "owner" | "editor" | "projectIamAdmin" | "securityAdmin" | "serviceAccountAdmin" | "serviceAccountKeyAdmin" | "serviceAccountTokenCreator" => .Some(.Caution),
+        _ => if std.text.ascii_lower_str(name).ends_with("admin") { .Some(.Note) } else { .None },
+    }
+}
+
+/// The members of each role of one `_iam_*` resource.
+fn grants(values: std.json.Value) -> bicuspid.Named<Vec<str>> {
+    let found = bicuspid.Named<Vec<str>> {}
+    add_grant(values, mut found)
+    if bicuspid.json.text(values, "policy_data") is .Some(text) && (try std.json.Value.parse(text)).ok() is .Some(policy) {
+        for binding in bicuspid.json.list(policy, "bindings") { add_grant(binding, mut found) }
+    }
+    found
+}
+
+fn add_grant(binding: std.json.Value, mut found: bicuspid.Named<Vec<str>>) {
+    let .Some(role) = bicuspid.json.text(binding, "role") else { return }
+    let members: Vec<str> = match found.get(role) { .Some(had) => had.to_owned(), .None => [] }
+    for member in bicuspid.json.list(binding, "members") {
+        if member.as_str() is .Some(member) { members.push(member) }
+    }
+    if bicuspid.json.owned(binding, "member") is .Some(member) { members.push(member) }
+    found.set(role.to_owned(), bicuspid.distinct(move members))
+}
+
+fn access(mut case: Case, mut report: bicuspid.assess.Report) {
+    let strong: Vec<str> = []
+    let admins: Vec<str> = []
+    let whole_list: Vec<str> = []
+    let lost: Vec<str> = []
+    for item in mut case.items {
+        let kind = item.change.kind
+        if kind.contains("_iam_") {
+            let had = grants(item.change.before)
+            for (role, members) in grants(item.change.after).all {
+                let .Some(weight) = weight(role) else { continue }
+                let new = [member.clone() for member in members if !(had.get(role) is .Some(had) && had.contains(member))]
+                if new.is_empty() && !members.is_empty() { continue }
+                let whom = if new.is_empty() { "適用するまで分からない相手" } else { std.text.join(new, "、") }
+                let line = "${item.label()}: $role を $whom に"
+                if weight is .Caution { strong.push(move line) } else { admins.push(move line) }
+            }
+        }
+        let is_list = kind.ends_with("_iam_policy") || kind.ends_with("_iam_binding")
+        if !is_list && !kind.ends_with("_iam_member") && kind != "google_service_account" { continue }
+        let lines = item.claim_fields(["members", "member", "policy_data", "role", "condition"], .Settings)
+        if item.whole && (deletes(item) || is_list) { lines.push(item.claim(.Settings)) }
+        if is_list { whole_list.append_move(move lines) } else { lost.append_move(move lines) }
+    }
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "強い権限を渡します",
+        impact: "渡した相手は、動いているものを止めたり、データを読んだり消したりできます。",
+        action: "渡す相手が正しく、もっと狭い役割では足りないことを確かめます。",
+        evidence: move strong,
+        source: PROVIDER,
+    })
+    say(mut report, .Note, bicuspid.assess.Said {
+        title: "サービスの管理者の権限を渡します",
+        impact: "渡した相手は、そのサービスのものを変えたり消したりできます。",
+        action: "渡す相手が正しいことを確かめます。",
+        evidence: move admins,
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "権限の一覧を丸ごと置き換えます",
+        impact: "_iam_binding と _iam_policy は、書いていない相手の権限を消します。ほかで付けた権限もなくなります。",
+        action: "今の権限の一覧と見比べて、消えて困る相手がいないことを確かめます。",
+        evidence: move whole_list,
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "権限がなくなります",
+        impact: "この権限で動いているものは、アクセスを拒否されるようになります。",
+        action: "使っているサービスや人がいないことを確かめます。",
+        evidence: move lost,
+        source: PROVIDER,
+    })
+    let users = ["google_sql_user"]
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "データベースのパスワードが変わります",
+        impact: "前のパスワードのままのアプリは、次の接続から失敗します。",
+        action: "アプリに渡すパスワードも同時に変わることを確かめます。",
+        evidence: case.fields(users, ["password", "password_wo", "password_wo_version"], .Settings),
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "データベースのユーザーがなくなります",
+        impact: "このユーザーで接続しているアプリは、次の接続から失敗します。",
+        action: "使っているアプリがないことを確かめます。",
+        evidence: case.whole(users, deletes, .Settings),
+        source: PROVIDER,
+    })
+}
+
+fn network(mut case: Case, mut report: bicuspid.assess.Report) {
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "ネットワークがなくなります",
+        impact: "この上で動くものが残っていると削除は失敗し、作り直しでは上のものも道連れになります。",
+        action: "先にこのネットワークを使うものを移すか消してから、別の plan で行います。",
+        evidence: case.whole(["google_compute_network", "google_compute_subnetwork"], deletes, .Stopped),
+        source: PROVIDER,
+    })
+    say(mut report, .Note, bicuspid.assess.Said {
+        title: "サブネットの範囲が広がります",
+        impact: "通信は途切れません。一度広げた範囲は元に戻せません。",
+        action: "元の範囲を書いたファイアウォールや、GKE の接続元の許可も広げます。",
+        evidence: case.fields(["google_compute_subnetwork"], ["ip_cidr_range"], .Settings),
+        source: SUBNETS,
+    })
+    let firewall = ["google_compute_firewall"]
+    let rules = case.whole(firewall, { item => deletes(item) || denies(item) }, .Closed)
+    rules.append_move(case.fields(firewall, [
+        "source_ranges", "source_tags", "target_tags", "allow", "deny", "direction", "disabled", "priority", "destination_ranges",
+        "source_service_accounts", "target_service_accounts",
+    ], .Filtered))
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "ファイアウォールの許可が変わります",
+        impact: "許可から外れた通信は、すぐに届かなくなります。",
+        action: "使っているポートとプロトコル（TCP・UDP）が、変更後も許可されることを確かめます。",
+        evidence: move rules,
+        source: PROVIDER,
+    })
+    // Which traffic a rule, a route or a policy catches depends on the others
+    // around it, so nobody can tell from the plan alone.
+    let paths: Vec<str> = []
+    for item in mut case.items {
+        let decides = item.change.kind.contains("firewall_policy") || item.change.kind.contains("security_policy") || item.is_one_of([
+            "google_compute_route", "google_compute_router", "google_compute_router_nat", "google_compute_router_peer",
+            "google_compute_network_peering",
+        ])
+        if !decides { continue }
+        if item.whole {
+            paths.push(item.claim(.Unexplained))
+        } else {
+            item.explain(.Unexplained)
+            for i in std.mem.take(mut item.open) { paths.push(item.show(i)) }
+        }
+    }
+    say(mut report, .Unknown, bicuspid.assess.Said {
+        title: "通信の許可や経路が変わります",
+        impact: "拒否の規則や経路は、動いているものの通信をすぐに止めることがあります。止まるかどうかは、優先順位とほかの規則で決まるため、Bicuspid は判断できません。",
+        action: "入口のポートへの通信、ロードバランサーのヘルスチェック（35.191.0.0/16、130.211.0.0/22 など）、Pod とノードの範囲が、変更後も通ることを確かめます。",
+        evidence: move paths,
+        source: "VPC ドキュメント「Firewall policies」「Routes」",
+    })
+    let records = ["google_dns_record_set"]
+    let names = case.whole(records, deletes, .Settings)
+    names.append_move(case.fields(records, ["rrdatas", "ttl", "routing_policy", "type"], .Settings))
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "DNS の向き先が変わります",
+        impact: "新しい接続は新しい向き先に行きます。前の答えは、TTL が過ぎるまで使われ続けます。",
+        action: "新しい向き先が今つながることを確かめ、古い側は TTL が過ぎるまで残します。",
+        evidence: move names,
+        source: PROVIDER,
+    })
+}
+
+/// The Service or Ingress that has this address now.
+fn user_of(live: bicuspid.live.Live, ip: str) -> Option<bicuspid.Id> {
+    for object in live.objects.all {
+        let has_address = object.id.kind == "Service" || object.id.kind == "Ingress"
+        if has_address && live.addresses(object.id).contains(ip) { return .Some(object.id.clone()) }
+    }
+    .None
+}
+
+fn address(mut case: Case, mut report: bicuspid.assess.Report) {
+    let used: Vec<str> = []
+    let unknown: Vec<str> = []
+    let free: Vec<str> = []
+    for item in mut case.items {
+        if !item.whole || !item.is_one_of(["google_compute_address", "google_compute_global_address"]) || !deletes(item) { continue }
+        let ip = bicuspid.json.owned(item.change.before, "address") ?? "IP 不明"
+        let line = "${item.claim(.Stopped)}: $ip"
+        let .Some(live) = case.live else {
+            unknown.push(move line)
+            continue
+        }
+        match user_of(live, ip) {
+            .Some(id) => used.push("$line を $id が使っている"),
+            .None => free.push(move line),
+        }
+    }
+    say(mut report, .Stop, bicuspid.assess.Said {
+        title: "このリリースが使っている IP アドレスを手放します",
+        impact: "使用中なら削除は失敗します。手放せた場合は、同じ IP は二度と取れず、クライアントはつながらなくなります。",
+        action: "この IP を使う Service や Ingress と DNS を、先に新しい IP へ移します。",
+        evidence: move used,
+        source: PROVIDER,
+    })
+    say(mut report, .Unknown, bicuspid.assess.Said {
+        title: "IP アドレスを手放します",
+        impact: "使っているものがあるかどうかを、Bicuspid は確かめられていません。",
+        action: "DNS とロードバランサーで、この IP を使っていないことを確かめます。",
+        evidence: move unknown,
+        source: PROVIDER,
+    })
+    say(mut report, .Caution, bicuspid.assess.Said {
+        title: "IP アドレスを手放します",
+        impact: "このリリースは使っていません。同じ IP は二度と取れません。",
+        action: "DNS や、ほかのシステムの許可リストに残っていないことを確かめます。",
+        evidence: move free,
+        source: PROVIDER,
+    })
+}

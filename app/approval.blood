@@ -1,0 +1,158 @@
+/// Hands out the command of a review, and goes on with the watch of a change.
+namespace bicuspid.app
+
+const REVIEW: str = "確認.json"
+
+/// The folder of a change: when it was approved, and for which environment.
+const STAMP: str = "%Y%m%d-%H%M%S"
+
+fn file_part(name: str) -> str { name.replace("/", "-").replace("\\", "-") }
+
+fn local(at: bicuspid.Time) -> std.time.DateTime needs { std.sys.Clock } {
+    let moment = std.time.Timestamp { ns: at.ns }
+    std.time.local(moment) catch { std.sys.IoError { .. } => std.time.utc(moment) }
+}
+
+/// Hands out the command, and records what happens from now on.
+fn Space.approve(mut s: Space, mut tapes: Tapes, reviewer: str, records: str) needs { std.sys.Fs, std.sys.Clock } {
+    let is_under_way = s.is_under_way()
+    let .Ready(reviewed) = std.mem.replace(mut s.reviewed, .Idle) else { return }
+    let done = try s.begin(mut tapes, mut reviewed, reviewer, records, is_under_way)
+    if done is .Err(trouble) { reviewed.refused = .Some(trouble.why.clone()) }
+    s.reviewed = .Ready(move reviewed)
+}
+
+fn Space.begin(mut s: Space, mut tapes: Tapes, mut reviewed: Reviewed, reviewer: str, records: str, is_under_way: bool) needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    if reviewed.stale is .Some(stale) { fail bicuspid.Trouble { why: "$stale。確認し直してください" } }
+    // Before `approve` compares them with what was reviewed.
+    let sums = try bicuspid.collect.checksums(reviewed.review.inputs)
+    let record = bicuspid.record.approve(reviewed.review, reviewed.acknowledged, reviewer)?
+    if is_under_way && !reviewed.replaces {
+        reviewed.replaces = true
+        return
+    }
+    let stamp = std.time.format_civil(local(record.reviewed_at), STAMP)
+    let folder = std.path.join(records, "$stamp-${file_part(reviewed.review.environment)}")
+    // Without a record nobody can tell later who accepted what.
+    create_private_folder(records)?
+    let recorder = keep(folder, reviewed, mut record, move sums) catch {
+        bicuspid.Trouble { why } => fail bicuspid.Trouble { why: "記録を残せないため、コマンドを出しません。$why" }
+    }
+    s.stop_following(mut tapes, "次の変更を見守り始めたので、ここで終わっています")
+    s.follow = .Some(Follow { since: record.reviewed_at, folder })
+    tapes.all.push(Tape { space: s.id, recorder: move recorder })
+    if s.watch.take() is .Some(watch) {
+        watch.expect(reviewed.release())
+        tapes.add(mut s, watch.last, true)
+        s.watch = .Some(move watch)
+    }
+    s.watched = .Some(Watched.of(reviewed))
+    s.unfinished = .None
+    reviewed.refused = .None
+    reviewed.record = .Some(move record)
+}
+
+/// Writes down what was accepted, and opens the recording.
+fn keep(folder: str, reviewed: Reviewed, mut record: bicuspid.record.Record, move sums: Result<str, bicuspid.Trouble>) -> bicuspid.recording.Recorder needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    let sums = sums?
+    create_new_folder(folder)?
+    let file = std.path.join(folder, "確認した入力.sha256")
+    write_private(file, sums)?
+    record.command = bicuspid.collect.guarded(record.command, file, record.inputs)
+    write_private(std.path.join(folder, "確認の記録.md"), bicuspid.report.markdown(reviewed.review, .Some(record)))?
+    write_private(std.path.join(folder, REVIEW), reviewed.saved.json())?
+    bicuspid.recording.Recorder.create(std.path.join(folder, bicuspid.recording.FILE_NAME), reviewed.release())?
+}
+
+/// What will be reviewed.
+fn Space.change(s: Space) -> bicuspid.collect.Change fails { bicuspid.Trouble } {
+    let .Some(environment) = s.environment else { fail bicuspid.Trouble { why: "保存した確認です" } }
+    if s.draft.kind is .Upgrade {
+        return .Upgrade(bicuspid.collect.Upgrade { chart: environment.chart.clone(), values: s.draft.values.clone() })
+    }
+    bicuspid.reader.change_of_plan(environment, s.draft.plan)?
+}
+
+/// When the change of a folder was approved, and for which environment.
+struct Approved { at: bicuspid.Time, environment: str }
+
+fn approved(folder: str) -> Option<Approved> needs { std.sys.Clock } {
+    let name = std.path.file_name(folder) catch { std.NotFound { .. } => return .None }
+    if name.len() < 16 || name.byte(8) != '-' || name.byte(15) != '-' { return .None }
+    let numbers: Vec<i64> = []
+    for part in [(0u64, 4u64), (4, 6), (6, 8), (9, 11), (11, 13), (13, 15)] {
+        for at in part.0..part.1 {
+            if !std.text.is_ascii_digit(name.byte(at)) { return .None }
+        }
+        numbers.push(name[part.0..part.1].clone().parse_i64() catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
+    }
+    let date = std.time.parse_date("${name[0..4]}-${name[4..6]}-${name[6..8]}") catch { std.Malformed { .. } => return .None }
+    if numbers[3] > 23 || numbers[4] > 59 || numbers[5] > 59 { return .None }
+    let civil = std.time.days_from_civil(date) * 86400 + numbers[3] * 3600 + numbers[4] * 60 + numbers[5]
+    // The offset of that moment, which is known only with the offset.
+    let secs = civil - offset(civil)
+    .Some(Approved { at: bicuspid.Time { ns: (civil - offset(secs)) * 1000000000 }, environment: name[16..].clone() })
+}
+
+/// Seconds that the clock on the wall is ahead of UTC.
+fn offset(secs: i64) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: secs * 1000000000 }) catch { std.sys.IoError { .. } => 0 }
+}
+
+/// The last change of this environment, when its watch ended with Bicuspid.
+fn unfinished(records: str, environment: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let last = ""
+    let all = std.sys.Fs.list(records) catch { std.sys.IoError { .. } => return .None }
+    for one in all {
+        if approved(one.name) is .Some(approved) && approved.environment == file_part(environment) && one.name > last { last = one.name.clone() }
+    }
+    let folder = std.path.join(records, last)
+    if last != "" && bicuspid.recording.is_unfinished(folder) { .Some(folder) } else { .None }
+}
+
+/// A watch that ended with Bicuspid, up to the last look on the disk.
+linear struct Resumed {
+    follow: Follow
+    watch: bicuspid.watch.Watch
+    reviewed: Reviewed
+    recorder: bicuspid.recording.Recorder
+}
+
+const WAS_CLOSED: str = "Bicuspid が動いていませんでした"
+
+fn Resumed.open(folder: str) -> Resumed needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    let .Some(approved) = approved(folder) else { fail bicuspid.Trouble { why: "記録のフォルダではありません" } }
+    let (recorder, recording) = bicuspid.recording.Recorder.resume(folder)?
+    errdefer recorder.leave()
+    let saved: Saved = match recording.review {
+        .Some(review) => .Release(review.clone()),
+        .None => .Plan(bicuspid.tf.Snapshot.parse(read(std.path.join(folder, REVIEW))?)?),
+    }
+    let watch = recording.watch()
+    let gap = bicuspid.recording.Gap { since: watch.last.taken_at, reason: WAS_CLOSED }
+    recorder.lose(gap)?
+    watch.lose(move gap)
+    Resumed {
+        follow: Follow { since: approved.at, folder: folder.clone() },
+        watch: move watch,
+        reviewed: Reviewed.of(move saved, .File),
+        recorder: move recorder,
+    }
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail bicuspid.Trouble.of_io(e).during("$path を開けません") }
+    str.from_utf8(bytes) catch { std.Malformed { .. } => fail bicuspid.Trouble { why: "$path を開けません: UTF-8 ではありません" } }
+}
+
+/// Goes on with the watch that ended with Bicuspid.
+fn Space.resume(mut s: Space, mut tapes: Tapes, move resumed: Resumed) {
+    let Resumed { follow, watch, reviewed, recorder } = move resumed
+    tapes.all.push(Tape { space: s.id, recorder: move recorder })
+    s.watch = .Some(move watch)
+    s.follow = .Some(move follow)
+    s.show(move reviewed)
+    s.unfinished = .None
+    s.lost = .None
+    s.read_at = .None
+}

@@ -1,0 +1,15 @@
+namespace bicuspid
+
+test "names are in order, and the last one with a name counts" {
+    let read = std.json.decode<Named<u64>>(r#"{"b":2,"a":1,"b":3}"#)?
+    assert std.json.encode(read) == r#"{"a":1,"b":3}"#
+    assert read.get("b") is .Some(n) && n == 3
+    assert read.get("c") is .None
+}
+
+@derive(std.Json) struct Seen { at: Time, then: Option<Time> }
+
+test "a time" {
+    let text = r#"{"at":"2026-12-29T01:02:03.12Z","then":null}"#
+    assert std.json.encode(std.json.decode<Seen>(text)?) == text
+}

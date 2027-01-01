@@ -1,0 +1,280 @@
+/// Reads one environment: its cluster, and what a change would do to it.
+namespace bicuspid.reader
+
+pub struct Reader { pub tools: view bicuspid.exec.Tools, pub environment: view bicuspid.config.Environment }
+
+fn Reader.target(r: Reader) -> bicuspid.exec.Target {
+    bicuspid.exec.Target { context: r.environment.context.clone(), r#namespace: r.environment.r#namespace.clone(), release: r.environment.release.clone() }
+}
+
+fn Reader.ask(r: Reader, query: bicuspid.exec.Query) -> str needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    r.tools.run(r.target(), query)?
+}
+
+fn fetched<T>(move r: Result<T, bicuspid.Trouble>) -> bicuspid.Fetched<T> {
+    match move r { .Ok(value) => .Known(move value), .Err(e) => .Unavailable(e.why) }
+}
+
+fn said(answer: Result<str, bicuspid.Trouble>) -> str fails { bicuspid.Trouble } {
+    match answer { .Ok(text) => text.clone(), .Err(e) => fail e.clone() }
+}
+
+/// The API server behind the context, refused when it is not the one the
+/// configuration pins.
+pub fn Reader.server(r: Reader) -> str needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    let context = r.environment.context.clone()
+    let said = r.ask(.Server) catch { e => fail e.during("kubeconfig に context $context がありません") }
+    let server = said.trim().clone()
+    if r.environment.server is .Some(expected) && without_slash(expected) != without_slash(server) {
+        fail bicuspid.Trouble { why: "接続先が設定と違います。設定は $expected、kubeconfig の $context は $server です" }
+    }
+    server
+}
+
+fn without_slash(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[..end].clone()
+}
+
+pub fn Reader.live(r: Reader) -> bicuspid.live.Live needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    let _ = r.server()?
+    let taken_at = bicuspid.Time.now()
+    r.live_of(taken_at, r.tools.run_all(r.target(), CLUSTER))?
+}
+
+/// What `live_of` reads, in this order.
+const CLUSTER: [bicuspid.exec.Query; 4] = [.HelmStatus, .Workloads, .Pods, .Nodes]
+
+fn Reader.live_of(r: Reader, taken_at: bicuspid.Time, answers: [Result<str, bicuspid.Trouble>]) -> bicuspid.live.Live needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    let salt = r.tools.salt
+    let pods = bicuspid.Manifests.parse_kubectl(said(answers[2])?, salt)?
+    let objects = bicuspid.Manifests.parse_kubectl(said(answers[1])?, salt)?.of_release(r.environment.release)
+    let release = match answers[0] {
+        .Ok(text) => bicuspid.live.Release.parse_status(text, salt)?,
+        .Err(e) if e.why.contains("release: not found") => bicuspid.live.Release.not_installed(),
+        .Err(e) => fail e.clone(),
+    }
+    let nodes = fetched(try nodes(answers[3]))
+    let load: Option<bicuspid.live.Load> = match r.environment.load {
+        .Some(source) => .Some(bicuspid.live.Load {
+            name: source.name(),
+            is_rate: source.is_rate(),
+            counts: fetched(try r.counts(source, pods)),
+        }),
+        .None => .None,
+    }
+    bicuspid.live.Live { taken_at, release, pods: bicuspid.live.Pod.of(objects, pods), objects: move objects, nodes, load }
+}
+
+fn nodes(answer: Result<str, bicuspid.Trouble>) -> Vec<bicuspid.live.Node> fails { bicuspid.Trouble } {
+    bicuspid.live.Node.parse_list(said(answer)?)?
+}
+
+fn Reader.counts(r: Reader, source: bicuspid.config.LoadSource, pods: bicuspid.Manifests) -> bicuspid.Named<bicuspid.live.Count> needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    match source {
+        .Prometheus { service, query, .. } => bicuspid.live.parse_prometheus(r.ask(.Prometheus { service: service.clone(), query: query.clone() })?)?,
+        .MoqWasm => {
+            for one in pods.of_kind("Pod") {
+                if !is_redis(one.value) || !bicuspid.live.Pod.parse(one.id.name, one.value).serves() { continue }
+                return bicuspid.live.parse_registry(r.ask(.RelayRegistry { pod: one.id.name.clone() })?)?
+            }
+            fail bicuspid.Trouble { why: "Redis の Pod が動いていません（リレー 1 台の構成では使われません）" }
+        },
+    }
+}
+
+fn is_redis(pod: std.json.Value) -> bool {
+    bicuspid.json.at(pod, "metadata/labels") is .Some(labels) && labels.get_view("app.kubernetes.io/name") is .Some(name) && name.as_str_view() is .Some(name) && name == "redis"
+}
+
+/// Everything `helm template` is given.
+struct Rendering {
+    chart: str
+    values: Vec<str>
+    /// The flag and its value.
+    set: Vec<(str, str)>
+    digests: Vec<bicuspid.collect.InputDigest>
+    plan_has_more: bool = false
+    plan_is_latest: Option<bicuspid.Fetched<bool>> = .None
+}
+
+pub fn Reader.review(r: Reader, change: bicuspid.collect.Change) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bicuspid.Trouble } {
+    let server = r.server()?
+    match change {
+        .Upgrade(with) => {
+            // The chart's defaults alone are never what a team runs.
+            if with.values.is_empty() && with.set.is_empty() {
+                fail bicuspid.Trouble { why: "values がありません。設定に書くか -f で指定してください" }
+            }
+            // The digests are taken first, so that an edit in between shows.
+            let digests: Vec<bicuspid.collect.InputDigest> = [bicuspid.collect.InputDigest.of(with.chart)?]
+            for path in with.values { digests.push(bicuspid.collect.InputDigest.of(path)?) }
+            let kept = bicuspid.collect.Upgrade {
+                chart: with.chart.clone(),
+                values: with.values.clone(),
+                // `--set` can carry a secret.
+                set: [bicuspid.collect.hide_assignment(one, r.tools.salt) for one in with.set],
+            }
+            let rendering = Rendering { chart: with.chart.clone(), values: with.values.clone(), set: [("--set", one.clone()) for one in with.set], digests }
+            r.snapshot(server, .Upgrade(kept), rendering)?
+        },
+        .Terraform(with) => {
+            let digest = bicuspid.collect.InputDigest.of(with.plan)?
+            let text = r.read_plan(with.settings, with.plan)?
+            let release = bicuspid.release.inputs(text, with.settings.dir, r.environment.release, r.environment.r#namespace, r.tools.temp)?
+            defer remove(release.folder)
+            let rendering = Rendering {
+                chart: release.chart.clone(),
+                values: release.values.clone(),
+                set: release.set.clone(),
+                digests: [digest, bicuspid.collect.InputDigest.of(release.chart)?],
+                plan_has_more: release.plan_has_more,
+                plan_is_latest: .Some(r.is_latest(with.settings, with.plan)),
+            }
+            r.snapshot(server, change.clone(), rendering)?
+        },
+    }
+}
+
+fn remove(folder: Option<str>) needs { std.sys.Fs } {
+    if folder is .Some(path) { let _ = try std.sys.Fs.remove_tree(path) }
+}
+
+fn Reader.snapshot(r: Reader, server: str, move change: bicuspid.collect.Change, rendering: Rendering) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    let salt = r.tools.salt
+    let live = r.live_of(bicuspid.Time.now(), r.tools.run_all(r.target(), CLUSTER))?
+    let queries: Vec<bicuspid.exec.Query> = [.HelmTemplate { chart: rendering.chart.clone(), values: rendering.values.clone(), set: rendering.set.clone() }]
+    if live.release.revision > 0 { queries.push(.HelmManifest) }
+    let answers = r.tools.run_all(r.target(), queries)
+    let before = if answers.len() > 1 { bicuspid.Manifests.parse_yaml(said(answers[1])?, salt)? } else { bicuspid.Manifests {} }
+    let text = said(answers[0]) catch { e => fail e.during("この values でチャートを展開できません") }
+    let rendered = bicuspid.Rendered.parse(text, salt)?
+    let secrets = fetched(try r.secrets(bicuspid.rules.needed_secrets(rendered.release)))
+    let hosts = bicuspid.moq_wasm.hosts_to_probe(
+        bicuspid.topology.Topology.of(before, .Some(live)),
+        bicuspid.topology.Topology.of(rendered.release, .Some(live)),
+    )
+    bicuspid.collect.Snapshot {
+        schema: bicuspid.collect.SCHEMA,
+        taken_at: bicuspid.Time.now(),
+        place: bicuspid.collect.Place {
+            environment: r.environment.name.clone(),
+            title: r.environment.title(),
+            production: r.environment.production,
+            context: r.environment.context.clone(),
+            server: server.clone(),
+            r#namespace: r.environment.r#namespace.clone(),
+            release: r.environment.release.clone(),
+        },
+        change: move change,
+        digests: rendering.digests.clone(),
+        before,
+        after: rendered.release.clone(),
+        hooks: rendered.hooks.clone(),
+        live: .Known(live),
+        endpoints: bicuspid.probe.probe_all(hosts),
+        secrets,
+        plan_has_more: rendering.plan_has_more,
+        plan_is_latest: rendering.plan_is_latest.clone(),
+    }
+}
+
+/// Which of the needed Secrets are there.
+fn Reader.secrets(r: Reader, needed: bicuspid.Named<Vec<bicuspid.Id>>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    let found: Vec<str> = []
+    if needed.len() == 0 { return found }
+    for line in r.ask(.SecretNames)?.lines() {
+        if line.starts_with("secret/") && needed.has(line["secret/".len()..]) { found.push(line["secret/".len()..].clone()) }
+    }
+    bicuspid.distinct(move found)
+}
+
+/// Reviews `plan`, or the plan of the configuration.
+pub fn Reader.review_plan(r: Reader, plan: Option<str>) -> bicuspid.tf.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
+    let settings = r.environment.settings_of_terraform()?
+    let path = plan_file(settings, plan)?
+    let digest = bicuspid.collect.InputDigest.of(path)?
+    check_file(path)?
+    let is_json = bicuspid.tf.is_json(path)
+    let server = try r.server()
+    let taken_at = bicuspid.Time.now()
+    let queries: Vec<bicuspid.exec.Query> = if is_json { [] } else { [.TerraformShow { dir: settings.dir.clone(), plan: .Some(path.clone()) }, .TerraformState { dir: settings.dir.clone() }] }
+    let own = queries.len()
+    if server is .Ok(_) {
+        for one in CLUSTER { queries.push(one.clone()) }
+    }
+    let answers = r.tools.run_all(r.target(), queries)
+    let live: bicuspid.Fetched<bicuspid.live.Live> = match server {
+        .Ok(_) => fetched(try r.live_of(taken_at, answers[own..])),
+        .Err(e) => .Unavailable(e.why.clone()),
+    }
+    let text = if is_json { read(path)? } else { said(answers[0])? }
+    bicuspid.tf.Snapshot {
+        schema: bicuspid.tf.SCHEMA,
+        taken_at: bicuspid.Time.now(),
+        environment: r.environment.name.clone(),
+        title: r.environment.title(),
+        production: r.environment.production,
+        settings,
+        digest,
+        plan: bicuspid.tf.Plan.parse(text, r.tools.salt)?,
+        live,
+        is_latest: if is_json { .Unavailable(NO_VERSION) } else { fetched(try is_made_on(path, answers[1])) },
+    }
+}
+
+const NO_VERSION: str = "JSON にした plan には、状態の版が入っていません"
+
+fn check_file(plan: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    if !bicuspid.config.is_file(plan) { fail bicuspid.Trouble { why: "plan のファイル $plan がありません" } }
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path, kind } => fail bicuspid.Trouble.of_io(std.sys.IoError { path, kind }),
+        std.Malformed { .. } => fail bicuspid.Trouble { why: "$path: UTF-8 ではありません" },
+    }
+}
+
+/// A plan file as JSON, or the JSON `terraform show -json` made of one.
+fn Reader.read_plan(r: Reader, settings: bicuspid.config.Terraform, plan: str) -> str needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    check_file(plan)?
+    if bicuspid.tf.is_json(plan) { return read(plan)? }
+    r.tools.terraform(.TerraformShow { dir: settings.dir.clone(), plan: .Some(plan.clone()) })?
+}
+
+fn Reader.is_latest(r: Reader, settings: bicuspid.config.Terraform, plan: str) -> bicuspid.Fetched<bool> needs { std.sys.Process, std.sys.Fs } {
+    if bicuspid.tf.is_json(plan) { return .Unavailable(NO_VERSION) }
+    fetched(try is_made_on(plan, try r.tools.terraform(.TerraformState { dir: settings.dir.clone() })))
+}
+
+/// Whether the plan was made on this state.
+fn is_made_on(plan: str, state: Result<str, bicuspid.Trouble>) -> bool needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let file = std.sys.Fs.read(plan) catch { e => fail bicuspid.Trouble.of_io(e) }
+    let planned = bicuspid.tf.StateVersion.of_plan(file)?
+    planned == bicuspid.tf.StateVersion.parse(said(state)?)?
+}
+
+/// The resources Terraform manages now.
+pub fn Reader.state(r: Reader) -> Vec<bicuspid.tf.Resource> needs { std.sys.Process, std.sys.Fs } fails { bicuspid.Trouble } {
+    let settings = r.environment.settings_of_terraform()?
+    bicuspid.tf.parse_state(r.tools.terraform(.TerraformShow { dir: settings.dir, plan: .None })?, r.tools.salt)?
+}
+
+/// `given`, or the plan of the configuration.
+fn plan_file(settings: bicuspid.config.Terraform, given: Option<str>) -> str fails { bicuspid.Trouble } {
+    if given is .Some(plan) { return plan.clone() }
+    let .Some(plan) = settings.plan else {
+        fail bicuspid.Trouble { why: "plan がありません。設定の terraform.plan に書くか、--plan で指定してください" }
+    }
+    plan.clone()
+}
+
+/// The `helm_release` in `plan`, which is an absolute path, or in the plan of
+/// the configuration.
+pub fn change_of_plan(environment: bicuspid.config.Environment, plan: Option<str>) -> bicuspid.collect.Change fails { bicuspid.Trouble } {
+    let settings = environment.settings_of_terraform()?
+    let plan = plan_file(settings, plan)?
+    .Terraform(bicuspid.collect.Planned { settings, plan })
+}

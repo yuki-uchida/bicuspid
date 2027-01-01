@@ -1,0 +1,75 @@
+/// What Bicuspid remembers on this machine. Everything a team shares is in
+/// `bicuspid.toml` instead.
+namespace bicuspid.app
+
+/// The ways to show a scene.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+enum Look { Picture, List }
+
+@derive(Eq, std.Json)
+struct Settings {
+    config: Option<str> = .None
+    reviewer: str = ""
+    look: Look = .Picture
+    /// Nothing in the pictures moves.
+    still: bool = false
+}
+
+/// Where Bicuspid keeps its own files.
+struct Home { folder: str }
+
+fn Home.discover() -> Home needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    Home { folder: std.path.join(home, "Library/Application Support/Bicuspid") }
+}
+
+fn Home.records(h: Home) -> str { std.path.join(h.folder, "records") }
+
+fn Home.file(h: Home) -> str { std.path.join(h.folder, "settings.json") }
+
+/// A file that is missing or damaged only costs the operator a few clicks.
+fn Home.load(h: Home) -> Settings needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(h.file()) catch { std.sys.IoError { .. } | std.Malformed { .. } => return Settings {} }
+    std.json.decode<Settings>(text) catch { std.json.Bad { .. } => Settings {} }
+}
+
+fn Home.save(h: Home, settings: Settings) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    create_private_folder(h.folder)?
+    write_private(h.file(), std.json.encode(settings))?
+}
+
+fn create_private_folder(path: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let parent = std.path.parent(path) catch { std.NotFound { .. } => "." }
+    if parent != "" && !is_there(parent) { create_private_folder(parent)? }
+    if is_there(path) { return }
+    create_new_folder(path)?
+}
+
+fn create_new_folder(path: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    std.sys.Fs.create_dir_mode(path, 0o700) catch {
+        e => fail bicuspid.Trouble { why: "$path を作れません: $e" }
+    }
+}
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Reviews hold no secret, but the shape of a production cluster is not for
+/// every user of this machine.
+fn write_private(path: str, text: str, how: std.sys.OpenHow = .Truncate) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+    let _ = try {
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, text[..])?
+    } catch {
+        e => fail bicuspid.Trouble { why: "$path に保存できません: $e" }
+    }
+}
+
+/// Whether macOS is set to show less motion. The window does not ask.
+fn system_is_still() -> bool needs { std.sys.Process } {
+    let asked = std.sys.argv_command(["/usr/bin/defaults", "read", "com.apple.universalaccess", "reduceMotion"])
+    let answer = std.sys.Process.run_status(asked) catch { std.sys.IoError { .. } => return false }
+    answer.stdout.trim() == "1"
+}

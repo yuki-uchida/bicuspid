@@ -1,0 +1,19 @@
+namespace bicuspid
+
+test "the fingerprint of what was reviewed is that of what Helm applied" {
+    for name in ["green", "rolling", "switch"] {
+        let text = provide { std.sys.Host } { std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")? }
+        let recording = bicuspid.recording.Recording.parse(text)?
+        let .Some(review) = recording.review else { assert false }
+        let print = review.after.fingerprint()
+        let is_applied = recording.states.find_index({ state => state.release.content is .Some(content) && content == print }) is .Some(_)
+        assert is_applied
+    }
+}
+
+test "hooks are no part of the release" {
+    let hook = "---\nkind: Job\nmetadata: {name: j, annotations: {helm.sh/hook: pre-upgrade}}\n"
+    let rendered = Rendered.parse("kind: Service\nmetadata: {name: s}\n$hook", bicuspid.hide.Salt {})?
+    assert rendered.release.get("Service", "s").is_some() && rendered.release.all.len() == 1
+    assert rendered.hooks.get("Job", "j").is_some() && rendered.hooks.all.len() == 1
+}

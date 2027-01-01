@@ -1,0 +1,509 @@
+/// What stands around every page: the entries on the left, the title above, and
+/// the picture with what belongs to it.
+namespace bicuspid.app
+
+const STRIP: f32 = 30.0
+const SIDEBAR: f32 = 230.0
+const HEADER: f32 = 46.0
+/// How much room a page needs around the picture.
+const MARGIN: f32 = 46.0
+/// Beside the picture.
+const GUTTER: f32 = 12.0
+
+/// How wide everything right of the sidebar is.
+fn App.wide(a: App) -> f32 { a.size.w - if a.spaces.is_empty() { 0.0 } else { SIDEBAR } }
+
+fn App.home_folder(a: App) -> str {
+    match try a.home.folder.split_once("/Library/") { .Ok(parts) => parts.before, .Err(_) => "" }
+}
+
+fn App.is_moving(a: App) -> bool {
+    a.current() is .Some(_) && !a.is_still() || a.stage.is_moving() || a.reviewing() || a.glide > 0.0
+}
+
+fn App.reviewing(a: App) -> bool { a.current() is .Some(space) && space.reviewed.is_busy() }
+
+fn App.draw(a: App, mut v: ui.View<Msg>) {
+    v.col("window", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.PAPER)) }) }) { mut v =>
+        a.strip(mut v)
+        line(mut v, "under-strip")
+        v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !a.spaces.is_empty() {
+                a.sidebar(mut v)
+                v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.LINE)) }) })
+            }
+            v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                match a.current() {
+                    .Some(space) => a.space_page(space, mut v),
+                    .None => a.welcome(mut v),
+                }
+            }
+        }
+    }
+    let command = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'q' }, command, .Quit)
+    v.key(.Char { ch: 'o' }, command, .AskConfig)
+    v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, .AskFiles)
+    v.key(.Char { ch: 'r' }, command, .Refresh)
+    v.key(.Char { ch: '1' }, command, .Turn(.Now))
+    v.key(.Char { ch: '2' }, command, .Turn(.Change))
+    v.key(.Char { ch: '3' }, command, .Turn(.Live))
+}
+
+fn line(mut v: ui.View<Msg>, key: str, rgb: u32 = bicuspid.app.ink.LINE) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(rgb)) }) })
+}
+
+/// Which configuration is open, and what is still being read.
+fn App.strip(a: App, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+    v.row("strip", ui.Box { w: .Fill, h: .Fixed { pt: STRIP }, gap: 12.0, align: .Center, style }) { mut v =>
+        icon(mut v, "logo", .Network, 14.0)
+        // The name of the file is at its end.
+        let place = if a.config is .Some(path) { show_path(path, a.home_folder()) } else { "" }
+        let room = a.size.w - 60.0 - 260.0 * std.num.min(a.opening.len(), 3).to_f32()
+        cut(mut v, "place", std.f32.max(room, 120.0), bicuspid.app.pen.Word { text: move place, size: 12.0, color: bicuspid.app.ink.FAINT, cut: .Start })
+        for i in 0..std.num.min(a.opening.len(), 3) {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: 248.0 }, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                ui.kit.spinner(mut v, "busy", 12.0, bicuspid.app.pen.color(bicuspid.app.ink.TEXT))
+                cut(mut v, "title", 226.0, bicuspid.app.pen.Word { text: "${a.opening[i].title} を開いています", size: 12.0, cut: .End })
+            }
+        }
+    }
+}
+
+fn App.sidebar(a: App, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(0x111111)), pad: ui.Insets.all(8.0) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR - 1.0 }, h: .Fill, gap: 6.0, style }) { mut v =>
+        v.scroll("spaces", ui.Box { w: .Fill, h: .Fill, min_h: 60.0, gap: 2.0 }) { mut v =>
+            a.entries(mut v, "環境", false)
+            a.entries(mut v, "記録と確認ファイル", true)
+        }
+        a.told(mut v)
+        v.col("commands", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            button(mut v, "open-file", Button { label: "記録・確認ファイルを開く", icon: .Some(.FolderOpen), tone: .Ghost, is_small: true }, .AskFiles)
+            button(mut v, "open-config", Button { label: "設定を開く", icon: .Some(.Settings), tone: .Ghost, is_small: true }, .AskConfig)
+            button(mut v, "exercise", Button { label: "記録で練習する", icon: .Some(.BookOpen), tone: .Ghost, is_small: true }, .Practice)
+            v.row("others", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                button(mut v, "new-config", Button { name: "設定を新しく作る", icon: .Some(.Plus), tone: .Ghost, is_small: true }, .AskNewConfig)
+                button(mut v, "records", Button { name: "記録フォルダを表示", icon: .Some(.Archive), tone: .Ghost, is_small: true }, .ShowRecords)
+                button(mut v, "docs", Button { name: "使い方の文書を表示", icon: .Some(.FileText), tone: .Ghost, is_small: true }, .ShowDocs)
+                button(mut v, "motion", Button { name: if a.is_still() { "図を動かす" } else { "図の動きを止める" }, icon: .Some(if a.is_still() { .Play } else { .Pause }), tone: .Ghost, is_small: true }, .ToggleMotion)
+            }
+        }
+    }
+}
+
+/// News, where it covers neither the picture nor a button.
+fn App.told(a: App, mut v: ui.View<Msg>) {
+    for i in 0..std.num.min(a.news.len(), 3) {
+        let news: view News = a.news[a.news.len() - 1 - i]
+        let style = v.style(framed(bicuspid.app.ink.LINE, bicuspid.app.ink.RAISED, 8.0))
+        v.row_at("news", news.id, ui.Box { w: .Fill, h: .Hug, gap: 6.0, style }) { mut v =>
+            v.describe_live_polite()
+            prose(mut v, "text", news.text, 12.0)
+            button(mut v, "close", Button { name: "知らせを閉じる", icon: .Some(.X), tone: .Ghost, is_small: true }, .Dismiss(news.id))
+        }
+    }
+}
+
+fn App.entries(a: App, mut v: ui.View<Msg>, title: str, is_file: bool) {
+    let all = [i for i in 0..a.spaces.len() if a.spaces[i].environment.is_none() == is_file]
+    if all.is_empty() { return }
+    v.col(title, ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+        muted(mut v, "title", title, 11.0)
+        v.describe_heading()
+        for at in all {
+            let space: view Space = a.spaces[at]
+            let is_open = a.selected is .Some(id) && id == space.id
+            let sign: bicuspid.app.icons.Icon = if space.lost is .Some(_) { .CircleAlert } else if space.follow is .Some(_) { .Eye } else if is_file { .File } else { .Globe }
+            let style = v.style(ui.Style {
+                bg: .Some(if is_open { bicuspid.app.pen.color(bicuspid.app.ink.FILL) } else { ui.Color.clear() }),
+                hover_bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.FILL)),
+                radius: 6.0,
+                pad: ui.Insets.xy(8.0, 0.0),
+            })
+            v.row_at("space", space.id, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, style }) { mut v =>
+                v.on_click(.Select(space.id))
+                v.describe_label(if space.is_production { "${space.title} 本番" } else { space.title })
+                v.describe_radio(is_open)
+                icon(mut v, "icon", sign, 14.0, if space.lost is .Some(_) { bicuspid.app.ink.BAD } else { bicuspid.app.ink.TEXT })
+                cut(mut v, "title", if space.is_production { 138.0 } else { 170.0 }, bicuspid.app.pen.Word { text: space.title.clone(), size: 13.0, cut: .End })
+                if space.is_production { say(mut v, "production", "本番", 11.0, bicuspid.app.ink.BAD, ui.FACE_SEMIBOLD) }
+            }
+        }
+    }
+}
+
+fn App.welcome(a: App, mut v: ui.View<Msg>) {
+    v.col("welcome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("inside", ui.Box { w: .Fixed { pt: 640.0 }, h: .Hug, gap: 24.0 }) { mut v =>
+            say(mut v, "title", "デプロイを、分かったうえで進める", 24.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+            v.describe_heading()
+            a.config_alert(mut v)
+            for (title, text) in [
+                ("現状", "何がどこで動き、新しい接続がどこへ行くかを、図で見ます。"),
+                ("変更", "Helm や Terraform で何が変わるかを、適用する前に同じ図で見ます。止めるべき理由があれば教えます。"),
+                ("ライブ", "適用している間、Pod が入れ替わっていく様子を同じ図で見守ります。"),
+            ] {
+                v.col(title, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    say(mut v, "title", title, 14.0, bicuspid.app.ink.TEXT, ui.FACE_MEDIUM)
+                    muted(mut v, "text", text)
+                }
+            }
+            v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                button(mut v, "open", Button { label: "チームの設定を開く", tone: .Primary }, .AskConfig)
+                button(mut v, "new", Button { label: "設定を新しく作る" }, .AskNewConfig)
+                button(mut v, "exercise", Button { label: "記録で練習する" }, .Practice)
+                button(mut v, "docs", Button { label: "使い方", tone: .Ghost }, .ShowDocs)
+            }
+            muted(mut v, "promise", "Bicuspid はクラスタにも Google Cloud にも書き込みません。適用は、いつもの端末で行います。")
+            // The sidebar, where they are told otherwise, is not there yet.
+            v.col("news", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => a.told(mut v) }
+        }
+    }
+}
+
+fn App.config_alert(a: App, mut v: ui.View<Msg>) {
+    if a.config_error is .Some(error) { alert(mut v, "config-error", bicuspid.app.ink.BAD, "設定を読めません", error) }
+}
+
+fn Hours.age(h: Hours, space: Space, live: bicuspid.live.Live) -> str {
+    if space.playback is .Some(_) { return "記録 ${h.stamp(live.taken_at, h.now)}" }
+    if space.lost is .Some(_) { return "途切れています。最後は ${h.clock(live.taken_at)}" }
+    "${h.clock(live.taken_at)}（${std.num.max(h.now.ns - live.taken_at.ns, 0) / 1000000000} 秒前）"
+}
+
+fn App.header(a: App, space: Space, mut v: ui.View<Msg>) {
+    if space.is_production { v.rect("production", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.BAD)) }) }) }
+    // The pages stay in the middle, whatever is told beside them.
+    let side = (a.wide() - 32.0 - 220.0 - 32.0) / 2.0
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.row("title", ui.Box { w: .Fixed { pt: side }, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            let words: Vec<bicuspid.app.pen.Word> = [bicuspid.app.pen.Word { text: space.title.clone(), size: 17.0, face: ui.FACE_SEMIBOLD, cut: .End }]
+            let revision = match space.live() {
+                .Some(live) => if live.release.revision == 0 { "未インストール " } else { "revision ${live.release.revision}（${live.release.status}） " },
+                .None => "",
+            }
+            words.push(bicuspid.app.pen.Word { text: "$revision${space.detail}", size: 11.5, color: bicuspid.app.ink.FAINT, cut: .End })
+            if space.is_production { chip(mut v, "production", "本番", bicuspid.app.ink.BAD) }
+            let room = side - if space.is_production { 56.0 } else { 0.0 }
+            v.stack("words", ui.Box.fixed(room, 26.0)) { mut v =>
+                v.describe_label("${space.title} $revision${space.detail}")
+                v.describe_heading()
+                let p = bicuspid.app.pen.Pen {}
+                p.row(bicuspid.app.flow.Rect.new(0.0, 0.0, room, 26.0), 10.0, move words)
+                p.show(mut v, room, 26.0)
+            }
+        }
+        v.row("pages", ui.Box { w: .Fixed { pt: 220.0 }, h: .Hug, justify: .Center }) { mut v =>
+            choices(mut v, "pages", [page.label() for page in PAGES], PAGES.find_index({ page => page == a.page }) ?? 0, []) { i => .Turn(PAGES[i]) }
+        }
+        v.row("tools", ui.Box { w: .Fixed { pt: side }, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+            if space.live() is .Some(live) { cut(mut v, "age", side - 172.0, bicuspid.app.pen.Word { text: a.hours.age(space, live), size: 11.5, color: bicuspid.app.ink.FAINT, cut: .End }) }
+            choices(mut v, "look", [look.label() for look in LOOKS], LOOKS.find_index({ look => look == a.settings.look }) ?? 0, [.Waypoints, .List]) { i => .SetLook(LOOKS[i]) }
+            if space.environment is .Some(_) { button(mut v, "refresh", Button { name: "いま読み直す", icon: .Some(.RefreshCw), tone: .Ghost }, .Refresh) }
+            if space.playback is .Some(_) { button(mut v, "close-file", Button { name: "このファイルを閉じる", icon: .Some(.X), tone: .Ghost }, .CloseFile) }
+        }
+    }
+}
+
+fn App.space_page(a: App, space: Space, mut v: ui.View<Msg>) {
+    a.header(space, mut v)
+    if a.config_error is .Some(_) || space.unfinished is .Some(_) {
+        v.col("alerts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 8.0 } }) { mut v =>
+            a.config_alert(mut v)
+            // On every page, because nobody may look at a change that is still
+            // going on.
+            if space.unfinished is .Some(_) { unfinished_alert(mut v) }
+        }
+    }
+    let sheet = match a.page {
+        .Now => a.now_sheet(space),
+        .Change => a.change_sheet(space),
+        .Live => a.live_sheet(space),
+    }
+    if sheet.has_top {
+        v.col("top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 8.0 } }) { mut v =>
+            match a.page {
+                .Now => a.now_top(space, mut v),
+                .Change => a.change_top(space, mut v),
+                .Live => a.live_top(space, mut v),
+            }
+        }
+    }
+    line(mut v, "over")
+    // Whatever is above and below: the middle is never gone.
+    v.scroll(a.sheet_key(), ui.Box { w: .Fill, h: .Fill, min_h: 160.0 }) { mut v =>
+        if sheet.has_body {
+            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                match a.page {
+                    .Now => a.now_body(space, mut v),
+                    .Change => a.change_body(space, mut v),
+                    .Live => a.live_body(space, mut v),
+                }
+            }
+        } else {
+            a.picture_box(mut v, sheet.more)
+        }
+        if sheet.more != "" {
+            v.col("more", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                match a.page {
+                    .Now => a.now_more(space, mut v),
+                    .Change => a.change_more(space, mut v),
+                    .Live => a.live_more(space, mut v),
+                }
+            }
+        }
+    }
+    if sheet.has_foot {
+        line(mut v, "under")
+        let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(0x141414)), pad: ui.Insets.xy(16.0, 8.0) })
+        v.col("foot", ui.Box { w: .Fill, h: .Hug, style }) { mut v =>
+            match a.page {
+                .Now => {},
+                .Change => a.change_foot(space, mut v),
+                .Live => a.live_foot(space, mut v),
+            }
+        }
+    }
+}
+
+/// One page. The picture is in the middle and as large as it fits; what one
+/// has to know about it stays in sight above and below.
+struct Sheet {
+    has_top: bool = false
+    /// Instead of the picture.
+    has_body: bool = false
+    /// What one scrolls down to is called.
+    more: str = ""
+    has_foot: bool = false
+}
+
+/// Each page of each space is scrolled on its own.
+fn App.sheet_key(a: App) -> str { "sheet-${a.selected ?? 0}-${a.page.label()}" }
+
+fn App.sheet_id(a: App) -> ui.Id { ui.key("window").child("middle").child("page").child(a.sheet_key()) }
+
+/// How high the middle of the page is once it is laid out. Whether that is
+/// news.
+fn App.fit(mut a: App, high: f32) -> bool { a.stage.resize(a.wide() - 2.0 * GUTTER, high - MARGIN) }
+
+/// The picture with its legend and the way to what is below it.
+fn App.picture_box(a: App, mut v: ui.View<Msg>, more: str) {
+    v.col("picture", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: GUTTER, top: 8.0, right: GUTTER, bottom: 0.0 } }) { mut v =>
+        a.scene(mut v)
+        v.row("legend", ui.Box { w: .Fill, h: .Hug, min_h: 26.0, gap: 16.0, align: .Center }) { mut v =>
+            let wide = a.stage.width - if more == "" { 0.0 } else { 170.0 }
+            legend(a.stage.measure(), wide, mut v)
+            if more != "" { button(mut v, "more", Button { label: more.clone(), icon: .Some(.ArrowDown), tone: .Ghost, is_small: true }, .Below) }
+        }
+    }
+}
+
+/// How to read what is drawn, and what it does not say. Wraps where the window
+/// is narrow.
+fn legend(measure: Option<str>, wide: f32, mut v: ui.View<Msg>) {
+    let words = ["動く点と矢印: 向きだけ", "細い線: 設定にある呼び出し先", "破線: まだない、または去っていく"]
+    let items: Vec<(Sample, str)> = []
+    if measure is .Some(measure) {
+        items.push((.Level, "帯の太さと水位: $measure"))
+        items.push((.Unread, "読めなかった"))
+    }
+    items.push((.Moving, words[0].clone()))
+    items.push((.Thin, words[1].clone()))
+    items.push((.Broken, words[2].clone()))
+    let rows: Vec<Vec<u64>> = [[]]
+    let left = wide
+    for i in 0..items.len() {
+        let needed = v.measure_text(items[i].1, ui.Font { size_pt: 10.5 }) + 38.0
+        if needed > left && !rows[rows.len() - 1].is_empty() {
+            rows.push([])
+            left = wide
+        }
+        left -= needed
+        let last = rows.len() - 1
+        rows[last].push(i)
+    }
+    v.col("marks", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 3.0 }) { mut v =>
+        for row in 0..rows.len() {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 16.0, align: .Center }) { mut v =>
+                for i in rows[row] {
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        items[i].0.draw().show(mut v, 16.0, 10.0)
+                        muted(mut v, "text", items[i].1, 10.5)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the legend shows beside its words.
+@derive(Copy, Eq)
+enum Sample { Level, Unread, Moving, Thin, Broken }
+
+fn Sample.draw(s: Sample) -> bicuspid.app.pen.Pen {
+    let p = bicuspid.app.pen.Pen {}
+    let at = bicuspid.app.flow.Rect.new(0.0, 0.0, 16.0, 10.0)
+    match s {
+        .Level => p.plate(at, 3.0, bicuspid.app.ink.on_paper(PRIMARY, 0.3)),
+        .Unread => p.hatch(at, 5.0, bicuspid.app.ink.on_paper(bicuspid.app.ink.UNKNOWN, 0.6)),
+        .Moving => for i in 0u64..3 { p.dot(bicuspid.app.ink.Pt { x: 2.0 + 6.0 * i.to_f32(), y: 5.0 }, 2.0, PRIMARY) },
+        .Thin => p.line(bicuspid.app.ink.Pt { x: 0.0, y: 5.0 }, bicuspid.app.ink.Pt { x: 16.0, y: 5.0 }, 1.0, bicuspid.app.ink.FAINT),
+        .Broken => p.frame(at, 3.0, 1.0, bicuspid.app.ink.FAINT, true),
+    }
+    move p
+}
+
+/// The stage, what one can click on it, and what is told of the chosen thing.
+fn App.scene(a: App, mut v: ui.View<Msg>) {
+    let s: view bicuspid.app.stage.Stage = a.stage
+    let (wide, high) = (s.width, s.height)
+    let hits = bicuspid.app.picture.hits(s)
+    v.stack("stage", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let base = v.scope_id()
+        let hovered: Option<u64> = .None
+        for i in 0..hits.len() {
+            if v.is_hovered(base.child("hits").index(i).child("thing")) { hovered = .Some(i) }
+        }
+        let key: Option<bicuspid.scene.Key> = if hovered is .Some(i) { .Some(hits[i].key.clone()) } else { .None }
+        v.stack("drawing", ui.Box.fixed(wide, high)) { mut v =>
+            v.decorative()
+            bicuspid.app.picture.paint(s, key).show(mut v, wide, high)
+        }
+        v.stack("hits", ui.Box.fixed(wide, high)) { mut v =>
+            for i in 0..hits.len() { a.hit(mut v, i, hits[i]) }
+        }
+        if hovered is .Some(i) {
+            v.stack("name", ui.Box.fixed(wide, high)) { mut v =>
+                v.decorative()
+                let p = bicuspid.app.pen.Pen {}
+                let at = hits[i].at
+                let is_low = at.y > 60.0
+                p.tag(bicuspid.app.pen.Tag {
+                    text: bicuspid.app.picture.label(s, hits[i].key),
+                    at: bicuspid.app.ink.pt(at.middle().x, if is_low { at.y - 6.0 } else { at.bottom() + 6.0 }),
+                    side: if is_low { .Above } else { .Below },
+                    size: 11.5,
+                    most: 420.0,
+                    edge: bicuspid.app.ink.FOCUS,
+                })
+                p.show(mut v, wide, high)
+            }
+        }
+        if s.selected is .Some(key) && !(key is .Zone(_)) { a.panel(mut v, key) }
+    }
+}
+
+fn App.hit(a: App, mut v: ui.View<Msg>, i: u64, hit: bicuspid.app.picture.Hit) {
+    let is_chosen = a.stage.selected is .Some(key) && key == hit.key
+    let edge = bicuspid.app.pen.color(bicuspid.app.ink.FOCUS)
+    let style = v.style(ui.Style {
+        border_w: if is_chosen { 2.0 } else { 1.0 },
+        border: .Some(if is_chosen { edge } else { ui.Color.clear() }),
+        hover_border: .Some(edge),
+        radius: if hit.is_on_floor { 4.0 } else { 8.0 },
+    })
+    v.stack_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: hit.at.x, top: hit.at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("thing", ui.Box { style, ..ui.Box.fixed(std.f32.max(hit.at.w, 1.0), std.f32.max(hit.at.h, 1.0)) }) { mut v =>
+            v.on_click(.Choose(.Some(hit.key.clone())))
+            v.describe_label(bicuspid.app.picture.label(a.stage, hit.key))
+        }
+    }
+}
+
+const PANEL: f32 = 320.0
+
+/// Everything known about one thing, beside the picture.
+fn App.panel(a: App, mut v: ui.View<Msg>, key: bicuspid.scene.Key) {
+    let s: view bicuspid.app.stage.Stage = a.stage
+    let about = bicuspid.app.picture.about(s, key)
+    let known = bicuspid.app.picture.known(s, key)
+    // On the side where it covers less of what it is about.
+    let is_right = s.rect(key) is .Some(rect) && rect.middle().x > s.width * 0.6
+    let left = if is_right { 8.0 } else { s.width - PANEL - 8.0 }
+    v.stack("beside", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let style = v.style(ui.Style { shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4, ..framed(bicuspid.app.ink.LINE, bicuspid.app.ink.RAISED, 12.0) })
+        v.scroll("panel", ui.Box { w: .Fixed { pt: PANEL }, h: .Hug, max_h: s.height - 16.0, gap: 12.0, style }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                icon(mut v, "icon", bicuspid.app.picture.key_icon(key), 20.0)
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    prose(mut v, "title", about.title, 13.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+                    if about.text != "" { muted(mut v, "text", about.text, 12.0) }
+                }
+                button(mut v, "close-panel", Button { name: "閉じる", icon: .Some(.X), tone: .Ghost, is_small: true }, .Choose(.None))
+            }
+            if known.problem is .Some(problem) { alert(mut v, "problem", bicuspid.app.ink.BAD, "", problem) }
+            v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for i in 0..known.facts.len() { fact(mut v, i, known.facts[i].name, known.facts[i].value) }
+            }
+            let targets: Vec<str> = []
+            for i in 0..s.scene.marks.len() {
+                let mark: view bicuspid.scene.Marked = s.scene.marks[i]
+                if mark.key != key { continue }
+                targets.push(mark.object.clone())
+                v.col_at("mark", i, ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    chip(mut v, "mark", mark.mark.label(), bicuspid.app.picture.mark_color(mark.mark))
+                    prose(mut v, "object", mark.object, 11.5, bicuspid.app.ink.FAINT, ui.FACE_MONO)
+                }
+            }
+            let fields: Vec<bicuspid.diff.FieldChange> = []
+            for row in s.changes {
+                if !targets.contains(row.target) { continue }
+                for field in row.fields { if fields.len() < 12 { fields.push(field.clone()) } }
+            }
+            if fields.len() > 0 { field_rows(mut v, "fields", fields) }
+            for i in 0..s.pins.len() {
+                let pin: view bicuspid.app.stage.Pin = s.pins[i]
+                if pin.key != key || pin.number > s.findings.len() { continue }
+                v.row_at("finding", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    chip(mut v, "level", "${pin.number} ${pin.level.label()}", bicuspid.app.picture.level_color(pin.level))
+                    prose(mut v, "title", s.findings[pin.number - 1].title, 12.0)
+                }
+            }
+        }
+    }
+}
+
+/// The moments of a change side by side, each small, and what happens in the
+/// one that is on the stage.
+fn App.story(a: App, space: Space, reviewed: Reviewed, mut v: ui.View<Msg>) {
+    let at = a.beat_of(reviewed)
+    let count = reviewed.beats.len()
+    if at >= count { return }
+    let wide = (a.wide() - 32.0 - (count - 1).to_f32() * 22.0) / count.to_f32()
+    v.row("beats", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..count {
+            let beat: view bicuspid.scene.Beat = reviewed.beats[i]
+            let is_chosen = i == at
+            let is_expected = beat.when.is_expected()
+            let label = beat.when.label()
+            let style = v.style(ui.Style {
+                border_w: if is_chosen { 2.0 } else { 1.0 },
+                border: .Some(bicuspid.app.pen.color(if is_chosen { bicuspid.app.ink.TEXT } else { bicuspid.app.ink.LINE })),
+                hover_bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.RAISED)),
+                radius: 8.0,
+                pad: ui.Insets.xy(6.0, 0.0),
+            })
+            v.row_ix(i, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 46.0 }, gap: 8.0, align: .Center, style }) { mut v =>
+                v.on_click(.ShowBeat(i))
+                v.describe_label(if is_expected { "$label（予想）" } else { label })
+                v.describe_radio(is_chosen)
+                v.stack("small", ui.Box.fixed(84.0, 36.0)) { mut v => bicuspid.app.picture.thumb(beat.scene, space.tints, 84.0, 36.0).show(mut v, 84.0, 36.0) }
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    say(mut v, "label", "${i + 1}. $label", 13.0, bicuspid.app.ink.TEXT, if is_chosen { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                    if is_expected { say(mut v, "expected", "予想", 10.0, bicuspid.app.ink.INFO) }
+                }
+            }
+            if i + 1 < count { v.row_at("then", i, ui.Box { w: .Fixed { pt: 14.0 }, h: .Hug }) { mut v => icon(mut v, "icon", .ChevronRight, 14.0, bicuspid.app.ink.FAINT) } }
+        }
+    }
+    v.row("told", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        let is_playing = a.tour is .Some(_)
+        button(mut v, "tour", Button { label: if is_playing { "止める" } else { "順に見る" }, icon: .Some(if is_playing { .Pause } else { .Play }), is_small: true }, .Tour)
+        prose(mut v, "text", reviewed.beats[at].text, 13.0)
+        let elsewhere = reviewed.beats[at].scene.elsewhere.len()
+        if elsewhere > 0 { chip(mut v, "elsewhere", "図にない変更 $elsewhere 件（下の一覧）", bicuspid.app.ink.WARN) }
+    }
+}

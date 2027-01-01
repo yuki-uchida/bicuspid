@@ -1,0 +1,467 @@
+/// The incidents the moq-wasm README warns about, judged on what the real chart
+/// renders (see scripts/render-scenarios.sh). What only its relays do is in
+/// moq_wasm_tests.blood.
+namespace bicuspid.rules
+
+priv fn manifests(name: str) -> bicuspid.Manifests needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    bicuspid.Manifests.parse_yaml(std.sys.Fs.read_text("fixtures/rendered/$name.yaml")?, bicuspid.hide.Salt {})?
+}
+
+/// The same manifests with some of their JSON text replaced.
+priv fn replaced(objects: bicuspid.Manifests, from: str, to: str) -> bicuspid.Manifests fails { std.json.Bad } {
+    let text = std.json.encode(objects)
+    assert text.contains(from)
+    std.json.decode<bicuspid.Manifests>(text.replace(from, to))?
+}
+
+/// `v` with this JSON under `path`, whose keys have a space between them. `+`
+/// is one more in a list, and no JSON takes away what is there.
+priv fn with(v: std.json.Value, path: str, json: str) -> std.json.Value fails { std.json.Bad } {
+    if path == "" { return std.json.Value.parse(json)? }
+    let end = path.find(" ") ?? path.len()
+    let key = path[..end]
+    let rest = if end < path.len() { path[end + 1..].clone() } else { "" }
+    let is_gone = rest == "" && json == ""
+    let is_new = true
+    if v.is_array() {
+        let items: buf<std.json.Value> = std.buf.new()
+        for i in 0..v.len() {
+            let .Some(item) = v.at_view(i) else { continue }
+            if "$i" != key {
+                items.push(item.to_owned())
+            } else if !is_gone {
+                items.push(with(item, rest, json)?)
+            }
+        }
+        if key == "+" { items.push(with(.Null, rest, json)?) }
+        return .List { items: move items }
+    }
+    let members: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != key {
+                members.push((keys.get(i).clone(), values.get(i).clone()))
+                continue
+            }
+            is_new = false
+            if !is_gone { members.push((keys.get(i).clone(), with(values.get(i), rest, json)?)) }
+        }
+    }
+    if is_new { members.push((key.clone(), with(.Null, rest, json)?)) }
+    bicuspid.json.object(move members)
+}
+
+/// The same manifests with this JSON in one of them.
+priv fn edited(objects: bicuspid.Manifests, kind: str, name: str, path: str, json: str) -> bicuspid.Manifests fails { std.json.Bad } {
+    let found = objects.all.find_index { one => one.id.kind == kind && one.id.name == name }
+    let .Some(at) = found else { assert false }
+    let edited = objects.clone()
+    edited.all[at].value = with(objects.all[at].value, path, json)?
+    edited
+}
+
+priv fn added(objects: bicuspid.Manifests, json: str) -> bicuspid.Manifests fails { std.json.Bad } {
+    std.json.decode<bicuspid.Manifests>(std.json.encode(with(std.json.Value.parse(std.json.encode(objects))?, "+", json)?))?
+}
+
+/// Empty nodes in the pool of the relays.
+priv fn relay_nodes(count: u64) -> bicuspid.Fetched<Vec<bicuspid.live.Node>> {
+    let labels = bicuspid.Named<str> {}
+    labels.set("cloud.google.com/gke-nodepool", "relay-pool")
+    .Known([bicuspid.live.Node {
+        name: "node-$index",
+        pool: .Some("relay-pool"),
+        zone: .None,
+        ready: true,
+        schedulable: true,
+        labels: labels.clone(),
+        allocatable: .Some(bicuspid.live.Resources { cpu_millis: 8000, memory: 34359738368 }),
+    } for index in 0..count])
+}
+
+/// A healthy cluster that runs exactly `name`, with three empty nodes.
+priv fn healthy(name: str) -> bicuspid.live.Live needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, bicuspid.Trouble } {
+    let objects = manifests(name)?
+    let topology = bicuspid.topology.Topology.of(objects, .None)
+    let pods: Vec<bicuspid.live.Pod> = []
+    let counts = bicuspid.Named<bicuspid.live.Count> {}
+    // The relays first, each on a node of its own.
+    for is_relay in [true, false] {
+        for one in topology.running() {
+            if one.is_stateful() != is_relay { continue }
+            for ordinal in 0..one.replicas {
+                let name = if is_relay { "${one.id.name}-$ordinal" } else { "${one.id.name}-5d9c7b64f8-${ordinal}wxyz" }
+                pods.push(bicuspid.live.Pod {
+                    name: name.clone(),
+                    workload: .Some(one.id.clone()),
+                    is_current: .None,
+                    node: .Some("node-${if is_relay { pods.len() } else { 0 }}"),
+                    ready: true,
+                    terminating: false,
+                    image: one.image.clone(),
+                    restarts: 0,
+                    problem: .None,
+                    uid: name.clone(),
+                    finished: false,
+                    created_at: .None,
+                    ready_at: .None,
+                    stopping_at: .None,
+                })
+                if !is_relay { continue }
+                counts.set(name, bicuspid.live.Count { value: 10, written_at: .None })
+                // The load balancers have their addresses.
+                let first: u64 = if one.id.name == "moqt-relay" { 10 } else { 20 }
+                objects = edited(objects, "Service", name, "status loadBalancer ingress", "[{\"ip\": \"203.0.113.${ordinal + first}\"}]")?
+            }
+        }
+    }
+    bicuspid.live.Live {
+        taken_at: bicuspid.Time { ns: 0 },
+        release: bicuspid.live.Release { revision: 7, status: "deployed", updated: .None, description: .None, content: .None },
+        nodes: relay_nodes(counts.len() + 3),
+        load: .Some(bicuspid.live.Load { name: "セッション", counts: .Known(counts) }),
+        objects,
+        pods,
+    }
+}
+
+/// DNS and certificates of the relays, whose public names have these around
+/// the number, are right.
+priv fn right_endpoints(start: str, end: str, first: u64) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> {
+    let found = bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> {}
+    for ordinal in 0..3 {
+        found.set("$start$ordinal$end:443", .Known(bicuspid.live.Endpoint { addresses: ["203.0.113.${first + ordinal}"], tls: .Known(bicuspid.live.Trusted {}) }))
+    }
+    found
+}
+
+/// A change, and all that is known when it is judged.
+priv struct Trial {
+    before: bicuspid.Manifests
+    after: bicuspid.Manifests
+    live: bicuspid.Fetched<bicuspid.live.Live>
+    endpoints: bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>>
+    secrets: bicuspid.Fetched<Vec<str>>
+}
+
+/// A change on a healthy cluster.
+priv fn trial(before: str, after: str) -> Trial needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, bicuspid.Trouble } {
+    Trial {
+        before: manifests(before)?,
+        after: manifests(after)?,
+        live: .Known(healthy(before)?),
+        endpoints: right_endpoints("relay-next-", ".example.com", 20),
+        // The fixtures leave out those the chart makes.
+        secrets: .Known(["moq-wasm-auth", "moqt-qdrant", "moqt-recorder", "moqt-relay-inner-tls", "relay-tls"]),
+    }
+}
+
+priv fn assessed(t: Trial) -> bicuspid.assess.Assessment {
+    let hooks = bicuspid.Manifests {}
+    bicuspid.assess.assess(bicuspid.assess.Input { before: t.before, after: t.after, live: t.live, endpoints: t.endpoints, hooks, secrets: t.secrets, plan_is_latest: .None })
+}
+
+priv fn judge(before: str, after: str) -> bicuspid.assess.Assessment needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, bicuspid.Trouble } {
+    assessed(trial(before, after)?)
+}
+
+/// What the rule says at this level, with its evidence.
+priv fn said(a: bicuspid.assess.Assessment, rule: str, level: bicuspid.assess.Level) -> str {
+    std.text.join(["${one.title} ${std.text.join(one.evidence, " ")}" for one in a.findings if one.rule == rule && one.level == level], "\n")
+}
+
+priv fn is_silent(a: bicuspid.assess.Assessment, rule: str) -> bool { !a.findings.any { one => one.rule == rule } }
+
+priv fn set(name: str) -> bicuspid.Id { bicuspid.Id.new("StatefulSet", name) }
+
+test "the documented update passes both steps" {
+    provide { std.sys.Host } {
+        let prepare = judge("steady", "prepared")?
+        assert prepare.phase == bicuspid.phase.Phase.Prepare([set("moqt-relay-next")])
+        assert prepare.verdict == .Clear
+        assert prepare.pods.count({ pod => pod.fate is .Starts }) == 3
+        assert prepare.pods.count({ pod => pod.fate is .Keeps && pod.workload == set("moqt-relay") }) == 3
+        let cutover = judge("prepared", "cutover")?
+        assert cutover.phase == bicuspid.phase.Phase.Cutover { from: [set("moqt-relay")], to: [set("moqt-relay-next")] }
+        assert cutover.verdict == .Clear
+        assert cutover.pods.count({ pod => pod.fate is .Stops }) == 3
+        assert said(cutover, "load", .Note) != ""
+        assert judge("steady", "steady")?.verdict == .NoChange
+    }
+}
+
+/// What `helm rollback` does right after a cutover. The way back is a new
+/// update in the other direction, as the review says.
+test "going straight back is stopped" {
+    provide { std.sys.Host } {
+        assert judge("prepared", "cutover")?.phase.way_back() is .Some(text) && text.contains("helm rollback は使いません")
+        assert judge("cutover", "prepared")?.verdict == .Stop
+    }
+}
+
+/// Those of these changes, from a healthy cluster, of which the rule says
+/// nothing at this level.
+priv fn unsaid(cases: Vec<(str, str, str, bicuspid.assess.Level)>) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, bicuspid.Trouble } {
+    let found: Vec<str> = []
+    for one in cases {
+        if said(judge(one.0, one.1)?, one.2, one.3) == "" { found.push("${one.0} → ${one.1}: ${one.2}") }
+    }
+    std.text.join(found, "\n")
+}
+
+/// Those of these changes of which the rule says anything.
+priv fn told(cases: Vec<(str, str, str)>) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, bicuspid.Trouble } {
+    let found: Vec<str> = []
+    for one in cases {
+        if !is_silent(judge(one.0, one.1)?, one.2) { found.push("${one.0} → ${one.1}: ${one.2}") }
+    }
+    std.text.join(found, "\n")
+}
+
+test "what each change runs into" {
+    provide { std.sys.Host } {
+        assert unsaid([
+            ("prepared", "outage", "entry", .Stop),
+            ("steady", "cutover", "target-ready", .Stop),
+            ("prepared", "cutover-changes-next", "target-ready", .Stop),
+            ("steady-open", "prepared-open", "early-connections", .Caution),
+            ("prepared-fewer", "cutover-fewer", "capacity", .Caution),
+            ("steady", "mutable-tag", "image", .Caution),
+            ("steady", "prepared-same-image", "image", .Caution),
+            ("steady", "prepared-numeric-tag", "image-name", .Stop),
+            ("steady", "ingest-image", "replace", .Caution),
+            ("steady", "dispatcher-store", "data-loss", .Stop),
+            ("steady", "no-auth-secret", "missing-secrets", .Stop),
+            // Six nodes are free, none of them in the pool the group asks for.
+            ("steady", "node-selector", "nodes", .Caution),
+            ("steady", "serving-disk", "new-demands", .Unknown),
+            ("steady", "serving-more-cpu", "new-demands", .Unknown),
+            ("steady", "in-place-image", "new-demands", .Unknown),
+            ("prepared", "prepared-new-address", "addresses", .Caution),
+            ("steady", "ingest-address", "addresses", .Caution),
+        ])? == ""
+        assert told([
+            ("steady", "prepared", "nodes"),
+            ("steady", "prepared", "new-demands"),
+            ("steady", "serving-new-name", "new-demands"),
+            // Writing down the addresses the load balancers already have.
+            ("steady", "same-addresses", "addresses"),
+            // A new image asks for the same node as before.
+            ("steady", "ingest-image", "placement"),
+        ])? == ""
+    }
+}
+
+test "the kind of change" {
+    provide { std.sys.Host } {
+        assert judge("prepared", "outage")?.phase == bicuspid.phase.Phase.Outage([set("moqt-relay")])
+        assert judge("steady-open", "prepared-open")?.phase == bicuspid.phase.Phase.Expand([set("moqt-relay-next")])
+        let in_place = judge("steady", "in-place-image")?
+        assert in_place.phase == bicuspid.phase.Phase.Replace { workloads: [set("moqt-relay")], at_once: false }
+        assert said(in_place, "replace", .Caution) != ""
+        assert in_place.pods.all { pod => (pod.fate is .Replaced) == (pod.workload == set("moqt-relay")) }
+    }
+}
+
+test "a target that is not ready is stopped with the reason" {
+    provide { std.sys.Host } {
+        let t = trial("prepared", "cutover")?
+        let broken = healthy("prepared")?
+        for pod in mut broken.pods {
+            if pod.name != "moqt-relay-next-1" { continue }
+            pod.ready = false
+            pod.problem = .Some("ImagePullBackOff")
+        }
+        t.live = .Known(broken)
+        assert said(assessed(t), "target-ready", .Stop).contains("ImagePullBackOff")
+        // Still on the old image.
+        let old = healthy("prepared")?
+        for pod in mut old.pods {
+            if pod.workload is .Some(id) && id == set("moqt-relay-next") { pod.image = "old" }
+        }
+        t.live = .Known(old)
+        assert said(assessed(t), "target-ready", .Stop) != ""
+    }
+}
+
+test "nodes for the new relays" {
+    provide { std.sys.Host } {
+        let t = trial("steady", "prepared")?
+        let live = healthy("steady")?
+        live.nodes = relay_nodes(5)
+        t.live = .Known(live)
+        assert said(assessed(t), "nodes", .Caution) != ""
+    }
+}
+
+/// A restart puts every relay through the scheduler again.
+test "a restart needs nodes that take the relays" {
+    provide { std.sys.Host } {
+        // No node has the label, the CPU, or a zone.
+        assert said(judge("steady", "serving-node-selector")?, "nodes", .Stop).contains("relay-pool-v2")
+        assert said(judge("steady", "serving-more-cpu")?, "nodes", .Stop).contains("64000m")
+        assert said(judge("steady", "serving-zones")?, "nodes", .Stop).contains("3 ゾーン")
+        // GKE may make the nodes of a compute class.
+        assert said(judge("steady", "serving-compute-class")?, "nodes", .Unknown) != ""
+
+        let zones = trial("steady", "serving-zones")?
+        let live = healthy("steady")?
+        if live.nodes is .Known(nodes) {
+            let in_zones = nodes.clone()
+            for i in 0..in_zones.len() { in_zones[i].zone = .Some("zone-${i % 3}") }
+            live.nodes = .Known(in_zones)
+        }
+        zones.live = .Known(live)
+        assert is_silent(assessed(zones), "nodes")
+
+        // Three nodes for three relays: each one gets its own back.
+        let image = trial("steady", "in-place-image")?
+        let full = healthy("steady")?
+        full.nodes = relay_nodes(3)
+        image.live = .Known(full)
+        assert is_silent(assessed(image), "nodes")
+        // A relay that waits already is not lost by the change.
+        let waiting = healthy("steady")?
+        waiting.nodes = relay_nodes(2)
+        waiting.pods[2].node = .None
+        image.live = .Known(waiting)
+        assert said(assessed(image), "nodes", .Caution) != ""
+    }
+}
+
+test "an image that runs somewhere is no new demand" {
+    provide { std.sys.Host } {
+        // The new image runs already, in a group of its own.
+        let t = trial("steady", "in-place-image")?
+        let live = healthy("steady")?
+        live.pods[2].image = live.pods[2].image.replace("1", "2")
+        t.live = .Known(live)
+        assert is_silent(assessed(t), "new-demands")
+    }
+}
+
+test "the only relay has nowhere to send its clients" {
+    provide { std.sys.Host } {
+        for (before, words) in [("single", "すべて切れ"), ("steady", "1 台ずつ")] {
+            let t = trial(before, before)?
+            t.after = replaced(t.before, "relay:1111111", "relay:2222222")?
+            let impact = [one.impact.clone() for one in assessed(t).findings if one.rule == "replace"]
+            assert impact.len() > 0 && impact[0].contains(words)
+        }
+    }
+}
+
+test "an update the API server refuses is stopped" {
+    provide { std.sys.Host } {
+        let t = trial("steady", "prepared")?
+        t.after = replaced(t.after, r#""serviceName":"moqt-relay-headless""#, r#""serviceName":"moqt-relays""#)?
+        assert said(assessed(t), "rejected-update", .Stop) != ""
+    }
+}
+
+test "release state and drift" {
+    provide { std.sys.Host } {
+        let t = trial("steady", "prepared")?
+        let pending = healthy("steady")?
+        pending.release.status = "pending-upgrade"
+        t.live = .Known(pending)
+        assert said(assessed(t), "release-status", .Stop) != ""
+        let t = trial("steady", "steady")?
+        let scaled = healthy("steady")?
+        scaled.objects = manifests("scaled")?
+        t.live = .Known(scaled)
+        let a = assessed(t)
+        assert said(a, "drift", .Caution) != ""
+        assert a.verdict == .Review
+    }
+}
+
+test "what could not be read is never reported as fine" {
+    provide { std.sys.Host } {
+        for (before, after) in [("steady", "prepared"), ("prepared", "cutover")] {
+            let t = trial(before, after)?
+            t.live = .Unavailable("接続できません")
+            t.secrets = .Unavailable("接続できません")
+            t.endpoints = bicuspid.Named.new()
+            let offline = assessed(t)
+            assert offline.verdict == .Review
+            assert said(offline, "live", .Unknown) != ""
+            for claim in ["Ready", "ノード", "Helm の記録どおり", "DNS"] {
+                assert !offline.passed.any { check => check.title.contains(claim) }
+            }
+        }
+        for (before, after, rule) in [("steady", "prepared", "nodes"), ("prepared", "cutover", "load")] {
+            let t = trial(before, after)?
+            let hidden = healthy(before)?
+            hidden.nodes = .Unavailable("forbidden")
+            hidden.load = .Some(bicuspid.live.Load { name: "セッション", counts: .Unavailable("forbidden") })
+            t.live = .Known(hidden)
+            assert said(assessed(t), rule, .Unknown) != ""
+        }
+    }
+}
+
+test "the addresses clients use do not move" {
+    provide { std.sys.Host } {
+        for (after, evidence) in [
+            ("new-addresses", "loadBalancerIP"),
+            ("new-port", "8443"),
+            ("no-shared-address", "Service/moqt-relay を削除"),
+            ("no-l4-annotation", "cloud.google.com/l4-rbs enabled → なし"),
+            ("internal-balancer", "なし → Internal"),
+        ] {
+            assert said(judge("steady", after)?, "addresses", .Stop).contains(evidence)
+        }
+        let t = trial("steady", "steady")?
+        t.after = replaced(t.after, r#""statefulset.kubernetes.io/pod-name":"moqt-relay-0""#, r#""statefulset.kubernetes.io/pod-name":"moqt-relay-9""#)?
+        assert said(assessed(t), "addresses", .Stop) != ""
+    }
+}
+
+test "the services need a node too" {
+    provide { std.sys.Host } {
+        let t = trial("steady", "steady")?
+        t.after = edited(t.after, "Deployment", "moqt-recorder", "spec template spec nodeSelector", r#"{"disk": "fast"}"#)?
+        assert said(assessed(t), "placement", .Unknown) != ""
+    }
+}
+
+/// Everything about the way in, for a Service that no relay stands behind.
+priv fn balancer(ranges: str, annotation: str) -> str {
+    r#"{"kind": "Service", "metadata": {"name": "moqt-otel-collector", "annotations": {"cloud.google.com/l4-rbs": "ANNOTATION"}}, "spec": {"type": "LoadBalancer", "loadBalancerSourceRanges": RANGES}}"#
+        .replace("ANNOTATION", annotation).replace("RANGES", ranges)
+}
+
+test "the way in to the other services is looked at" {
+    provide { std.sys.Host } {
+        for (ranges, annotation, title) in [
+            ("[]", "enabled", "moqt-otel-collector に接続できる相手が変わります"),
+            (r#"["203.0.113.0/24"]"#, "", "moqt-otel-collector のつなぎ先が変わります"),
+        ] {
+            let t = trial("steady", "steady")?
+            t.after = added(t.before, balancer(ranges, annotation))?
+            t.before = added(t.before, balancer(r#"["203.0.113.0/24"]"#, "enabled"))?
+            assert [one.title.clone() for one in assessed(t).findings if one.rule == "addresses"] == [title.clone()]
+        }
+    }
+}
+
+test "what no rule looks at is unknown" {
+    provide { std.sys.Host } {
+        // A kind the chart does not have.
+        let t = trial("steady", "steady")?
+        t.after = added(t.after, r#"{"kind": "NetworkPolicy", "metadata": {"name": "deny"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}"#)?
+        let a = assessed(t)
+        assert said(a, "unexplained", .Unknown) != ""
+        assert a.verdict == .Review
+    }
+}
+
+test "a secret that is not there is stopped" {
+    provide { std.sys.Host } {
+        let a = judge("steady", "renamed-certificate")?
+        assert a.findings.any { one => one.rule == "missing-secrets" && one.level is .Stop && one.evidence.any({ line =>
+            line.starts_with("Secret/relay-tls-2026") && line.contains("StatefulSet/moqt-relay") && line.contains("Deployment/moqt-ingest-gateway")
+        }) }
+    }
+}

@@ -1,0 +1,302 @@
+/// What Terraform manages, as rooms in rooms: a network with its subnets, a
+/// subnet with its cluster, a cluster with its node pools. Everything a plan
+/// touches keeps its colour, and the rest steps back.
+namespace bicuspid.app
+
+/// More lamps than this are no longer counted by eye.
+const LAMPS: u64 = 18
+const TILE: f32 = 206.0
+const GAP: f32 = 12.0
+
+/// What the picture is about, besides the resources themselves.
+struct Sight {
+    is_plan: bool = false
+    progress: Option<view bicuspid.progress.Progress> = .None
+    /// Numbered as in the list of findings.
+    findings: Option<view Vec<bicuspid.assess.Finding>> = .None
+}
+
+fn resource_icon(kind: str) -> bicuspid.app.icons.Icon {
+    if kind.contains("iam") || kind.contains("service_account") { return .KeyRound }
+    if kind.contains("secret_manager") { return .LockKeyhole }
+    if kind.contains("container_node_pool") { return .Boxes }
+    if kind.contains("container_") || kind.contains("gke_") { return .ShipWheel }
+    if kind.contains("compute_network") || kind.contains("vpc_access") || kind.contains("service_networking") { return .Network }
+    if kind.contains("compute_subnetwork") { return .Waypoints }
+    if kind.contains("firewall") || kind.contains("security") { return .BrickWallShield }
+    if kind.contains("router") { return .Router }
+    if kind.contains("address") { return .Globe }
+    if kind.contains("instance") { return .Monitor }
+    if kind.contains("dns_") { return .Signpost }
+    if kind.contains("sql_") { return .Database }
+    if kind.contains("bigquery_table") { return .Table2 }
+    if kind.contains("bigquery_") { return .ChartColumn }
+    if kind.contains("cloud_run") { return .CloudCog }
+    if kind.contains("storage_") { return .Archive }
+    if kind == "helm_release" { return .Package }
+    .Box
+}
+
+/// The project that the resources name, when one does.
+fn project_of(sites: Vec<bicuspid.estate.Site>) -> Option<str> {
+    for site in sites {
+        for one in site.all() {
+            if bicuspid.json.text(one.resource.values, "project") is .Some(text) { return .Some(text.to_owned()) }
+        }
+    }
+    .None
+}
+
+fn App.estate(a: App, sites: Vec<bicuspid.estate.Site>, sight: Sight, wide: f32, mut v: ui.View<Msg>) {
+    let inner = wide - 26.0
+    let project = project_of(sites)
+    v.stack("estate", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
+        v.col("cloud", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: GAP, style: v.style(framed(bicuspid.app.ink.LINE, bicuspid.app.ink.PAPER, 12.0)) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                icon(mut v, "icon", .Cloud, 16.0)
+                say(mut v, "title", "Google Cloud", 13.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+                if project is .Some(project) { say(mut v, "project", project, 11.5, bicuspid.app.ink.TEXT, ui.FACE_MONO) }
+            }
+            for site in sites {
+                if is_network(site) { a.site_box(site, sight, inner, mut v) }
+            }
+            let areas = [area for area in AREAS if sites.any({ site => !is_network(site) && bicuspid.tf.Area.of(site.resource.kind) == area })]
+            let across = std.num.max(std.num.min(columns(inner, 256.0, GAP), areas.len()), 1)
+            let each = (inner - (across - 1).to_f32() * GAP) / across.to_f32()
+            for row in 0..bicuspid.app.flow.parts(areas.len(), across) {
+                v.row_at("areas", row, ui.Box { w: .Fill, h: .Hug, gap: GAP }) { mut v =>
+                    for i in row * across..std.num.min((row + 1) * across, areas.len()) {
+                        let style = v.style(ui.Style { bg: .Some(bicuspid.app.pen.color(0x121212)), radius: 8.0, pad: ui.Insets.all(12.0) })
+                        v.col_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Hug, gap: 8.0, style }) { mut v =>
+                            say(mut v, "area", areas[i].label(), 11.5, bicuspid.app.ink.FAINT, ui.FACE_SEMIBOLD)
+                            for site in sites {
+                                if !is_network(site) && bicuspid.tf.Area.of(site.resource.kind) == areas[i] { a.site_box(site, sight, each - 24.0, mut v) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for site in sites {
+            for one in site.all() {
+                if a.site is .Some(address) && one.resource.address == address {
+                    v.stack("beside", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(wide - 388.0, 0.0), top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => site_panel(one, sight, mut v) }
+                }
+            }
+        }
+    }
+}
+
+fn is_network(site: bicuspid.estate.Site) -> bool { site.resource.kind == "google_compute_network" }
+
+fn App.site_box(a: App, site: bicuspid.estate.Site, sight: Sight, wide: f32, mut v: ui.View<Msg>) {
+    if site.parts.is_empty() { a.site_tile(site, sight, wide, mut v) } else { a.site_room(site, sight, wide, mut v) }
+}
+
+/// A resource with others in it.
+fn App.site_room(a: App, site: bicuspid.estate.Site, sight: Sight, wide: f32, mut v: ui.View<Msg>) {
+    let edge = site_edge(site, sight)
+    // Deeper rooms are a little lighter.
+    let style = v.style(ui.Style { border_w: if site.change is .Some(_) { 2.0 } else { 1.0 }, bg: .Some(ui.Color.from_rgb(bicuspid.app.ink.TEXT, 0.025)), ..framed(edge ?? bicuspid.app.ink.LINE, bicuspid.app.ink.PAPER, 12.0) })
+    v.col(site.resource.address, ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: GAP, style }) { mut v =>
+        site_head(site, sight, wide - 28.0, mut v)
+        let inner = wide - 28.0
+        let has_rooms = site.parts.any({ part => part.parts.len() > 0 })
+        let tiles = [i for i in 0..site.parts.len() if site.parts[i].parts.is_empty()]
+        let is_beside = has_rooms && tiles.len() > 0 && inner > 600.0
+        v.row("inside", ui.Box { w: .Fill, h: .Hug, gap: GAP }) { mut v =>
+            let room = if is_beside { inner - 236.0 - GAP } else { inner }
+            v.col("rooms", ui.Box { w: .Fixed { pt: room }, h: .Hug, gap: GAP }) { mut v =>
+                for part in site.parts {
+                    if part.parts.len() > 0 { a.site_room(part, sight, room, mut v) }
+                }
+                if !is_beside { a.tiles(site, tiles, sight, room, mut v) }
+            }
+            if is_beside { v.col("tiles", ui.Box { w: .Fixed { pt: 236.0 }, h: .Hug, gap: GAP }) { mut v => a.tiles(site, tiles, sight, 236.0, mut v) } }
+        }
+    }
+}
+
+fn App.tiles(a: App, site: bicuspid.estate.Site, tiles: Vec<u64>, sight: Sight, wide: f32, mut v: ui.View<Msg>) {
+    let is_wide = site.resource.kind == "google_compute_network" || site.resource.kind == "google_compute_subnetwork" || site.resource.kind == "google_container_cluster"
+    let across = if is_wide { std.num.max(std.num.min(columns(wide, TILE, GAP), tiles.len()), 1) } else { 1 }
+    let each = (wide - (across - 1).to_f32() * GAP) / across.to_f32()
+    if across > 1 { each = std.f32.min(each, 360.0) }
+    for row in 0..bicuspid.app.flow.parts(tiles.len(), across) {
+        v.row_at("row", row, ui.Box { w: .Fill, h: .Hug, gap: GAP }) { mut v =>
+            for i in row * across..std.num.min((row + 1) * across, tiles.len()) { a.site_tile(site.parts[tiles[i]], sight, each, mut v) }
+        }
+    }
+}
+
+fn step_of(site: bicuspid.estate.Site, sight: Sight) -> Option<view bicuspid.watch.Step> {
+    let .Some(progress) = sight.progress else { return .None }
+    progress.state_of(site.resource.address)
+}
+
+fn site_edge(site: bicuspid.estate.Site, sight: Sight) -> Option<u32> {
+    if step_of(site, sight) is .Some(step) {
+        if step.state is .Done { return .Some(bicuspid.app.ink.GOOD) }
+        if step.state is .Problem { return .Some(bicuspid.app.ink.BAD) }
+    }
+    if site.change is .Some(change) { .Some(action_color(change.action.shown())) } else { .None }
+}
+
+/// The last part of a link or an image, but all of an address range.
+fn brief(fact: str) -> str {
+    let parts = fact.split("/")
+    if parts.len() <= 2 { fact.clone() } else { bicuspid.topology.short(parts[parts.len() - 1]) }
+}
+
+fn site_head(site: bicuspid.estate.Site, sight: Sight, wide: f32, mut v: ui.View<Msg>) {
+    let resource: view bicuspid.tf.Resource = site.resource
+    let facts = [brief(fact) for fact in resource.facts() if !fact.starts_with("ノード ")]
+    let step = step_of(site, sight)
+    let room = wide - 40.0
+    if step is .Some(_) { room -= 96.0 }
+    v.row("head", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 8.0, style: v.style(ui.Style { hover_bg: .Some(bicuspid.app.pen.color(bicuspid.app.ink.RAISED)), radius: 6.0 }) }) { mut v =>
+        v.on_click(.Site(.Some(resource.address.clone())))
+        v.describe_label("${resource.kind_label()} ${resource.name()}")
+        v.stack("sign", ui.Box.fixed(32.0, 32.0)) { mut v =>
+            v.decorative()
+            let p = bicuspid.app.pen.Pen {}
+            p.plate(bicuspid.app.flow.Rect.new(0.0, 0.0, 32.0, 32.0), 6.0, bicuspid.app.ink.FILL)
+            p.icon(resource_icon(resource.kind), bicuspid.app.ink.pt(8.0, 8.0), 16.0, bicuspid.app.ink.TEXT, 0.0)
+            if site.change is .Some(change) {
+                let action = change.action.shown()
+                p.dot(bicuspid.app.ink.pt(28.0, 4.0), 7.0, action_color(action))
+                p.icon(match action { .Create => .Plus, .Update => .Settings2, .Delete => .Minus, .Replace => .RefreshCw }, bicuspid.app.ink.pt(23.5, -0.5), 9.0, bicuspid.app.ink.PAPER, 0.0)
+            }
+            p.show(mut v, 32.0, 32.0)
+        }
+        let pins: Vec<(u64, u32)> = []
+        if sight.findings is .Some(findings) {
+            for i in 0..findings.len() { if site.is_in(findings[i]) { pins.push((i + 1, bicuspid.app.picture.level_color(findings[i].level))) } }
+        }
+        room -= pins.len().to_f32() * 22.0
+        v.col("words", ui.Box { w: .Fixed { pt: std.f32.max(room, 40.0) }, h: .Hug }) { mut v =>
+            cut(mut v, "kind", std.f32.max(room, 40.0), bicuspid.app.pen.Word { text: resource.kind_label(), size: 11.0, color: bicuspid.app.ink.FAINT, cut: .End })
+            cut(mut v, "name", std.f32.max(room, 40.0), bicuspid.app.pen.Word { text: resource.name(), size: 13.0, face: ui.FACE_MEDIUM, cut: .End })
+            if facts.len() > 0 { cut(mut v, "facts", std.f32.max(room, 40.0), bicuspid.app.pen.Word { text: std.text.join(facts, "・"), size: 11.0, color: bicuspid.app.ink.FAINT, cut: .End }) }
+        }
+        for one in pins { v.row_at("pin", one.0, ui.Box { w: .Hug, h: .Hug }) { mut v => pin(mut v, "pin", one.0, one.1) } }
+        if step is .Some(step) {
+            v.row("step", ui.Box { w: .Fixed { pt: 88.0 }, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                step_mark(mut v, "mark", step.state)
+                if !(step.state is .Waiting) { cut(mut v, "detail", 68.0, bicuspid.app.pen.Word { text: step.detail.clone(), size: 11.0, cut: .End }) }
+            }
+        }
+    }
+}
+
+/// A resource with nothing in it.
+fn App.site_tile(a: App, site: bicuspid.estate.Site, sight: Sight, wide: f32, mut v: ui.View<Msg>) {
+    let edge = site_edge(site, sight)
+    let is_faint = sight.is_plan && !site.is_touched()
+    let style = v.style(ui.Style { border_w: if site.change is .Some(_) { 2.0 } else { 1.0 }, opacity: if is_faint { 0.55 } else { 1.0 }, group_opacity: is_faint, ..framed(edge ?? bicuspid.app.ink.LINE, bicuspid.app.ink.PAPER, 8.0) })
+    v.col(site.resource.address, ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 8.0, style }) { mut v =>
+        let inner = wide - 20.0
+        site_head(site, sight, inner, mut v)
+        lamps(site, mut v)
+        let .Some(change) = site.change else { return }
+        let fields = change.fields()
+        for i in 0..std.num.min(fields.len(), 2) {
+            let field: view bicuspid.diff.FieldChange = fields[i]
+            let parts = field.path.split(".")
+            v.col_at("field", i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                cut(mut v, "path", inner, bicuspid.app.pen.Word { text: parts[parts.len() - 1].clone(), size: 11.0, color: bicuspid.app.ink.FAINT, cut: .End })
+                v.row("sides", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    v.text("before", first_lines(either(field.before), 40), v.style(plain(11.5, bicuspid.app.ink.TEXT)))
+                    icon(mut v, "to", .ArrowRight, 11.0)
+                    prose(mut v, "after", first_lines(either(field.after), 40), 11.5, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+                }
+            }
+        }
+        if fields.len() > 2 { muted(mut v, "more", "ほかに ${fields.len() - 2} か所", 11.5) }
+    }
+}
+
+fn either(value: Option<str>) -> str { match value { .Some(value) => bicuspid.topology.short(value), .None => "なし" } }
+
+fn site_panel(site: bicuspid.estate.Site, sight: Sight, mut v: ui.View<Msg>) {
+    let resource: view bicuspid.tf.Resource = site.resource
+    let style = v.style(ui.Style { shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4, ..framed(bicuspid.app.ink.LINE, bicuspid.app.ink.RAISED, 12.0) })
+    v.scroll("site-panel", ui.Box { w: .Fixed { pt: 380.0 }, h: .Hug, max_h: 420.0, gap: 10.0, style }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            icon(mut v, "icon", resource_icon(resource.kind), 20.0)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                prose(mut v, "name", resource.name(), 13.0, bicuspid.app.ink.TEXT, ui.FACE_SEMIBOLD)
+                muted(mut v, "kind", resource.kind_label(), 11.5)
+                mono(mut v, "address", resource.address, bicuspid.app.ink.FAINT)
+            }
+            button(mut v, "close-site", Button { name: "閉じる", icon: .Some(.X), tone: .Ghost, is_small: true }, .Site(.None))
+        }
+        if site.change is .Some(change) {
+            let action = change.action.shown()
+            chip(mut v, "action", action.label(), action_color(action))
+        }
+        if step_of(site, sight) is .Some(step) {
+            v.row("step", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                step_mark(mut v, "mark", step.state)
+                prose(mut v, "detail", step.detail, 12.0)
+            }
+        }
+        let facts = resource.facts()
+        for i in 0..facts.len() { v.col_at("fact", i, ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "text", facts[i], 12.0) } }
+        if site.change is .Some(change) { field_rows(mut v, "fields", change.fields()) }
+    }
+}
+
+/// A light for every node of a pool: those that stay, come and go.
+struct Lamps { stay: u64, all: u64, is_growing: bool, text: str }
+
+fn lamps_of(site: bicuspid.estate.Site) -> Option<Lamps> {
+    let (now, after) = site.nodes()
+    let is_gone = site.change is .Some(change) && change.action is .Delete
+    let had: u64 = match now { .Some(nodes) => nodes.all(), .None => 0 }
+    // What the plan leaves open is not drawn as if the nodes went away.
+    let then: u64 = match after { .Some(nodes) => nodes.all(), .None => if is_gone { 0 } else { had } }
+    let number = match (now, after) {
+        (.Some(now), .Some(after)) => if now.all() != after.all() { "${now.all()} → ${after.all()}" } else { "${after.all()}" },
+        (.Some(now), .None) => if is_gone { "${now.all()} → 0" } else { "${now.all()} → 不明" },
+        (.None, .Some(nodes)) => "${nodes.all()}",
+        (.None, .None) => return .None,
+    }
+    let zones: Option<u64> = match after { .Some(nodes) => nodes.zones, .None => match now { .Some(nodes) => nodes.zones, .None => .None } }
+    let text = match zones { .Some(zones) => "ノード $number（$zones ゾーン）", .None => "ノード $number（ゾーンごと）" }
+    .Some(Lamps { stay: std.num.min(had, then), all: std.num.max(had, then), is_growing: then > had, text })
+}
+
+fn lamps(site: bicuspid.estate.Site, mut v: ui.View<Msg>) {
+    let .Some(lamps) = lamps_of(site) else { return }
+    let shown = std.num.min(lamps.all, LAMPS)
+    let across: u64 = 9
+    let high = bicuspid.app.flow.parts(std.num.max(shown, 1), across).to_f32() * 18.0
+    v.col("lamps", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.stack("lights", ui.Box.fixed(across.to_f32() * 18.0 + 30.0, high)) { mut v =>
+            v.decorative()
+            let p = bicuspid.app.pen.Pen {}
+            for i in 0..shown {
+                let color = if i < lamps.stay { bicuspid.app.ink.INFO } else if lamps.is_growing { bicuspid.app.ink.GOOD } else { bicuspid.app.ink.BAD }
+                p.icon(.Server, bicuspid.app.ink.pt((i % across).to_f32() * 18.0, (i / across).to_f32() * 18.0), 14.0, color, 0.0)
+            }
+            if lamps.all > LAMPS { p.row(bicuspid.app.flow.Rect.new(across.to_f32() * 18.0, high - 18.0, 40.0, 16.0), 0.0, [bicuspid.app.pen.Word { text: "+${lamps.all - LAMPS}", size: 11.0 }]) }
+            p.show(mut v, across.to_f32() * 18.0 + 30.0, high)
+        }
+        muted(mut v, "text", lamps.text, 11.5)
+    }
+}
+
+/// What the plan does, counted, in the colours of the picture.
+fn actions(sites: Vec<bicuspid.estate.Site>, mut v: ui.View<Msg>) {
+    let kinds: [bicuspid.diff.Action; 4] = [.Create, .Update, .Replace, .Delete]
+    v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+        for kind in kinds {
+            let count = 0u64
+            for site in sites {
+                for one in site.all() { if one.change is .Some(change) && change.action.shown() == kind { count += 1 } }
+            }
+            if count > 0 { chip(mut v, kind.label(), "${kind.label()} $count", action_color(kind)) }
+        }
+    }
+}
