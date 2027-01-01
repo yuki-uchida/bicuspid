@@ -7,7 +7,7 @@ struct Spot { space: u64, tools: bicuspid.exec.Tools, environment: bicuspid.conf
 
 enum Job {
     /// Asks the login shell where the programs are.
-    Discover,
+    Discover(bicuspid.exec.Login),
     /// Whether macOS is set to show less motion.
     Motion,
     /// Reads a recording or a saved review. A long one takes some seconds.
@@ -33,7 +33,7 @@ linear enum Answer {
     Motion { is_still: bool },
     File { space: u64, opened: Result<Space, bicuspid.Trouble> },
     Resumed { space: u64, resumed: Resumed },
-    NotResumed { trouble: bicuspid.Trouble, space: u64 },
+    NotResumed { trouble: bicuspid.Trouble, space: u64, folder: str },
     Look { space: u64, seen: Seen },
     Infra { space: u64, resources: Result<Vec<bicuspid.tf.Resource>, bicuspid.Trouble> },
     Checks { space: u64, checks: Vec<bicuspid.doctor.Check> },
@@ -51,7 +51,7 @@ fn Spot.look(s: Spot, inputs: Vec<bicuspid.collect.InputDigest>) -> Seen needs {
     Seen { live: try s.reader().live(), progress, changed: bicuspid.collect.changed_input(inputs) }
 }
 
-fn Spot.review(s: Spot, change: bicuspid.collect.Change) -> Reviewed needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns } fails { bicuspid.Trouble } {
+fn Spot.review(s: Spot, change: bicuspid.collect.Change) -> Reviewed needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bicuspid.Trouble } {
     Reviewed.of(.Release(s.reader().review(change)?), .Cluster)
 }
 
@@ -63,13 +63,13 @@ fn opened(space: u64, title: str, path: str) -> Space needs { std.sys.Fs, std.sy
     Space.file(space, title, read(path)?)?
 }
 
-fn Job.work(move j: Job) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns } {
+fn Job.work(move j: Job) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     match move j {
-        .Discover => .Tools { tools: bicuspid.exec.Tools.discover() },
+        .Discover(login) => .Tools { tools: login.discover() },
         .Motion => .Motion { is_still: system_is_still() },
         .File { space, title, path } => .File { space, opened: try opened(space, title, path) },
         .Resume { space, folder } => {
-            let resumed = Resumed.open(folder) catch { trouble => return .NotResumed { trouble, space } }
+            let resumed = Resumed.open(folder) catch { trouble => return .NotResumed { trouble, space, folder } }
             .Resumed { space, resumed: move resumed }
         },
         .Look { at, inputs } => .Look { space: at.space, seen: at.look(inputs) },
@@ -94,7 +94,7 @@ fn Answer.drop(move a: Answer) needs { std.sys.Fs } {
 const PRACTICE: str = "練習：切り替えの記録"
 
 /// A real switch from blue to green, to learn the screens without a cluster.
-fn practice() -> str needs { std.sys.Fs, std.sys.Env } { shipped("practice.jsonl") ?? "crates/core/tests/recordings/switch.jsonl" }
+fn practice() -> str needs { std.sys.Fs, std.sys.Env } { shipped("practice.jsonl") ?? "fixtures/recordings/switch.jsonl" }
 
 /// What the bundle holds next to the program.
 fn shipped(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {

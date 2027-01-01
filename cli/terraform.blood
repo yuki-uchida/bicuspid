@@ -81,13 +81,15 @@ fn listed(resources: Vec<bicuspid.tf.Resource>) -> str {
 fn follow_log(log: str, timeout: Option<u64>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
     let started = std.sys.Clock.now()
     let salt = bicuspid.hide.Salt.random()
+    let run = ""
     let told: u64 = 0
     let is_silent = false
     say("$log を見ています\n")?
     loop {
         let progress = bicuspid.progress.Progress.parse(read_log(log)?, salt)
         // A new run in the same file starts from its beginning.
-        if progress.events.len() < told { told = 0 }
+        if progress.run != run || progress.events.len() < told { told = 0 }
+        run = progress.run.clone()
         for event in progress.events[told..] { say("${clock(event.at)}  ${event.text}\n")? }
         told = progress.events.len()
         match progress.outcome {

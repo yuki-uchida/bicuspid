@@ -13,12 +13,19 @@ const REPORT: str = "%{time_namelookup} %{time_connect} %{time_appconnect} %{ssl
 /// Seconds after which a resolver that knows no such name was only not answered.
 const PATIENCE: f64 = 4.0
 
-pub fn probe_all(hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process, std.sys.Dns } {
+pub fn probe_all(hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process } {
     probe_with(CURL, hosts)
 }
 
-fn probe_with(curl: str, hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process, std.sys.Dns } {
+fn probe_with(curl: str, hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> needs { std.sys.Process } {
     let commands = [handshake(curl, host) for host in hosts if is_plain(bicuspid.topology.host_of(host))]
+    // Resolve all addresses alongside curl. A stalled system resolver must
+    // not block the review, even when many public names are involved.
+    let count = commands.len()
+    for host in hosts {
+        let name = bicuspid.topology.host_of(host)
+        if is_plain(name) { commands.push(lookup(name)) }
+    }
     let none: Vec<std.sys.BytesOutput> = []
     let outputs = std.sys.run_capture_batch(commands, commands.len()) catch { std.sys.IoError { .. } => none }
     let found = bicuspid.Named<bicuspid.Fetched<bicuspid.live.Endpoint>> {}
@@ -26,11 +33,13 @@ fn probe_with(curl: str, hosts: Vec<str>) -> bicuspid.Named<bicuspid.Fetched<bic
     for host in hosts {
         let name = bicuspid.topology.host_of(host)
         let output: Option<view std.sys.BytesOutput> = .None
+        let dns: Option<view std.sys.BytesOutput> = .None
         if is_plain(name) {
             output = outputs.get_view(next)
+            dns = outputs.get_view(count + next)
             next += 1
         }
-        found.set(host, match (try endpoint(name, output)) {
+        found.set(host, match (try endpoint(name, output, dns)) {
             .Ok(endpoint) => .Known(endpoint),
             .Err(e) => .Unavailable(e.why),
         })
@@ -64,12 +73,38 @@ fn handshake(curl: str, host: str) -> std.sys.Command {
     command
 }
 
-fn endpoint(name: str, answer: Option<view std.sys.BytesOutput>) -> bicuspid.live.Endpoint needs { std.sys.Dns } fails { bicuspid.Trouble } {
+fn lookup(name: str) -> std.sys.Command {
+    let command = if std.os.target() is .MacOs {
+        std.sys.argv_command(["/usr/bin/dscacheutil", "-q", "host", "-a", "name", name.clone()])
+    } else {
+        std.sys.argv_command(["/usr/bin/getent", "--", "ahosts", name.clone()])
+    }
+    std.sys.timeout(mut command, 4_000_000_000)
+    command
+}
+
+fn addresses_of(name: str, dns: Option<view std.sys.BytesOutput>) -> Vec<str> fails { bicuspid.Trouble } {
+    if bicuspid.live.address(name) is .Some(ip) { return [ip.clone()] }
+    if !is_plain(name) { fail bicuspid.Trouble { why: NO_NAME } }
+    let .Some(answer) = dns else { fail bicuspid.Trouble { why: NO_ANSWER } }
+    if answer.timed_out || answer.spawn.is_some() || answer.truncated { fail bicuspid.Trouble { why: NO_ANSWER } }
+    let addresses: Vec<str> = []
+    for line in std.text.from_utf8_lossy(answer.stdout).lines() {
+        let words = line.split_whitespace()
+        if words.is_empty() { continue }
+        let i: u64 = if words[0] == "ip_address:" || words[0] == "ipv6_address:" { 1 } else { 0 }
+        if words.len() > i && bicuspid.live.address(words[i]) is .Some(ip) && !addresses.contains(ip) { addresses.push(ip.clone()) }
+    }
+    if addresses.is_empty() { fail bicuspid.Trouble { why: NO_NAME } }
+    addresses
+}
+
+fn endpoint(name: str, answer: Option<view std.sys.BytesOutput>, dns: Option<view std.sys.BytesOutput>) -> bicuspid.live.Endpoint fails { bicuspid.Trouble } {
     let tls: bicuspid.Fetched<bicuspid.live.Trusted> = .Unavailable("")
     if answer is .Some(output) { tls = tls_of(name, output)? }
     else { tls = .Unavailable(if is_plain(name) { NO_CURL } else { "ホスト名の形が正しくありません" }) }
     // curl tells only the address it used.
-    let addresses = std.sys.Dns.resolve(name) catch { _ => fail bicuspid.Trouble { why: NO_NAME } }
+    let addresses = addresses_of(name, dns)?
     bicuspid.live.Endpoint { addresses, tls: move tls }
 }
 

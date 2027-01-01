@@ -1,0 +1,12 @@
+namespace bicuspid.app.ink
+
+test "a name with a colour gets that colour" {
+    let tints = Tints {}
+    tints.learn(["api", "web-blue", "web-green", "web-green"])
+    let early = [tints.of(name) for name in ["web-blue", "web-green", "api"]]
+    assert early == [HUES[0], HUES[1], HUES[2]]
+    // Whatever comes later has no colour of its own, and takes none away.
+    tints.learn(["shop-blue", "worker"])
+    assert tints.of("shop-blue") == HUES[OTHERS] && tints.of("worker") == HUES[OTHERS]
+    assert early == [tints.of(name) for name in ["web-blue", "web-green", "api"]]
+}

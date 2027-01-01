@@ -71,7 +71,7 @@ fn laid(s: bicuspid.scene.Scene) -> str {
 
 /// The states of a recording, the one that was reviewed first.
 fn looks(name: str) -> Vec<bicuspid.live.Live> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
-    let recording = bicuspid.recording.Recording.parse(std.sys.Fs.read_text("crates/core/tests/recordings/$name.jsonl")?)?
+    let recording = bicuspid.recording.Recording.parse(std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?)?
     let looks: Vec<bicuspid.live.Live> = []
     if recording.review is .Some(review) && review.live is .Known(live) { looks.push(live.clone()) }
     looks.append_cloned(recording.states)
@@ -84,7 +84,7 @@ fn difference(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, st
     let wanted = golden.lines_views()
     let own = ""
     let looks = looks(name)?
-    for i in 0..looks.len() { 
+    for i in 0..looks.len() {
         let scene = bicuspid.scene.Scene.now(looks[i])
         own.push("look $i\n${told(scene)}${laid(scene)}")
     }

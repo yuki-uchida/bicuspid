@@ -4,7 +4,7 @@
 # before.tf, and the second plan does not refresh.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-here=$root/crates/core/tests/terraform
+here=$root/fixtures/terraform
 terraform=${TERRAFORM:-terraform}
 work=${WORK:-$(mktemp -d)}
 export GOOGLE_OAUTH_ACCESS_TOKEN=offline GOOGLE_PROJECT=example TF_VAR_db_password=hunter2 CHECKPOINT_DISABLE=1

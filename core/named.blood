@@ -67,4 +67,3 @@ impl<T: std.Json> std.Json for Named<T> {
         fail std.json.Bad { at: 0, field: .None, expected: "an object", found: .Missing }
     }
 }
-

@@ -4,7 +4,7 @@ namespace bicuspid.cli
 
 /// The content of every Secret in the recorded answers, plain and in base64.
 const SECRETS: [str; 2] = ["PLANTED-SECRET", "UExBTlRFRC1TRUNSRVQ"]
-const PROGRAMS: str = "crates/core/tests/cluster/bin"
+const PROGRAMS: str = "fixtures/cluster/bin"
 const CUTOVER: str = "moqt-relay から moqt-relay-next へ切り替え"
 
 struct Answer { code: u8, text: str }
@@ -29,7 +29,7 @@ fn configure(folder: str, more: str) needs { std.sys.Fs } fails { std.sys.IoErro
 
 /// What the program prints and how it ends for a line of arguments, with the
 /// programs of one folder.
-fn run_with(folder: str, programs: str, arguments: str) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { std.sys.IoError, std.Malformed } {
+fn run_with(folder: str, programs: str, arguments: str) -> Answer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
     let programs = std.sys.Fs.resolve(programs)?
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("PATH", "$programs:/usr/bin:/bin")

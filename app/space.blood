@@ -3,8 +3,6 @@ namespace bicuspid.app
 
 enum Load<T> { Idle, Busy, Failed(str), Ready(T) }
 
-fn Load.ready<T>(l: Load<T>) -> Option<view T> { if l is .Ready(value) { .Some(value) } else { .None } }
-
 fn Load.is_busy<T>(l: Load<T>) -> bool { l is .Busy }
 
 fn Load.of<T>(move answer: Result<T, bicuspid.Trouble>) -> Load<T> {

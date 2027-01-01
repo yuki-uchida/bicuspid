@@ -22,9 +22,9 @@ https://github.com/user-attachments/assets/3414ed7e-7d4f-4e62-8b22-3497b0d75538
 
 ## 入れる
 
-macOS 13 以降で動きます。`kubectl` と `helm` が必要です。Terraform の変更も見る場合は `terraform` も必要です。
+Apple Silicon の Mac（macOS 15 以降）で動きます。`kubectl` と `helm` が必要です。Terraform の変更も見る場合は `terraform` も必要です。
 
-署名した配布物は、まだありません。手元で作ります。[Rust](https://rustup.rs/)、Xcode のコマンドラインツール（`xcode-select --install`）、Python 3 が必要です。
+署名した配布物は、まだありません。手元で作ります。[Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)、Xcode Command Line Tools 16.3 以降 が必要です。
 
 1. ソースからアプリを作ります。
 
@@ -41,10 +41,13 @@ macOS 13 以降で動きます。`kubectl` と `helm` が必要です。Terrafor
 	sudo ln -s /Applications/Bicuspid.app/Contents/MacOS/bicuspid /usr/local/bin/bicuspid
 	```
 
-Linux では、コマンドの `bicuspid` だけを使えます。Rust 1.100 以降が必要です。古いときは、先に `rustup update stable` を実行します。
+Linux では、コマンドの `bicuspid` だけを使えます。Blood 0.0.28 と Clang 16 以降が必要です。
 
 ```sh
-cargo install --locked --git https://github.com/yuki-uchida/bicuspid bicuspid-cli
+git clone https://github.com/yuki-uchida/bicuspid.git
+cd bicuspid
+blood build --release bicuspid.cli.main -o bicuspid
+install -Dm755 bicuspid ~/.local/bin/bicuspid
 ```
 
 動作は、手元の Kubernetes（kind）でだけ確かめています。GKE の本番で使う前に、[検証用のクラスタで 1 回通して](docs/setup.md#6-本番の前に検証用のクラスタで-1-回通す)ください。
@@ -64,32 +67,32 @@ cargo install --locked --git https://github.com/yuki-uchida/bicuspid bicuspid-cl
 
 ## 開発する
 
-Rust のバージョンは `rust-toolchain.toml` が決めます。
+Blood のバージョンは `workspace.blood` が決めます。
 
 ```sh
 scripts/check.sh                          # 変更を送る前に通すもの。CI も同じものを動かす
-cargo run -p bicuspid-app                  # アプリ
-cargo run -p bicuspid-cli -- --help        # コマンド
+blood run bicuspid.app.main                  # アプリ
+blood run bicuspid.cli.main -- --help        # コマンド
 scripts/package-macos.sh                  # dist/ に dmg を作る
 ```
 
 | 場所 | 中身 |
 | --- | --- |
-| `crates/core` | 読み取り、判定、図に描く内容（`scene.rs`、`tf/estate.rs`）、記録。画面を持たない |
-| `crates/cli` | `bicuspid` コマンド |
-| `crates/app` | デスクトップアプリ。図の描き方は `stage/` にあり、流れは `flow.rs`、ゾーンとノードは `floor.rs` |
-| `crates/core/tests/recordings` | 本物のクラスタでの適用を、`bicuspid watch --save` で記録したもの |
-| `crates/core/tests/rendered` | 公開されている大きめのチャート（[moq-wasm](https://github.com/nttcom/moq-wasm)、MIT、同じ場所の `LICENSE`）を、いろいろな values で展開した結果（`scripts/render-scenarios.sh`） |
-| `crates/core/tests/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
-| `crates/core/tests/terraform` | 本物の Terraform の plan と state（`scripts/terraform-fixtures.sh`） |
+| `core` | 読み取り、判定、図に描く内容（`scene.blood`、`estate.blood`）、記録。画面を持たない |
+| `cli` | `bicuspid` コマンド |
+| `app` | デスクトップアプリ。図の描き方は `stage/` にあり、流れは `flow.blood`、ゾーンとノードは `floor.blood` |
+| `fixtures/recordings` | 本物のクラスタでの適用を、`bicuspid watch --save` で記録したもの |
+| `fixtures/rendered` | 公開されている大きめのチャート（[moq-wasm](https://github.com/nttcom/moq-wasm)、MIT、同じ場所の `LICENSE`）を、いろいろな values で展開した結果（`scripts/render-scenarios.sh`） |
+| `fixtures/cluster` | 本物のクラスタの応答（`scripts/capture-cluster.sh`） |
+| `fixtures/terraform` | 本物の Terraform の plan と state（`scripts/terraform-fixtures.sh`） |
 
 判定を足すときは、次のファイルに関数を 1 つ足し、先頭の表に登録します。`scripts/planted-failures.sh` は判定を 1 つずつ外し、テストが必ず落ちることを確かめます。
 
 | ファイル | 判定するもの |
 | --- | --- |
-| `crates/core/src/assess/rules.rs` | どの Helm リリースにも当てはまること |
-| `crates/core/src/assess/moq_wasm.rs` | 特定のアプリだけに当てはまること。いまは moq-wasm だけで、そのラベルがあるリリースでだけ動く |
-| `crates/core/src/tf/judge.rs` | Terraform の変更 |
+| `core/rules.blood` | どの Helm リリースにも当てはまること |
+| `core/moq_wasm.blood` | 特定のアプリだけに当てはまること。いまは moq-wasm だけで、そのラベルがあるリリースでだけ動く |
+| `core/tf_judge.blood` | Terraform の変更 |
 
 ## ライセンス
 

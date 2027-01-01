@@ -5,7 +5,7 @@ namespace bicuspid.recording
 /// relays directly and got the GOAWAY; in `cut-off` they came through the shared
 /// address, which stopped forwarding before the GOAWAY arrived.
 fn file(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    std.sys.Fs.read_text("crates/core/tests/recordings/$name.jsonl")?
+    std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?
 }
 
 test "a recording that was cut short still opens" {
@@ -21,6 +21,7 @@ test "a recording that was cut short still opens" {
     let recording = Recording.parse(closed[..closed.len() - 40])?
     assert recording.states.len() + 1 == whole.states.len()
     assert recording.ended is .None
+    assert (try Recording.parse("${closed}broken\n$ENDED")) is .Err(_)
     assert (try Recording.parse("")) is .Err(_)
     assert (try Recording.parse("{}")) is .Err(_)
 }

@@ -37,8 +37,9 @@ pub fn Recording.parse(text: str) -> Recording fails { bicuspid.Trouble } {
         ended: .None,
     }
     // The last line is cut off when the watch was killed.
-    let _ = try {
-        for line in lines[1..] {
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let _ = try {
             let mark = std.json.Cursor.new(line)
             if mark.get_field("gap")? is .Some(gap) {
                 let at = recording.states.len()
@@ -50,8 +51,14 @@ pub fn Recording.parse(text: str) -> Recording fails { bicuspid.Trouble } {
             } else {
                 recording.states.push(std.json.decode<bicuspid.live.Live>(line)?)
             }
+        } catch {
+            std.json.Bad { .. } => {
+                if i + 1 < lines.len() || text.ends_with("\n") {
+                    fail bicuspid.Trouble { why: "記録の ${i + 1} 行目を読めません" }
+                }
+            }
         }
-    } catch { std.json.Bad { .. } => {} }
+    }
     if recording.states.is_empty() { fail bicuspid.Trouble { why: "記録にクラスタの状態が入っていません" } }
     recording
 }

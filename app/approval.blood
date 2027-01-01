@@ -34,6 +34,7 @@ fn Space.begin(mut s: Space, mut tapes: Tapes, mut reviewed: Reviewed, reviewer:
     let stamp = std.time.format_civil(local(record.reviewed_at), STAMP)
     let folder = std.path.join(records, "$stamp-${file_part(reviewed.review.environment)}")
     // Without a record nobody can tell later who accepted what.
+    create_private_folder(records)?
     let recorder = keep(folder, reviewed, mut record, move sums) catch {
         bicuspid.Trouble { why } => fail bicuspid.Trouble { why: "記録を残せないため、コマンドを出しません。$why" }
     }
@@ -54,7 +55,7 @@ fn Space.begin(mut s: Space, mut tapes: Tapes, mut reviewed: Reviewed, reviewer:
 /// Writes down what was accepted, and opens the recording.
 fn keep(folder: str, reviewed: Reviewed, mut record: bicuspid.record.Record, move sums: Result<str, bicuspid.Trouble>) -> bicuspid.recording.Recorder needs { std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
     let sums = sums?
-    create_private_folder(folder)?
+    create_new_folder(folder)?
     let file = std.path.join(folder, "確認した入力.sha256")
     write_private(file, sums)?
     record.command = bicuspid.collect.guarded(record.command, file, record.inputs)
@@ -83,7 +84,7 @@ fn approved(folder: str) -> Option<Approved> needs { std.sys.Clock } {
         for at in part.0..part.1 {
             if !std.text.is_ascii_digit(name.byte(at)) { return .None }
         }
-        numbers.push(name[part.0..part.1].clone().parse_i64() catch { _ => return .None })
+        numbers.push(name[part.0..part.1].clone().parse_i64() catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
     }
     let date = std.time.parse_date("${name[0..4]}-${name[4..6]}-${name[6..8]}") catch { std.Malformed { .. } => return .None }
     if numbers[3] > 23 || numbers[4] > 59 || numbers[5] > 59 { return .None }

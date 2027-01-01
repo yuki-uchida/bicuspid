@@ -84,7 +84,8 @@ fn Ask.answer(move a: Ask, home: str) -> Option<Msg> needs { ui.desktop.Host, st
             .Copy(_) => .None,
         }
     } catch {
-        _ => .Some(Msg.Told("macOS の画面を開けませんでした"))
+        ui.desktop.Error.Unsupported => .Some(Msg.Told("macOS の画面を開けませんでした")),
+        ui.desktop.Error.Failed { message } | ui.desktop.Error.InvalidInput { message } | ui.desktop.Error.InvalidUrl { message } => .Some(Msg.Told(move message))
     }
     move answer
 }
@@ -101,24 +102,65 @@ fn save(path: str, text: str) -> Msg needs { std.sys.Fs } {
 /// An example to fill in, in the editor that macOS has for it.
 fn new_config(path: str) -> Msg needs { std.sys.Fs, std.sys.Process } {
     if is_there(path) { return .Told("$path を作れません: 同じ名前のファイルがあります") }
-    let made = try std.sys.write_text(path, bicuspid.config.TEMPLATE)
-    if made is .Err(e) { return .Told("$path を作れません: $e") }
+    let made = try write_private(path, bicuspid.config.TEMPLATE, .CreateNew)
+    if made is .Err(e) { return .Told(e.why.clone()) }
     let _ = try std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/open", "-t", path.clone()]))
     .Config(path.clone())
 }
 
-fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Dns } fails { std.sys.IoError } {
+fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
     let start = arguments(std.os.args()) catch {
         Misused {} => {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
     }
-    provide { std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live } { open(start) }
+    provide { std.tasks.PoolTasks } {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let app = App.start(Home.discover(), start.config, start.files)
+        let tapes = Tapes { all: [] }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let answers = std.sync.Channel.unbounded<Answer>()
+        let started = std.sys.Clock.now()
+        scope {
+            let workers = [fork { serve(jobs, answers) } for _ in 0..WORKERS]
+            provide { ui.WindowHost, ui.desktop.Host.Live } {
+                let window = ui.app.Runner.open<ui.app.Main, Msg>()
+                defer window.close()
+                loop {
+                    app.pass((std.sys.Clock.now() - started).to_f32() / 1000000000.0, bicuspid.Time.now())
+                    let is_open = window.next(mut app, shell, { _, app, mut v => app.draw(mut v) }, { mut app, move msg, mut cmds => app.on(mut tapes, move msg, mut cmds) })
+                    if !is_open { break }
+                    if settle(mut window, mut app) { window.invalidate_all() }
+                    loop {
+                        let answer = answers.try_recv() catch { std.sync.TryRecvError.Empty | std.sync.TryRecvError.Closed => break }
+                        app.take(mut tapes, move answer)
+                        app.set_stage()
+                        window.invalidate_all()
+                    }
+                    for job in move app.take_jobs() { let _ = jobs.try_send(move job) }
+                    for ask in move app.take_asks() {
+                        if ask is .Copy(text) { window.with_window(ui.app.MAIN) { mut w => { let _ = w.clipboard_write(text) } } }
+                        if ask.answer(home) is .Some(msg) {
+                            window.send(mut app, ui.app.MAIN, move msg, { mut app, move msg, mut cmds => app.on(mut tapes, move msg, mut cmds) })
+                        }
+                    }
+                }
+            }
+            jobs.close()
+            answers.close()
+            for worker in move workers { worker.join_ok() }
+        }
+        tapes.leave()
+        jobs.release()
+        answers.close_drain { move answer => answer.drop() }
+        0
+    }
+
 }
 
 /// Does one job after another, until there are no more.
-fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Dns } {
+fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
         match answers.send(job.work()) {
@@ -154,44 +196,4 @@ fn App.settle(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
 
 fn push(mut scene: ui.Scene<Msg>, mut a: App, hand: ui.Input) {
     scene.input_with(mut a, hand, { a, mut v => a.draw(mut v) }, { mut _a, move _msg, move cmds => move cmds })
-}
-
-fn open(start: Start) -> u8 needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Dns } {
-    let home = std.sys.Env.var_non_empty("HOME") ?? ""
-    let app = App.start(Home.discover(), start.config, start.files)
-    let tapes = Tapes { all: [] }
-    let jobs = std.sync.Channel.unbounded<Job>()
-    let answers = std.sync.Channel.unbounded<Answer>()
-    let started = std.sys.Clock.now()
-    scope {
-        let workers = [fork { serve(jobs, answers) } for _ in 0..WORKERS]
-        let window = ui.app.Runner.open<ui.app.Main, Msg>()
-        defer window.close()
-        loop {
-            app.pass((std.sys.Clock.now() - started).to_f32() / 1000000000.0, bicuspid.Time.now())
-            let is_open = window.next(mut app, shell, { _, app, mut v => app.draw(mut v) }, { mut app, move msg, mut cmds => app.on(mut tapes, move msg, mut cmds) })
-            if !is_open { break }
-            if settle(mut window, mut app) { window.invalidate_all() }
-            loop {
-                let answer = answers.try_recv() catch { _ => break }
-                app.take(mut tapes, move answer)
-                app.set_stage()
-                window.invalidate_all()
-            }
-            for job in move app.take_jobs() { let _ = jobs.try_send(move job) }
-            for ask in move app.take_asks() {
-                if ask is .Copy(text) { window.with_window(ui.app.MAIN) { mut w => { let _ = w.clipboard_write(text) } } }
-                if ask.answer(home) is .Some(msg) {
-                    window.send(mut app, ui.app.MAIN, move msg, { mut app, move msg, mut cmds => app.on(mut tapes, move msg, mut cmds) })
-                }
-            }
-        }
-        jobs.close()
-        answers.close()
-        for worker in move workers { worker.join_ok() }
-    }
-    tapes.leave()
-    jobs.release()
-    answers.close_drain { move answer => answer.drop() }
-    0
 }

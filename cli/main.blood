@@ -76,13 +76,13 @@ fn say(text: str) needs { std.sys.Stdio } fails { bicuspid.Trouble, Left } {
     if !is_read { fail Left {} }
 }
 
-pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } {
     std.sys.Process.ignore_sigpipe()
     answer()
 }
 
 /// The exit code for the arguments of this process.
-fn answer() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
+fn answer() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } {
     let arguments = cli.parse_versioned_bytes<Arguments>("bicuspid", "bicuspid ${bicuspid.report.VERSION}", given()) catch {
         usage => return cli.report(usage),
     }
@@ -123,7 +123,7 @@ fn given() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
 
 fn bytes(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
 
-fn run(arguments: Arguments) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
+fn run(arguments: Arguments) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } fails { bicuspid.Trouble, Left } {
     match arguments.command {
         .Init => init()?,
         .Doctor(place) => {
@@ -177,7 +177,7 @@ fn absolute(path: Option<Path>) -> Option<str> needs { std.sys.Fs } fails { bicu
     if path is .Some(path) { .Some(bicuspid.config.absolute(path.text)?) } else { .None }
 }
 
-fn check(config: bicuspid.config.Config, asked: Check) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns } fails { bicuspid.Trouble } {
+fn check(config: bicuspid.config.Config, asked: Check) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } fails { bicuspid.Trouble } {
     let environment = config.environment(asked.env)?
     let change: bicuspid.collect.Change = match asked.plan {
         .Some(plan) => bicuspid.reader.change_of_plan(environment, if plan.text == "=" { .None } else { .Some(bicuspid.config.absolute(plan.text)?) })?,

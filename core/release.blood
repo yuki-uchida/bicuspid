@@ -15,7 +15,7 @@ pub struct Inputs {
 }
 
 /// `text` is `terraform show -json` of the plan that ran in `dir`.
-pub fn inputs(text: str, dir: str, name: str, r#namespace: str) -> Inputs needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { bicuspid.Trouble } {
+pub fn inputs(text: str, dir: str, name: str, r#namespace: str, temp: str) -> Inputs needs { std.sys.Fs, std.sys.Random } fails { bicuspid.Trouble } {
     let plan = bicuspid.tf.parse_shown(text)?
     let changing = [one for one in bicuspid.json.list(plan, "resource_changes") if !is_idle(one)]
     let at = changing.find_index { one =>
@@ -32,7 +32,7 @@ pub fn inputs(text: str, dir: str, name: str, r#namespace: str) -> Inputs needs 
     if !bicuspid.json.text_of(after, "repository").is_empty() || chart.contains("://") {
         fail bicuspid.Trouble { why: "リポジトリにあるチャート $chart には対応していません。同じ版を手元に取得し、設定の chart と values で bicuspid check を実行してください" }
     }
-    let folder = new_folder()?
+    let folder = new_folder(temp)?
     let files: Vec<File> = []
     let values: Vec<str> = []
     for one in bicuspid.json.list(after, "values") {
@@ -116,9 +116,9 @@ fn text_of(entry: std.json.Value, field: str) -> str fails { bicuspid.Trouble } 
 struct File { path: str, content: str }
 
 /// A name nobody can guess, so that nobody has put something there before.
-fn new_folder() -> str needs { std.sys.Env, std.sys.Random } fails { bicuspid.Trouble } {
+fn new_folder(temp: str) -> str needs { std.sys.Random } fails { bicuspid.Trouble } {
     let random = std.sys.Random.bytes(16) catch { e => fail bicuspid.Trouble { why: "一時フォルダを作れません: $e" } }
-    std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "bicuspid-${std.enc.hex_str(random)}")
+    std.path.join(temp, "bicuspid-${std.enc.hex_str(random)}")
 }
 
 /// Only for the owner. When it fails, nothing stays behind.

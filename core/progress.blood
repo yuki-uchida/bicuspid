@@ -15,6 +15,8 @@ pub enum Outcome {
 pub struct ResourceStep { pub address: str, pub step: bicuspid.watch.Step }
 
 pub struct Progress {
+    /// Keep runs separate even when a log is replaced between reads.
+    pub run: str = ""
     /// In the order Terraform names them.
     pub steps: Vec<ResourceStep>
     pub events: Vec<bicuspid.watch.Event>
@@ -55,7 +57,7 @@ pub fn Progress.parse(text: str, salt: bicuspid.hide.Salt) -> Progress {
         if kind == "version" {
             // A second run in the same file starts over.
             seen.clear()
-            progress = Progress { steps: [], events: [], last_at: .None, outcome: .Running }
+            progress = Progress { run: bicuspid.json.text_of(message, "@timestamp").clone(), steps: [], events: [], last_at: .None, outcome: .Running }
             has_failed = false
         }
         let at: Option<bicuspid.Time> = match bicuspid.json.text(message, "@timestamp") { .Some(text) => bicuspid.Time.parse(text), .None => .None }

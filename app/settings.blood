@@ -29,7 +29,7 @@ fn Home.file(h: Home) -> str { std.path.join(h.folder, "settings.json") }
 
 /// A file that is missing or damaged only costs the operator a few clicks.
 fn Home.load(h: Home) -> Settings needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(h.file()) catch { _ => return Settings {} }
+    let text = std.sys.Fs.read_text(h.file()) catch { std.sys.IoError { .. } | std.Malformed { .. } => return Settings {} }
     std.json.decode<Settings>(text) catch { std.json.Bad { .. } => Settings {} }
 }
 
@@ -39,9 +39,13 @@ fn Home.save(h: Home, settings: Settings) needs { std.sys.Fs } fails { bicuspid.
 }
 
 fn create_private_folder(path: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
-    let parent = std.path.parent(path) catch { std.NotFound { .. } => "" }
+    let parent = std.path.parent(path) catch { std.NotFound { .. } => "." }
     if parent != "" && !is_there(parent) { create_private_folder(parent)? }
     if is_there(path) { return }
+    create_new_folder(path)?
+}
+
+fn create_new_folder(path: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
     std.sys.Fs.create_dir_mode(path, 0o700) catch {
         e => fail bicuspid.Trouble { why: "$path を作れません: $e" }
     }
@@ -53,9 +57,9 @@ fn is_there(path: str) -> bool needs { std.sys.Fs } {
 
 /// Reviews hold no secret, but the shape of a production cluster is not for
 /// every user of this machine.
-fn write_private(path: str, text: str) needs { std.sys.Fs } fails { bicuspid.Trouble } {
+fn write_private(path: str, text: str, how: std.sys.OpenHow = .Truncate) needs { std.sys.Fs } fails { bicuspid.Trouble } {
     let _ = try {
-        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600)?
         defer std.sys.Fs.close_quiet(move file)
         std.sys.Fs.write_all(file, text[..])?
     } catch {

@@ -9,14 +9,14 @@ fn old() -> bicuspid.Id { set("moqt-relay") }
 fn new() -> bicuspid.Id { set("moqt-relay-next") }
 
 fn recorded(name: str) -> bicuspid.recording.Recording needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
-    bicuspid.recording.Recording.parse(std.sys.Fs.read_text("crates/core/tests/recordings/$name.jsonl")?)?
+    bicuspid.recording.Recording.parse(std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?)?
 }
 
 fn last(recording: bicuspid.recording.Recording) -> Scene { Scene.now(recording.states[recording.states.len() - 1]) }
 
 /// What the chart of moq-wasm renders, see scripts/render-scenarios.sh.
 fn manifests(name: str) -> bicuspid.Manifests needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
-    bicuspid.Manifests.parse_yaml(std.sys.Fs.read_text("crates/core/tests/rendered/$name.yaml")?, bicuspid.hide.Salt {})?
+    bicuspid.Manifests.parse_yaml(std.sys.Fs.read_text("fixtures/rendered/$name.yaml")?, bicuspid.hide.Salt {})?
 }
 
 /// A healthy cluster that runs exactly this, with three empty nodes.

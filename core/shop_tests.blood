@@ -4,7 +4,7 @@
 namespace bicuspid.rules
 
 priv fn recorded(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let text = std.sys.Fs.read_text("crates/core/tests/recordings/$name.jsonl")?
+    let text = std.sys.Fs.read_text("fixtures/recordings/$name.jsonl")?
     text.lines()[0].clone()
 }
 

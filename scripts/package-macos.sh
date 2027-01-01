@@ -1,36 +1,30 @@
 #!/usr/bin/env bash
 # Builds dist/Bicuspid-<version>.dmg with the app and, inside it, the CLI.
 #
-#   TARGETS          Rust targets to join in one app (default: this machine's)
 #   SIGN_IDENTITY    "Developer ID Application: ..."; without it the app only
 #                    runs on other Macs after a person allows it
 #   NOTARY_PROFILE   a profile of `xcrun notarytool store-credentials`
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0}
-targets=${TARGETS:-$(rustc -vV | sed -n 's/^host: //p')}
+export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-15.0}
 identity=${SIGN_IDENTITY:--}
-version=$(sed -nE '/^\[workspace.package\]/,/^$/ s/^version = "(.*)"/\1/p' Cargo.toml)
+version=$(awk -F'"' '/version:/ {print $2; exit}' app/package.blood)
+blood_root=$(dirname "$(realpath "$(command -v blood)")")
 app=dist/Bicuspid.app
 image=dist/Bicuspid-$version.dmg
 
 rm -rf dist/Bicuspid.app dist/image "$image" "$image.sha256"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/docs"
-for target in $targets; do
-  cargo build --release --locked --target "$target" -p bicuspid-app -p bicuspid-cli
-done
-for program in bicuspid-app bicuspid; do
-  built=()
-  for target in $targets; do built+=("target/$target/release/$program"); done
-  lipo -create "${built[@]}" -output "$app/Contents/MacOS/$program"
-done
+blood build --release bicuspid.app.main -o "$app/Contents/MacOS/bicuspid-app"
+blood build --release bicuspid.cli.main -o "$app/Contents/MacOS/bicuspid"
+cp fixtures/recordings/switch.jsonl "$app/Contents/Resources/practice.jsonl"
 sed -e "s/@VERSION@/$version/; s/@MINIMUM@/$MACOSX_DEPLOYMENT_TARGET/" \
   -e "s/@BUNDLE_ID@/${BUNDLE_ID:-io.github.yuki-uchida.bicuspid}/" \
   packaging/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 cp packaging/icon.icns LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
 cp -R docs/*.md docs/rbac.yaml docs/images "$app/Contents/Resources/docs/"
-python3 scripts/licenses.py "${targets%% *}" >"$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+cat packaging/LUCIDE-LICENSE "$blood_root"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} >"$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 
 options=(--force --sign "$identity")
 [ "$identity" = - ] || options+=(--options runtime --timestamp)

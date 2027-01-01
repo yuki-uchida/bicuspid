@@ -288,7 +288,7 @@ fn Workload.open_ports(w: Workload) -> Vec<view std.json.Value> from { w } {
 }
 
 pub fn as_number(text: str) -> Option<u64> {
-    let number = std.num.parse_u64(text) catch { _ => return .None }
+    let number = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
     .Some(number)
 }
 

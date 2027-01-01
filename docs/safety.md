@@ -4,7 +4,7 @@ Bicuspid は、本番の前で落ち着いて考えるための道具です。Bi
 
 ## 書き込まない
 
-Bicuspid が動かせるコマンドは、`crates/core/src/exec.rs` の `Query` に並ぶものだけです。どれもクラスタを変えません。`helm upgrade`、`kubectl apply`、`terraform apply` を動かす手段は、コードの中にありません。
+Bicuspid が動かせるコマンドは、`core/exec.blood` の `Query` に並ぶものだけです。どれもクラスタを変えません。`helm upgrade`、`kubectl apply`、`terraform apply` を動かす手段は、コードの中にありません。
 
 例外に見えるものが 2 つあります。どちらも、`[environment.load]` を書いた環境でだけ使います。
 

@@ -1,0 +1,316 @@
+/// The picture on made-up clusters: it holds everything, keeps to its room, and
+/// what moves in it ends at what was counted.
+namespace bicuspid.app.stage
+
+const RECORDINGS: str = "fixtures/recordings"
+
+fn states(name: str) -> Vec<bicuspid.live.Live> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
+    bicuspid.recording.Recording.parse(std.sys.Fs.read_text("$RECORDINGS/$name.jsonl")?)?.states
+}
+
+/// A recorded cluster with `count` Pods in each lane, on nodes of their own,
+/// and with an entry more for every lane.
+fn crowd(live: bicuspid.live.Live, count: u64) -> bicuspid.scene.Scene {
+    let scene = bicuspid.scene.Scene.now(live)
+    let nodes: Vec<bicuspid.scene.Place> = if scene.nodes is .Known(nodes) { nodes.clone() } else { [] }
+    for g in 0..scene.groups.len() {
+        let group = scene.groups[g].clone()
+        if !scene.front.contains(group.id) { continue }
+        let entry = scene.entries[0].clone()
+        entry.id = bicuspid.Id { kind: "Ingress", name: group.id.name.clone() }
+        entry.targets = [group.id.clone()]
+        scene.entries.push(move entry)
+        let pods: Vec<bicuspid.scene.Replica> = []
+        for i in 0..count {
+            let pod = group.pods[0].clone()
+            pod.name = "${group.id.name}-$i"
+            // Every fourth one waits for its node, and some share one.
+            pod.node = if i % 4 == 3 { .None } else if i % 5 == 4 { .Some("node-shared") } else { .Some("node-${pod.name}") }
+            if pod.node is .Some(node) && nodes.find_index({ one => one.node == node }) is .None {
+                nodes.push(bicuspid.scene.Place {
+                    node: node.clone(),
+                    pool: .None,
+                    zone: .Some("zone-${i % 3}"),
+                    ready: true,
+                    schedulable: true,
+                    pods: [.Pod(pod.name.clone())],
+                    free: false,
+                })
+            }
+            pods.push(move pod)
+        }
+        scene.groups[g].pods = move pods
+    }
+    scene.nodes = .Known(move nodes)
+    move scene
+}
+
+fn meet(a: bicuspid.app.flow.Rect, b: bicuspid.app.flow.Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+/// Which things may not lie on each other: a Pod stands in its group, and a
+/// group in no other one.
+fn is_kind(key: bicuspid.scene.Key, kind: u64) -> bool {
+    match key {
+        .Clients => kind != 2,
+        .Entry(_) => kind != 2,
+        .Pod(_) => kind == 0,
+        .Group(_) => kind != 0,
+        .Zone(_) => kind == 2,
+        .Node(_) => false,
+    }
+}
+
+/// What is wrong with the picture of a scene, if anything is.
+fn faults(scene: bicuspid.scene.Scene, width: f32, room: f32) -> Vec<str> {
+    let frame = bicuspid.app.flow.arrange(scene, width, room, 0)
+    let faults: Vec<str> = []
+    // Whatever a change can mark, so that no mark gets lost. The Pods of a tile
+    // are lights in it.
+    let keys: Vec<bicuspid.scene.Key> = [.Clients]
+    for group in scene.groups {
+        keys.push(.Group(group.id.clone()))
+        if !frame.tiles.contains(group.id) { for pod in group.pods { keys.push(.Pod(pod.name.clone())) } }
+    }
+    for entry in scene.entries { keys.push(.Entry(entry.id.clone())) }
+    for key in keys { if frame.rect(key) is .None { faults.push("no $key") } }
+    for id in scene.front { if frame.tiles.contains(id) { faults.push("$id is at issue, and a tile") } }
+    for one in frame.boxes {
+        if one.at.x < 0.0 || one.at.y < 0.0 || one.at.right() > width + 0.5 || one.at.bottom() > frame.height + 0.5 { faults.push("${one.key} is outside") }
+    }
+    for kind in 0u64..3 {
+        let things = [one.clone() for one in frame.boxes if is_kind(one.key, kind)]
+        for i in 0..things.len() {
+            for other in things[i + 1..] {
+                if meet(things[i].at, other.at) { faults.push("${things[i].key} covers ${other.key}") }
+            }
+        }
+    }
+    faults
+}
+
+test "everything has a place of its own" {
+    let live = provide { std.sys.Host } { states("moved")?[0].clone() }
+    for count in [0u64, 1, 2, 5, 12, 40] {
+        let scene = crowd(live, count)
+        // The narrowest window and a wide one, a low one and a high one.
+        let sizes: [(f32, f32); 4] = [(780.0, 300.0), (1100.0, 560.0), (1340.0, 700.0), (2200.0, 1200.0)]
+        for size in sizes {
+            let faults = faults(scene, size.0, size.1)
+            if faults.len() > 0 { std.test.fail_msg("$count Pods in ${size.0} x ${size.1}: ${std.text.join(faults, ", ")}") }
+        }
+    }
+}
+
+/// Where the loosest arrangement is too high, a denser one is taken.
+test "the picture keeps to its room" {
+    let scene = crowd(provide { std.sys.Host } { states("moved")?[0].clone() }, 5)
+    let loose = bicuspid.app.flow.arrange(scene, 1100.0, 2000.0, 0)
+    assert loose.fit == 0
+    // Less than it needs without the air between the groups.
+    let room = loose.height - 221.0
+    let dense = bicuspid.app.flow.arrange(scene, 1100.0, room, 0)
+    assert dense.fit > 0 && dense.height <= room
+    // And what is dense stays so, so that nothing jumps in a recording.
+    assert bicuspid.app.flow.arrange(scene, 1100.0, 2000.0, dense.fit).fit == dense.fit
+}
+
+/// Many groups that nothing connects take the free columns as well.
+test "many groups stand side by side" {
+    let scene = crowd(provide { std.sys.Host } { states("moved")?[0].clone() }, 1)
+    let front = scene.front[0].clone()
+    let .Some(at) = scene.groups.find_index({ group => group.id == front }) else { assert false; return }
+    for i in 0u64..28 {
+        let group = scene.groups[at].clone()
+        let name = if i < 10 { "web-0$i" } else { "web-$i" }
+        group.pods[0].name = "$name-0"
+        group.id.name = move name
+        scene.groups.push(move group)
+    }
+    let frame = bicuspid.app.flow.arrange(scene, 1100.0, 560.0, 0)
+    let columns: Map<i64, u64> = Map.new()
+    let count: u64 = 0
+    for one in frame.boxes {
+        if one.key is .Group(_) {
+            count += 1
+            let x = one.at.x.to_i64()
+            columns.insert(x, (columns.get(x) ?? 0) + 1)
+        }
+    }
+    assert count == scene.groups.len()
+    // What nothing outside calls keeps the last column.
+    for (_, high) in columns.entries() { assert high <= 15 }
+}
+
+/// One reads the picture from the left to the right.
+test "who calls stands before what is called" {
+    let scene = crowd(provide { std.sys.Host } { states("moved")?[0].clone() }, 2)
+    let ids = [group.id.clone() for group in scene.groups]
+    scene.links = [bicuspid.scene.Link { from: .Group(ids[0].clone()), to: .Group(ids[1].clone()) }, bicuspid.scene.Link { from: .Group(ids[1].clone()), to: .Group(ids[2].clone()) }]
+    let x = [place.x for place in places(scene, ids)]
+    assert x[0] < x[1] && x[1] < x[2]
+    // Two that call each other have no order, but a place all the same.
+    scene.links.push(bicuspid.scene.Link { from: .Group(ids[1].clone()), to: .Group(ids[0].clone()) })
+    let x = [place.x for place in places(scene, ids)]
+    assert x[0] < x[2] && x[1] < x[2]
+}
+
+fn places(scene: bicuspid.scene.Scene, ids: Vec<bicuspid.Id>) -> Vec<bicuspid.app.flow.Rect> {
+    let frame = bicuspid.app.flow.arrange(scene, 1340.0, 700.0, 0)
+    [frame.rect(.Group(id.clone())) ?? bicuspid.app.flow.Rect {} for id in ids]
+}
+
+test "a finding about every Pod points at the group" {
+    let scene = crowd(provide { std.sys.Host } { states("moved")?[0].clone() }, 5)
+    let .Some(at) = scene.groups.find_index({ group => scene.front.contains(group.id) }) else { assert false; return }
+    let keys: Vec<bicuspid.scene.Key> = [.Pod(pod.name.clone()) for pod in scene.groups[at].pods]
+    let all: Vec<bicuspid.scene.Key> = [.Group(scene.groups[at].id.clone())]
+    assert fewer(scene, keys.clone()) == all
+    let two: Vec<bicuspid.scene.Key> = [keys[0].clone(), keys[1].clone()]
+    assert fewer(scene, two.clone()) == two
+}
+
+test "a bubble does not repeat the name it stands next to" {
+    let cases: [(str, str); 5] = [
+        ("web-6f65df6fbc-cbzl2 が停止を開始", "停止を開始"),
+        ("web の台数の指定が 3 から 0 へ", "台数の指定が 3 から 0 へ"),
+        ("入口 shop の先が web から api へ", "先が web から api へ"),
+        ("api-0: イメージを取得できません", "イメージを取得できません"),
+        ("Helm が revision 2 を適用（deployed）", "revision 2 を適用（deployed）"),
+    ]
+    for one in cases { assert brief(one.0) == one.1 }
+}
+
+fn picture(about: i64, moment: i64, move scene: bicuspid.scene.Scene) -> Picture {
+    Picture { at: Moment { space: 1, about, moment }, scene: move scene }
+}
+
+/// A tile has a light for each Pod, which is too small to tell of a change.
+test "a change to a Pod shows on its tile" {
+    let scene = crowd(provide { std.sys.Host } { states("moved")?[0].clone() }, 1)
+    let .Some(at) = scene.groups.find_index({ group => !scene.front.contains(group.id) }) else { assert false; return }
+    let group = scene.groups[at].clone()
+    let key = bicuspid.scene.Key.Pod(group.pods[0].name.clone())
+    scene.marks = [bicuspid.scene.Marked { key: key.clone(), mark: .Changes, object: "" }]
+    let stage = Stage.empty(1060.0, 200.0)
+    stage.show(Picture { is_overlay: true, ..picture(0, 0, move scene) })
+    assert stage.is_tile(group.id)
+    assert stage.tile_mark(group) == .Some(.Changes)
+    assert !stage.is_aside(key)
+}
+
+/// Only another width moves everything at once.
+test "what moves goes on when the text above grows" {
+    let states = provide { std.sys.Host } { states("moved")? }
+    let stage = Stage.empty(1060.0, 560.0)
+    for moment in [3u64, 6] { stage.show(picture(0, moment.to_i64(), bicuspid.scene.Scene.now(states[moment]))) }
+    assert stage.resize(stage.width, stage.room - 30.0)
+    assert sum(stage) != counted(stage)
+    assert stage.resize(stage.width - 30.0, stage.room)
+    assert sum(stage) == counted(stage)
+}
+
+/// What the picture shows, and what was counted.
+fn sum(s: Stage) -> f32 {
+    let sum: f32 = 0.0
+    for one in s.counts { sum += one.load }
+    sum
+}
+
+fn counted(s: Stage) -> f32 {
+    let sum: f32 = 0.0
+    for group in s.scene.groups { for pod in group.pods { sum += (pod.load ?? 0).to_f32() } }
+    sum
+}
+
+/// The picture may move on its own, but only between what was counted.
+test "what moves ends at what was counted" {
+    let states = provide { std.sys.Host } { states("moved")? }
+    let stage = Stage.empty(1060.0, 560.0)
+    stage.show(picture(0, 3, bicuspid.scene.Scene.now(states[3])))
+    stage.show(picture(0, 6, bicuspid.scene.Scene.now(states[6])))
+    assert stage.moves.len() > 0 && stage.is_moving()
+    assert sum(stage) > 0.0
+    stage.step(TRAVEL)
+    assert sum(stage) == counted(stage) && !stage.is_moving()
+    // Another recording is no next moment of this one.
+    stage.show(picture(1, 0, bicuspid.scene.Scene.now(states[0])))
+    assert stage.moves.is_empty()
+    assert sum(stage) == counted(stage)
+}
+
+/// Nobody vanishes at once with the last Pod of a lane.
+test "clients leave a lane one after the other" {
+    let states = provide { std.sys.Host } { states("switch")? }
+    let blue = bicuspid.Id { kind: "Deployment", name: "shop-web-blue" }
+    let stage = Stage.empty(1060.0, 560.0)
+    for moment in 0..states.len() {
+        stage.step(moment.to_f32() * TRAVEL)
+        stage.show(picture(0, moment.to_i64(), bicuspid.scene.Scene.now(states[moment])))
+        if stage.scene.group(blue) is .Some(group) && group.pods.is_empty() { break }
+    }
+    assert stage.scene.group(blue) is .Some(group) && group.pods.is_empty()
+    let before: f32 = if stage.total() is .Known(count) { count } else { assert false; 0.0 }
+    stage.step(stage.clock + TRAVEL)
+    let after: f32 = if stage.total() is .Known(count) { count } else { assert false; 0.0 }
+    assert before > after + 20.0
+}
+
+test "clients are on their way while the entry has turned" {
+    let states = provide { std.sys.Host } { states("switch")? }
+    let stage = Stage.empty(1060.0, 560.0)
+    let most: u64 = 0
+    for moment in 0..states.len() {
+        stage.show(picture(0, moment.to_i64(), bicuspid.scene.Scene.now(states[moment])))
+        for _ in 0u64..60 {
+            stage.step(stage.clock + 1.0 / 20.0)
+            most = std.num.max(most, stage.travellers().len())
+        }
+        assert stage.travellers().is_empty()
+    }
+    assert most > 0
+}
+
+test "a Pod that goes away under the mouse hides no selection" {
+    let live = provide { std.sys.Host } { states("moved")?[0].clone() }
+    let stage = Stage.empty(1060.0, 560.0)
+    stage.show(picture(0, 0, crowd(live, 5)))
+    let front = stage.scene.front[0].clone()
+    let last = if stage.scene.group(front) is .Some(group) { group.pods[4].name.clone() } else { assert false; "" }
+    stage.select(.Some(.Group(front.clone())))
+    assert stage.lit(.Some(.Pod(last.clone()))).len() == 1
+    stage.show(picture(0, 1, crowd(live, 4)))
+    assert stage.lit(.Some(.Pod(last))).len() == 4
+    // An entry has no Pods to light up.
+    assert stage.lit(.Some(.Clients)).len() == 4
+}
+
+test "a finding without a place says so" {
+    let stage = Stage.empty(1060.0, 560.0)
+    stage.pins = [Pin { key: .Clients, number: 1, level: .Caution }]
+    assert stage.point_at(0) && stage.selected == .Some(.Clients)
+    assert !stage.point_at(1) && stage.selected is .None
+}
+
+/// Every word of the picture.
+fn words(p: bicuspid.app.pen.Pen) -> Vec<str> {
+    let words: Vec<str> = []
+    for layer in p.layers { for row in layer.rows { for word in row.words { words.push(word.text.clone()) } } }
+    words
+}
+
+test "a count that nobody could read is no number" {
+    let scene = bicuspid.scene.Scene.now(provide { std.sys.Host } { states("switch")?[0].clone() })
+    let stage = Stage.empty(1306.0, 700.0)
+    stage.show(picture(0, 0, scene.clone()))
+    assert words(bicuspid.app.picture.paint(stage)).contains("計 54")
+    for g in 0..scene.groups.len() {
+        scene.groups[g].load = .None
+        for i in 0..scene.groups[g].pods.len() { scene.groups[g].pods[i].load = .None }
+    }
+    stage.show(picture(1, 0, move scene))
+    let words = words(bicuspid.app.picture.paint(stage))
+    assert words.contains("計 ?") && words.contains("?") && words.contains("リクエスト/秒は不明")
+    assert !words.contains("計 0")
+}

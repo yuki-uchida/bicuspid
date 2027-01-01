@@ -15,7 +15,7 @@ test "a name without DNS says so" {
 }
 
 /// A host that hangs up at once, and what is said about it.
-fn hung_up() -> (str, str) needs { std.sys.Net, std.sys.Process, std.sys.Dns, std.tasks.Tasks } fails { std.sys.IoError } {
+fn hung_up() -> (str, str) needs { std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let host = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -83,4 +83,12 @@ test "without curl nothing is trusted" {
     provide { std.sys.Host } {
         assert shown(probe_with("/nonexistent/curl", ["127.0.0.1:1", "localhost:1"]), "127.0.0.1:1") == "127.0.0.1: $NO_CURL"
     }
+}
+
+test "bounded lookups keep every address once and distinguish a timeout" {
+    let output = std.sys.BytesOutput { status: .Code(0), stdout: std.bytes.of_str("name: relay\nip_address: 192.0.2.1\nipv6_address: ::1\n192.0.2.1 STREAM relay\n192.0.2.2 DGRAM\n") }
+    let actual = addresses_of("relay", .Some(output))?
+    assert std.text.join(actual, ",") == "192.0.2.1,::1,192.0.2.2"
+    output.timed_out = true
+    assert (try addresses_of("relay", .Some(output))) is .Err(e) && e.why == NO_ANSWER
 }

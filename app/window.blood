@@ -147,7 +147,7 @@ const NEWS: f32 = 9.0
 fn App.start(home: Home, config: Option<str>, files: Vec<str>) -> App needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let app = App { hours: Hours.of_machine(), settings: home.load(), home: Home { folder: home.folder.clone() } }
     app.stage.is_still = app.settings.still
-    app.outbox.push(.Discover)
+    app.outbox.push(.Discover(bicuspid.exec.Login.capture()))
     app.outbox.push(.Motion)
     let last: Option<str> = match config { .Some(path) => .Some(path.clone()), .None => app.settings.config.clone() }
     if last is .Some(path) { app.open_config(path) }
@@ -477,7 +477,8 @@ fn App.take(mut a: App, mut tapes: Tapes, move answer: Answer) needs { std.sys.F
             a.opening.retain { one => one.space != space }
             if a.place(space) is .Some(i) { a.spaces[i].resume(mut tapes, move resumed) } else { Answer.Resumed { space, resumed: move resumed }.drop() }
         },
-        .NotResumed { trouble, space } => {
+        .NotResumed { trouble, space, folder } => {
+            if a.place(space) is .Some(i) && a.spaces[i].follow is .None { a.spaces[i].unfinished = .Some(move folder) }
             a.opening.retain { one => one.space != space }
             a.tell(trouble.why)
         },
@@ -613,7 +614,12 @@ fn App.resume(mut a: App) {
 fn App.close_unfinished(mut a: App) needs { std.sys.Fs } {
     let .Some(i) = a.current_place() else { return }
     let .Some(folder) = a.spaces[i].unfinished.take() else { return }
-    bicuspid.recording.close(folder, "Bicuspid を終了した後は、見守っていません") catch { bicuspid.Trouble { why } => a.tell(move why) }
+    bicuspid.recording.close(folder, "Bicuspid を終了した後は、見守っていません") catch {
+        bicuspid.Trouble { why } => {
+            a.spaces[i].unfinished = .Some(move folder)
+            a.tell(move why)
+        }
+    }
 }
 
 fn App.go_below(mut a: App) { a.glide = a.stage.height + MARGIN }

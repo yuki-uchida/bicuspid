@@ -5,8 +5,8 @@ namespace bicuspid.app
 
 /// The content of every Secret in the recorded answers, plain and in base64.
 const SECRETS: [str; 2] = ["PLANTED-SECRET", "UExBTlRFRC1TRUNSRVQ"]
-const ANSWERS: str = "crates/core/tests/cluster"
-const TERRAFORM: str = "crates/core/tests/terraform"
+const ANSWERS: str = "fixtures/cluster"
+const TERRAFORM: str = "fixtures/terraform"
 const OLD: [str; 2] = ["moqt-relay-0", "moqt-relay-1"]
 
 struct Desk { folder: str }
@@ -56,7 +56,7 @@ fn Desk.apply(d: Desk) needs { std.sys.Fs } fails { std.sys.IoError, std.Malform
     let _ = std.sys.Fs.copy_file("${d.folder}/after.yaml", "${d.folder}/before.yaml")?
     d.release("after.yaml", 10)?
     let pods = d.read("pods.json")?
-    d.write("pods.json", changed(pods, "", { path, one => if is_old(one, "metadata/name") { .Drop } else { .Keep } }))?
+    d.write("pods.json", changed(pods, "", { _path, one => if is_old(one, "metadata/name") { .Drop } else { .Keep } }))?
     let registry = d.read("registry.json")?
     assert bicuspid.json.text_of(registry, "0/relay_id") == "moqt-relay-next-1"
     d.write("registry.json", changed(registry, "", { path, one =>
@@ -156,7 +156,7 @@ fn Desk.recording(d: Desk) -> bicuspid.recording.Recording needs { std.sys.Fs } 
 /// Somebody in front of a window.
 linear struct Seat { app: App, tapes: Tapes, scene: ui.Scene<Msg>, shell: ui.FakeShell }
 
-fn Desk.sit(d: Desk, config: Option<str>, wide: f32 = 1360.0, high: f32 = 900.0) -> Seat needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns } fails { std.sys.IoError } {
+fn Desk.sit(d: Desk, config: Option<str>, wide: f32 = 1360.0, high: f32 = 900.0) -> Seat needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
     let app = App.start(Home { folder: "${d.folder}/home" }, config, [])
     // Neither the programs nor the taste of the machine that runs the tests.
     let _ = app.take_jobs()
@@ -168,7 +168,7 @@ fn Desk.sit(d: Desk, config: Option<str>, wide: f32 = 1360.0, high: f32 = 900.0)
 }
 
 /// Does what was asked for, and draws what came of it.
-fn Seat.work(mut s: Seat) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns } {
+fn Seat.work(mut s: Seat) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } {
     loop {
         let jobs = s.app.take_jobs()
         if jobs.is_empty() { break }
@@ -186,7 +186,7 @@ fn Seat.draw(mut s: Seat) {
     }
 }
 
-fn Seat.send(mut s: Seat, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns } {
+fn Seat.send(mut s: Seat, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } {
     let cmds = ui.Cmds.new<Msg>()
     s.app.on(mut s.tapes, move msg, mut cmds)
     s.work()
@@ -229,7 +229,7 @@ fn Seat.press(mut s: Seat, path: str) -> Vec<Msg> needs { std.test.Asserts } {
     s.input(.Activate { id: id_of(path) })
 }
 
-fn Seat.click(mut s: Seat, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns, std.test.Asserts } {
+fn Seat.click(mut s: Seat, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.test.Asserts } {
     let heard = s.press(path)
     if heard.is_empty() { std.test.fail_msg("$path does nothing") }
     for msg in move heard { s.send(move msg) }
@@ -253,7 +253,7 @@ fn Seat.leave(move s: Seat) needs { std.sys.Fs } {
 }
 
 /// Ticks off every point that needs it, and tells how many there were.
-fn Seat.accept_all(mut s: Seat) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns } {
+fn Seat.accept_all(mut s: Seat) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } {
     let count: u64 = 0
     for i in 0..s.reviewed().review.findings.len() {
         if s.reviewed().review.findings[i].level.needs_ack() {
@@ -265,7 +265,7 @@ fn Seat.accept_all(mut s: Seat) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sy
 }
 
 /// Reviews the change of the configuration and accepts every point of it.
-fn Seat.review(mut s: Seat) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns, std.test.Asserts } {
+fn Seat.review(mut s: Seat) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.test.Asserts } {
     s.send(.Turn(.Change))
     s.send(.Review)
     assert s.accept_all() > 0
@@ -280,3 +280,4 @@ fn Seat.refusal(s: Seat) -> str needs { std.test.Asserts } {
 
 /// Where something is that scrolls with the page.
 fn sheet(s: Seat, path: str) -> str { "page/${s.app.sheet_key()}/$path" }
+fn Load.ready<T>(l: Load<T>) -> Option<view T> { if l is .Ready(value) { .Some(value) } else { .None } }

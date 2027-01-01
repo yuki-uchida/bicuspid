@@ -5,8 +5,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source=${1:?usage: render-scenarios.sh <moq-wasm checkout>}
 helm=${HELM:-helm}
-values=$root/crates/core/tests/values
-out=$root/crates/core/tests/rendered
+values=$root/fixtures/values
+out=$root/fixtures/rendered
 rm -f "$out"/*.yaml
 for scenario in "$values"/*.yaml; do
   name=$(basename "$scenario" .yaml)

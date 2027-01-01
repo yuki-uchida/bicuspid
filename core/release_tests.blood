@@ -7,9 +7,11 @@ fn plan(after: str, unknown: str) -> str {
 test "everything Terraform passes to Helm is passed on" {
     let after = "{name: shop, namespace: shop, chart: ../chart, values: ['a: 1', 'a: 2'], set: [{name: x, value: '1', type: string}], set_sensitive: [{name: auth.token, value: hunter2}], set_list: [{name: l, value: [p, q]}], reuse_values: false, postrender: null}"
     provide { std.sys.Host } {
-        let inputs = inputs(plan(after, "{}"), "/infra", "shop", "shop")?
+        let inputs = inputs(plan(after, "{}"), "/infra", "shop", "shop", "/tmp")?
         let folder = inputs.folder ?? assert false
         defer remove(folder)
+        assert inputs.plan_has_more
+        assert std.sys.Fs.read_text(inputs.values[0])? == "a: 1"
         assert inputs.chart == "/infra/../chart"
         assert std.sys.Fs.read_text(inputs.values[1])? == "a: 2"
         assert inputs.set[0] == ("--set", "l={p,q}")
@@ -35,7 +37,7 @@ test "what cannot be rendered faithfully is refused" {
         ("null", "{}", "変更はありません"),
         ("{name: shop, namespace: elsewhere, chart: ../chart, values: ['a: 1']}", "{}", "変更はありません"),
     ] {
-        let trouble = provide { std.sys.Host } { (try inputs(plan(after, unknown), "/infra", "shop", "shop")).err() ?? assert false }
+        let trouble = provide { std.sys.Host } { (try inputs(plan(after, unknown), "/infra", "shop", "shop", "/tmp")).err() ?? assert false }
         assert trouble.why.contains(reason)
     }
 }

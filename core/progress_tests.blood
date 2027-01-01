@@ -38,3 +38,12 @@ test "a log that stops is not taken for a running apply" {
     assert !whole.is_silent(last.plus_secs(600))
     assert Progress.parse("", NO_SALT).outcome is .Waiting
 }
+
+test "a second run is distinct even with the same number of events" {
+    let text = provide { std.sys.Host } { log() }
+    let first = Progress.parse(text, NO_SALT)
+    let next = text.replace(first.run, "2027-01-01T00:00:00Z")
+    let second = Progress.parse("$text\n$next", NO_SALT)
+    assert !first.run.is_empty() && first.run != second.run
+    assert first.events.len() == second.events.len()
+}

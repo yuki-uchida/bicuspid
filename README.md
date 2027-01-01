@@ -24,9 +24,9 @@ A release of ordinary size fits on one screen. The flow of connections is at the
 
 ## Install
 
-Bicuspid runs on macOS 13 or later. It needs `kubectl` and `helm`. To review Terraform changes, it also needs `terraform`.
+Bicuspid runs on Apple Silicon Macs with macOS 15 or later. It needs `kubectl` and `helm`. To review Terraform changes, it also needs `terraform`.
 
-There is no signed download yet, so you build the app yourself. You need [Rust](https://rustup.rs/), the Xcode command line tools (`xcode-select --install`), and Python 3.
+There is no signed download yet, so you build the app yourself. You need [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and Xcode Command Line Tools 16.3 or later.
 
 1. Build the app from source.
 
@@ -43,10 +43,13 @@ There is no signed download yet, so you build the app yourself. You need [Rust](
 	sudo ln -s /Applications/Bicuspid.app/Contents/MacOS/bicuspid /usr/local/bin/bicuspid
 	```
 
-On Linux, only the `bicuspid` command is available. It needs Rust 1.100 or later. If your Rust is older, run `rustup update stable` first.
+On Linux, only the `bicuspid` command is available. Install Blood 0.0.28 and Clang 16 or later.
 
 ```sh
-cargo install --locked --git https://github.com/yuki-uchida/bicuspid bicuspid-cli
+git clone https://github.com/yuki-uchida/bicuspid.git
+cd bicuspid
+blood build --release bicuspid.cli.main -o bicuspid
+install -Dm755 bicuspid ~/.local/bin/bicuspid
 ```
 
 Bicuspid has been tested only on a local Kubernetes cluster (kind). Before you use it on a production GKE cluster, [go through one deploy on a test cluster](docs/setup.md#6-本番の前に検証用のクラスタで-1-回通す).
@@ -68,32 +71,32 @@ These documents are in Japanese.
 
 ## Develop
 
-`rust-toolchain.toml` sets the Rust version.
+`workspace.blood` pins the Blood version.
 
 ```sh
 scripts/check.sh                          # run this before you send a change; CI runs the same script
-cargo run -p bicuspid-app                 # the app
-cargo run -p bicuspid-cli -- --help       # the command
+blood run bicuspid.app.main                 # the app
+blood run bicuspid.cli.main -- --help       # the command
 scripts/package-macos.sh                  # builds a dmg in dist/
 ```
 
 | Path | Contents |
 | --- | --- |
-| `crates/core` | Reading, rules, the content of the picture (`scene.rs`, `tf/estate.rs`), and recordings. It has no user interface |
-| `crates/cli` | The `bicuspid` command |
-| `crates/app` | The desktop app. `stage/` draws the picture: `flow.rs` draws the flow, and `floor.rs` draws the zones and nodes |
-| `crates/core/tests/recordings` | Deploys on a real cluster, recorded with `bicuspid watch --save` |
-| `crates/core/tests/rendered` | A large public chart ([moq-wasm](https://github.com/nttcom/moq-wasm), MIT, see `LICENSE` in the same folder), rendered with different values by `scripts/render-scenarios.sh` |
-| `crates/core/tests/cluster` | Responses of a real cluster (`scripts/capture-cluster.sh`) |
-| `crates/core/tests/terraform` | Plans and states from the real Terraform (`scripts/terraform-fixtures.sh`) |
+| `core` | Reading, rules, the content of the picture (`scene.blood`, `estate.blood`), and recordings. It has no user interface |
+| `cli` | The `bicuspid` command |
+| `app` | The desktop app. `stage/` draws the picture: `flow.blood` draws the flow, and `floor.blood` draws the zones and nodes |
+| `fixtures/recordings` | Deploys on a real cluster, recorded with `bicuspid watch --save` |
+| `fixtures/rendered` | A large public chart ([moq-wasm](https://github.com/nttcom/moq-wasm), MIT, see `LICENSE` in the same folder), rendered with different values by `scripts/render-scenarios.sh` |
+| `fixtures/cluster` | Responses of a real cluster (`scripts/capture-cluster.sh`) |
+| `fixtures/terraform` | Plans and states from the real Terraform (`scripts/terraform-fixtures.sh`) |
 
 To add a rule, add one function to one of these files and register it in the table at the top of the file. `scripts/planted-failures.sh` removes the rules one at a time and checks that a test fails each time.
 
 | File | What its rules cover |
 | --- | --- |
-| `crates/core/src/assess/rules.rs` | Any Helm release |
-| `crates/core/src/assess/moq_wasm.rs` | One specific app. At present that is moq-wasm, and the rules run only for releases that carry its label |
-| `crates/core/src/tf/judge.rs` | Terraform changes |
+| `core/rules.blood` | Any Helm release |
+| `core/moq_wasm.blood` | One specific app. At present that is moq-wasm, and the rules run only for releases that carry its label |
+| `core/tf_judge.blood` | Terraform changes |
 
 ## License
 

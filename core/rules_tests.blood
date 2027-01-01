@@ -4,7 +4,7 @@
 namespace bicuspid.rules
 
 priv fn manifests(name: str) -> bicuspid.Manifests needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bicuspid.Trouble } {
-    bicuspid.Manifests.parse_yaml(std.sys.Fs.read_text("crates/core/tests/rendered/$name.yaml")?, bicuspid.hide.Salt {})?
+    bicuspid.Manifests.parse_yaml(std.sys.Fs.read_text("fixtures/rendered/$name.yaml")?, bicuspid.hide.Salt {})?
 }
 
 /// The same manifests with some of their JSON text replaced.

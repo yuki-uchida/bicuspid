@@ -1,7 +1,7 @@
 namespace bicuspid.reader
 
 /// Programs that answer what a real cluster answered.
-const CLUSTER_PROGRAMS: str = "crates/core/tests/cluster/bin"
+const CLUSTER_PROGRAMS: str = "fixtures/cluster/bin"
 
 fn tools(programs: str) -> bicuspid.exec.Tools needs { std.sys.Fs } fails { std.sys.IoError } {
     bicuspid.exec.Tools { path: "${std.sys.Fs.resolve(programs)?}:/usr/bin:/bin", salt: bicuspid.hide.Salt {} }
@@ -10,7 +10,7 @@ fn tools(programs: str) -> bicuspid.exec.Tools needs { std.sys.Fs } fails { std.
 fn environment() -> bicuspid.config.Environment {
     bicuspid.config.Environment {
         name: "production", label: .Some("東京本番"), production: true, context: "gke", server: .Some("https://127.0.0.1:6443/"),
-        r#namespace: "moqt", release: "moqt", chart: "crates/core/tests/cluster/bin", values: ["crates/core/tests/cluster/secrets.txt"],
+        r#namespace: "moqt", release: "moqt", chart: "fixtures/cluster/bin", values: ["fixtures/cluster/secrets.txt"],
         load: .Some(.MoqWasm), terraform: .None,
     }
 }
@@ -52,12 +52,12 @@ test "a review holds what was given and no secret" {
         let folder = std.r#test.TempDir.with_prefix("reader")?
         defer std.r#test.TempDir.close_quiet(move folder)
         std.sys.Fs.write(folder.join("next.yaml"), std.bytes.of_str("a: 1\n"))?
-        let answers = std.sys.Fs.resolve("crates/core/tests/cluster")?
+        let answers = std.sys.Fs.resolve("fixtures/cluster")?
         install(folder.join("helm"), "case \"$$1\" in status) cat '$answers/status.json' ;; get) cat '$answers/before.yaml' ;; template) cat '$answers/after.yaml' ;; esac")?
         let salt = bicuspid.hide.Salt {}
         let tools = bicuspid.exec.Tools { path: "${folder.path()}:$answers/bin:/usr/bin:/bin", salt }
         let reader = Reader { tools, environment: environment() }
-        let snapshot = reader.review(.Upgrade(bicuspid.collect.Upgrade { chart: "crates/core/tests/cluster/bin", values: [folder.join("next.yaml")?], set: ["auth.token=hunter2"] }))?
+        let snapshot = reader.review(.Upgrade(bicuspid.collect.Upgrade { chart: "fixtures/cluster/bin", values: [folder.join("next.yaml")?], set: ["auth.token=hunter2"] }))?
         assert snapshot.place.server == "https://127.0.0.1:6443"
         assert snapshot.digests.len() == 2
         assert !snapshot.before.is_empty() && !snapshot.after.is_empty()
@@ -100,12 +100,12 @@ fn is_latest(state: str) -> bicuspid.Fetched<bool> needs { std.sys.Fs, std.sys.P
     defer std.r#test.TempDir.close_quiet(move desk)
     std.sys.Fs.write(desk.join("state"), std.bytes.of_str(state))?
     install(desk.join("terraform"), "[ \"$$2 $$3\" = 'state pull' ] && cat \"$$(dirname \"$$0\")/state\"")?
-    Reader { tools: tools(desk.path())?, environment: environment() }.is_latest(terraform(), "crates/core/tests/terraform/small.tfplan")
+    Reader { tools: tools(desk.path())?, environment: environment() }.is_latest(terraform(), "fixtures/terraform/small.tfplan")
 }
 
 test "a plan is compared with the state it was made on" {
     provide { std.sys.Host } {
-        let state = std.sys.Fs.read_text("crates/core/tests/terraform/small.tfstate")?
+        let state = std.sys.Fs.read_text("fixtures/terraform/small.tfstate")?
         assert is_latest(state)? is .Known(true)
         assert is_latest(state.replace("\"serial\": 1", "\"serial\": 2"))? is .Known(false)
         assert is_latest(state.replace("\"lineage\": \"", "\"lineage\": \"0"))? is .Known(false)
@@ -143,7 +143,7 @@ test "a diagnosis goes through everything a review needs" {
         here.values = ["/missing.yaml"]
         let checks = shown(Reader { tools: tools(CLUSTER_PROGRAMS)?, environment: here }.diagnose())
         assert checks[..6] == [
-            "✓ kubectl: v1.36.1", "✓ helm: v4.1.0", "✓ チャート: crates/core/tests/cluster/bin", "✗ values: /missing.yaml がありません",
+            "✓ kubectl: v1.36.1", "✓ helm: v4.1.0", "✓ チャート: fixtures/cluster/bin", "✗ values: /missing.yaml がありません",
             "✓ 接続先: https://127.0.0.1:6443", "✓ リリースの読み取り（secrets）: できます",
         ]
         assert checks[checks.len() - 2] == "✓ Pod ごとのセッション: 4 台の Pod の数を読めました"

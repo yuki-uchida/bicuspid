@@ -111,13 +111,24 @@ fn around(middle: [str], move first: Vec<str>, last: [str]) -> Vec<str> {
 }
 
 /// Where the programs are, and how what they print is hidden.
-pub struct Tools { pub path: str, pub salt: bicuspid.hide.Salt }
+pub struct Tools { pub path: str, pub salt: bicuspid.hide.Salt, pub temp: str = "/tmp" }
 
 /// An app started from the Dock gets a bare PATH, so this asks the login
 /// shell, where kubectl's auth plugins are set up too.
 pub fn Tools.discover() -> Tools needs { std.sys.Env, std.sys.Process, std.sys.Random } {
-    let current = std.sys.Env.var("PATH") ?? ""
-    let shell = std.sys.command(std.sys.Env.var("SHELL") ?? "/bin/sh")
+    Login.capture().discover()
+}
+
+/// The environment belongs to the main thread.
+pub struct Login { path: str, shell: str, home: str, temp: str }
+
+pub fn Login.capture() -> Login needs { std.sys.Env } {
+    Login { path: std.sys.Env.var("PATH") ?? "", shell: std.sys.Env.var("SHELL") ?? "/bin/sh", home: std.sys.Env.var("HOME") ?? "", temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+}
+
+pub fn Login.discover(login_env: Login) -> Tools needs { std.sys.Process, std.sys.Random } {
+    let current = login_env.path
+    let shell = std.sys.command(login_env.shell)
     std.sys.arg(mut shell, "-lc")
     // A marker, because a login shell may print a greeting first.
     std.sys.arg(mut shell, "printf '\\n__PATH__%s' \"$$PATH\"")
@@ -130,12 +141,12 @@ pub fn Tools.discover() -> Tools needs { std.sys.Env, std.sys.Process, std.sys.R
         },
         .Err(_) => "",
     }
-    let home = std.sys.Env.var("HOME") ?? ""
+    let home = login_env.home
     let folders: Vec<str> = []
     for folder in "$current:$login:/opt/homebrew/bin:/usr/local/bin:$home/google-cloud-sdk/bin".split(":") {
         if folder.starts_with("/") && !folders.contains(folder) { folders.push(folder.clone()) }
     }
-    Tools { path: std.text.join(folders, ":"), salt: move salt }
+    Tools { path: std.text.join(folders, ":"), salt: move salt, temp: login_env.temp.clone() }
 }
 
 pub fn Tools.find(tools: Tools, program: str) -> Option<str> needs { std.sys.Fs } {

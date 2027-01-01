@@ -3,7 +3,7 @@ namespace bicuspid.tf
 const NO_SALT: bicuspid.hide.Salt = bicuspid.hide.Salt {}
 
 pub fn fixture(name: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text("crates/core/tests/terraform/$name") catch { _ => assert false }
+    std.sys.Fs.read_text("fixtures/terraform/$name") catch { _ => assert false }
 }
 
 /// A value in YAML, which needs fewer quotes.
@@ -141,7 +141,7 @@ test "something that is not a plan is refused" {
 }
 
 test "a plan is compared with the state it was made on" {
-    let (file, state) = provide { std.sys.Host } { (std.sys.Fs.read("crates/core/tests/terraform/small.tfplan")?, fixture("small.tfstate")) }
+    let (file, state) = provide { std.sys.Host } { (std.sys.Fs.read("fixtures/terraform/small.tfplan")?, fixture("small.tfstate")) }
     let planned_on = StateVersion.of_plan(file)?
     assert planned_on == StateVersion.parse(state)?
     for moved_on in [state.replace(r#""serial": 1"#, r#""serial": 2"#), state.replace(r#""lineage": ""#, r#""lineage": "0"#), ""] {

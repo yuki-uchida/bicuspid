@@ -99,7 +99,7 @@ struct Rendering {
     plan_is_latest: Option<bicuspid.Fetched<bool>> = .None
 }
 
-pub fn Reader.review(r: Reader, change: bicuspid.collect.Change) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Dns } fails { bicuspid.Trouble } {
+pub fn Reader.review(r: Reader, change: bicuspid.collect.Change) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bicuspid.Trouble } {
     let server = r.server()?
     match change {
         .Upgrade(with) => {
@@ -122,7 +122,7 @@ pub fn Reader.review(r: Reader, change: bicuspid.collect.Change) -> bicuspid.col
         .Terraform(with) => {
             let digest = bicuspid.collect.InputDigest.of(with.plan)?
             let text = r.read_plan(with.settings, with.plan)?
-            let release = bicuspid.release.inputs(text, with.settings.dir, r.environment.release, r.environment.r#namespace)?
+            let release = bicuspid.release.inputs(text, with.settings.dir, r.environment.release, r.environment.r#namespace, r.tools.temp)?
             defer remove(release.folder)
             let rendering = Rendering {
                 chart: release.chart.clone(),
@@ -141,7 +141,7 @@ fn remove(folder: Option<str>) needs { std.sys.Fs } {
     if folder is .Some(path) { let _ = try std.sys.Fs.remove_tree(path) }
 }
 
-fn Reader.snapshot(r: Reader, server: str, move change: bicuspid.collect.Change, rendering: Rendering) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Dns } fails { bicuspid.Trouble } {
+fn Reader.snapshot(r: Reader, server: str, move change: bicuspid.collect.Change, rendering: Rendering) -> bicuspid.collect.Snapshot needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bicuspid.Trouble } {
     let salt = r.tools.salt
     let live = r.live_of(bicuspid.Time.now(), r.tools.run_all(r.target(), CLUSTER))?
     let queries: Vec<bicuspid.exec.Query> = [.HelmTemplate { chart: rendering.chart.clone(), values: rendering.values.clone(), set: rendering.set.clone() }]

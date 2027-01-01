@@ -41,7 +41,7 @@ test "a cutover from review to its end" {
 }
 
 /// Another window leaves the recording alone while the first one is open.
-fn Desk.approve_and_leave(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Dns, std.test.Asserts } fails { std.sys.IoError } {
+fn Desk.approve_and_leave(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.test.Asserts } fails { std.sys.IoError } {
     let seat = d.sit(.Some(d.config()))?
     defer seat.leave()
     seat.review()
@@ -65,6 +65,11 @@ test "a watch goes on after the window was closed" {
         let seat = desk.sit(.None)?
         defer seat.leave()
         seat.send(.Turn(.Live))
+        let path = seat.space().unfinished.clone() ?? assert false
+        let (locked, _) = bicuspid.recording.Recorder.resume(path)?
+        seat.click("page/alerts/unfinished-buttons/resume")
+        locked.leave()
+        assert seat.space().unfinished == .Some(path)
         seat.click("page/alerts/unfinished-buttons/resume")
         seat.send(.Refresh)
         assert seat.space().watch is .Some(watch) && watch.finished_at is .Some(_)
@@ -99,9 +104,7 @@ test "an unfinished watch is not dropped unasked" {
         assert seat.reviewed().stale is .None
         assert seat.shows(sheet(seat, "more/gate/told/go-live"))
 
-        // A second review, before anything was applied. A folder is named by
-        // the second.
-        std.sys.Clock.sleep(std.time.millis(1100))
+        // A second review before anything was applied.
         seat.send(.Review)
         assert seat.accept_all() > 0
         seat.click(sheet(seat, "more/gate/ask/approve"))
@@ -109,7 +112,8 @@ test "an unfinished watch is not dropped unasked" {
         // The page of the first change still speaks of the first one.
         assert seat.space().watched is .Some(_)
         assert seat.space().follow is .Some(follow) && follow.folder == first
-        seat.click(sheet(seat, "more/gate/ask/approve"))
+        // A different second gives this approval its own folder.
+        provide { std.sys.Clock.Fixed } { seat.click(sheet(seat, "more/gate/ask/approve")) }
         assert seat.reviewed().record is .Some(_)
         assert seat.space().follow is .Some(follow) && follow.folder != first
         let ended = bicuspid.recording.Recording.parse(read("$first/${bicuspid.recording.FILE_NAME}")?)?.ended
@@ -288,5 +292,17 @@ test "the pictures stand still when asked" {
         let again = desk.sit(.None)?
         defer again.leave()
         assert again.app.stage.is_still
+    }
+}
+
+test "an existing approval folder and config are never reused" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("collision")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join(FILE_NAME)?
+        write_private(path, "first")?
+        assert (try create_new_folder(folder.path())) is .Err(_)
+        assert (try write_private(path, "second", .CreateNew)) is .Err(_)
+        assert read(path)? == "first"
     }
 }
