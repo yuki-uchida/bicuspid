@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+blood pkg fetch
 blood check --frozen
 blood lint app cli core
 if [ "$(uname)" = Darwin ]; then
